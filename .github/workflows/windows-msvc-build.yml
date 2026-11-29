@@ -49,7 +49,7 @@ jobs:
             Copy-Item "dist-win64\drivers\*" "release-msvc-win64\drivers\"
           }
 
-          # Create clean Portable App ZIP (TJCap-for-iOS-Portable-v2.0.0.zip)
+          # Create clean Portable App ZIP (TJCap-for-iOS-Portable-v2.1.0.zip)
           New-Item -ItemType Directory -Force -Path "build-installer\TJCap-for-iOS" | Out-Null
           Copy-Item "release-msvc-win64\TJCap for iOS.exe" "build-installer\TJCap-for-iOS\"
           Copy-Item "release-msvc-win64\ios_vcam_gui.exe" "build-installer\TJCap-for-iOS\"
@@ -63,7 +63,7 @@ jobs:
           Copy-Item "release-msvc-win64\NOTICE" "build-installer\TJCap-for-iOS\"
           Copy-Item "release-msvc-win64\THIRD_PARTY_NOTICES.md" "build-installer\TJCap-for-iOS\"
           Copy-Item -Recurse "release-msvc-win64\drivers" "build-installer\TJCap-for-iOS\drivers"
-          Compress-Archive -Path "build-installer\TJCap-for-iOS" -DestinationPath "build-installer\TJCap-for-iOS-Portable-v2.0.0.zip" -Force
+          Compress-Archive -Path "build-installer\TJCap-for-iOS" -DestinationPath "build-installer\TJCap-for-iOS-Portable-v2.1.0.zip" -Force
 
       - name: Build Windows App Setup.exe via Inno Setup 6
         shell: pwsh
@@ -84,50 +84,52 @@ jobs:
           name: tjcap-for-ios-app-packages
           path: |
             release-msvc-win64/
-            build-installer/TJCap-for-iOS-Setup-v2.0.0.exe
-            build-installer/TJCap-for-iOS-Portable-v2.0.0.zip
+            build-installer/TJCap-for-iOS-Setup-v2.1.0.exe
+            build-installer/TJCap-for-iOS-Portable-v2.1.0.zip
 
-      - name: Publish TJCap for iOS Setup.exe & Portable.zip to GitHub Release v2.0.0
+      - name: Publish TJCap for iOS Setup.exe & Portable.zip to GitHub Release v2.1.0
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
           $notes = @"
-          ## 🚀 TJCap for iOS v2.0.0 — 正式更名「TJCap for iOS」全新啟航！
+          ## ✨ TJCap for iOS v2.1.0 — Midnight Dark Studio 深色介面全面升級 × USB 接口防衝突／防罷工深度加固
 
-          > 💡 **舊版 `JCast for iOS` 正式升級更名為 `TJCap for iOS`！**
-          > - **正式安裝版 (`Setup.exe`) 用戶**：直接在舊版 App 內點擊「⬆️ 升級 v2.0.0」即可**一鍵無縫覆蓋升級**（自動替換桌面／開始選單捷徑、保留既有語言設定與相同 DirectShow 底層 COM CLSID！）。
-          > - **免安裝便攜版 (`Portable.zip`) 用戶**：因主程式正式更名為 `TJCap for iOS.exe`，建議直接下載下方新版 **`TJCap-for-iOS-Portable-v2.0.0.zip`** 解壓使用。
-          > *(Formerly **JCast for iOS** — officially rebranded to **TJCap for iOS**! Installer users can upgrade seamlessly in one click; portable users should extract the new Portable ZIP.)*
+          > 💡 **現有用戶升級方式 / How to Upgrade**：
+          > - 已安裝 `v2.0.0` 的用戶，直接於 App 內點擊 **`⬆️ 升級 v2.1.0`** 即可自動驗證 `SHA-256` 並一鍵無縫升級！
+          > - 也可直接從下方下載 `Setup-v2.1.0.exe` 或 `Portable-v2.1.0.zip`。
 
-          ### ✨ v2.0.0 正式更名與升級內容 / What's New
-          - **🏷️ 全面正式更名為 `TJCap for iOS`**：
-            - 主程式、Windows 安裝程式、免安裝便攜包與官方 GitHub 專案全面切換至 **`TJCap for iOS`** (`joey971018yt/TJCap-for-iOS`)。
-            - **DirectShow 虛擬擷取卡正式名稱**：**`TJCap for iOS (Video)`** 與 **`TJCap for iOS (Audio)`**（保留完全相同的底層 COM `CLSID`，並自動與既有 OBS 場景銜接）。
-            - **診斷錯誤碼與工具全面同步**：故障碼更新為 **`TJCAP-E101` ～ `TJCAP-E503`**（向下相容舊版 `JCAST-` 解析）、截圖資料夾更新為 **`圖片\TJCap Screenshots`**（檔名前綴 `TJCap_`）、獨立外接大視窗更新為 **`TJCap Live Monitor`**。
-          - **🔄 無縫舊版資料與偏好自動繼承**：
-            - 語系設定登錄檔遷移至 `HKCU\Software\TJCapForiOS`，首次啟動會自動繼承舊版 `JCastForiOS` 的語言設定；安裝程式自動清理舊版 `JCast for iOS.exe` 與殘留捷徑。
+          ### 🎨 全新 Midnight Dark Studio 深色工作站 UI / Modern Dark Studio UI
+          - **Windows 10 / 11 原生深色視窗框架**：主控制台、獨立大視窗（`TJCap Live Monitor`）、更新彈窗與診斷中心全面啟用原生深色標題列、系統圓角與統一暗色卡片設計（`#0D1117` / `#151B24`）。
+          - **全套自繪現代元件**：圓角語意按鈕（支援 Hover / Pressed / Disabled / Focus）、圓角切換開關（Toggle Switch）、客製化深色下拉選單、Hero 狀態橫幅光條與膠囊徽章，以及 4 格漸層折線圖遙測卡片。
+
+          ### 🛡️ 7 項 USB 接口權限與防罷工加固 / USB Stability & Conflict Hardening
+          - **攔截 Zadig 驅動自我堆疊**：偵測到 `winusb` / `libusbk` / `libusb0` 作為功能驅動時立即中止掛載（退出碼 `3`），避免核心堆疊造成 PnP Code 10/19/31/39 接口罷工。
+          - **HVCI 記憶體完整性偵測與掛載失敗自動回滾 (`TJCAP-E205`)**：掛載前正規化既有 `libusb0` 服務，重啟裝置後以 `CM_Get_DevNode_Status` 即時驗證節點健康度；若遭 HVCI 阻擋或出現 Code 39/31/52，**立即自動回滾還原 USB 節點**，並於診斷中心新增第 9 項 USB 權限／HVCI／PnP 狀態檢查。
+          - **嚴格限定一般模式 iOS PID (`0x1290–0x12AF`)**：排除 `&MI_` 子介面、DFU (`0x1227`) 與恢復模式 (`0x1281`)；`--uninstall` 亦清除未插線裝置殘留過濾器。
+          - **修正 USB 關閉順序與防雙開搶佔**：先 `set_configuration(usbmux)` 再送復原控制傳輸、支援可中斷開啟等待避免 `TerminateProcess` 強殺卡死介面、加入 `clear_halt` 恢復、主程式與宿主單一實例 Mutex 防互搶通道，並以防抖鎖定避免 PnP 重啟期間誤探測。
+          - **跨權限共享記憶體存取修正**：以管理員身分啟動 TJCap 時，一般權限的 OBS / Discord 也能正常讀取畫面（修復 `ERROR_ACCESS_DENIED`）。
 
           ---
 
           ### 📦 下載檔案說明 / Downloads
-          1. **推薦下載 / Recommended：`TJCap-for-iOS-Setup-v2.0.0.exe`** (Windows Installer)
-          2. **免安裝便攜版 / Portable：`TJCap-for-iOS-Portable-v2.0.0.zip`** (No-install Portable ZIP)
+          1. **推薦下載 / Recommended：`TJCap-for-iOS-Setup-v2.1.0.exe`** (Windows Installer)
+          2. **免安裝便攜版 / Portable：`TJCap-for-iOS-Portable-v2.1.0.zip`** (No-install Portable ZIP)
           "@
-          gh release view v2.0.0 >$null 2>&1
+          gh release view v2.1.0 >$null 2>&1
           if ($LASTEXITCODE -eq 0) {
-            gh release edit v2.0.0 `
-              --title "TJCap for iOS v2.0.0 (正式更名 TJCap for iOS — 全新品牌版本)" `
+            gh release edit v2.1.0 `
+              --title "TJCap for iOS v2.1.0 (Midnight Dark Studio UI + USB 防衝突與自動回滾加固)" `
               --notes $notes
-            gh release upload v2.0.0 `
-              "build-installer\TJCap-for-iOS-Setup-v2.0.0.exe" `
-              "build-installer\TJCap-for-iOS-Portable-v2.0.0.zip" `
+            gh release upload v2.1.0 `
+              "build-installer\TJCap-for-iOS-Setup-v2.1.0.exe" `
+              "build-installer\TJCap-for-iOS-Portable-v2.1.0.zip" `
               --clobber
           } else {
-            gh release create v2.0.0 `
-              "build-installer\TJCap-for-iOS-Setup-v2.0.0.exe" `
-              "build-installer\TJCap-for-iOS-Portable-v2.0.0.zip" `
-              --title "TJCap for iOS v2.0.0 (正式更名 TJCap for iOS — 全新品牌版本)" `
+            gh release create v2.1.0 `
+              "build-installer\TJCap-for-iOS-Setup-v2.1.0.exe" `
+              "build-installer\TJCap-for-iOS-Portable-v2.1.0.zip" `
+              --title "TJCap for iOS v2.1.0 (Midnight Dark Studio UI + USB 防衝突與自動回滾加固)" `
               --notes $notes
           }

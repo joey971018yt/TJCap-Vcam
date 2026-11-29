@@ -102,6 +102,17 @@ const DiagCodeSpec kSpecs[] = {
         false,
     },
     {
+        DiagCode::E205_UsbDriverBlockedOrCodeError,
+        DiagSeverity::Critical,
+        "TJCAP-E205",
+        "USB 過濾驅動遭系統核心隔離 (HVCI) 封鎖或裝置節點啟動異常（已自動保護還原）",
+        "掛載 libusb0 過濾層後 Windows 回報裝置管理員錯誤碼（如 Code 39 / 31 / 19 / 52），常見於 Windows 11「核心隔離 ➔ 記憶體完整性 (HVCI)」或系統驅動封鎖清單攔截第三方核心過濾驅動。TJCap 已自動回滾過濾層，確保您的 USB 接口不會罷工。",
+        "1. 開啟 Windows 安全性 ➔「裝置安全性」➔「核心隔離詳細資料」➔ 確認「記憶體完整性 (Memory Integrity)」狀態。\n"
+        "2. 若需使用 libusb0 過濾模式，請暫時關閉「記憶體完整性」並重新開機，再點擊「🔧 安裝／修復驅動」重試。\n"
+        "3. 若仍發生衝突，請先點擊「🗑 完整移除」清除殘留過濾層並重插手機。",
+        false,
+    },
+    {
         DiagCode::E301_IosNotTrustedOrLocked,
         DiagSeverity::Warning,
         "TJCAP-E301",
@@ -292,6 +303,17 @@ const DiagCodeSpec kSpecsEn[] = {
         "Another screen-mirroring app, VM USB passthrough, or leftover ios_vcam_host.exe is currently holding SubClass 0x2A.",
         "1. Close any other wired iOS mirroring tools or phone manager software.\n"
         "2. Check Task Manager for leftover ios_vcam_host.exe processes, then replug the USB cable and restart capture.",
+        false,
+    },
+    {
+        DiagCode::E205_UsbDriverBlockedOrCodeError,
+        DiagSeverity::Critical,
+        "TJCAP-E205",
+        "USB Filter Driver Blocked by HVCI / Core Isolation or PnP Start Failure (Auto-Rolled Back)",
+        "After attaching the libusb0 UpperFilter, Windows reported a Device Manager PnP error (e.g. Code 39 / 31 / 19 / 52), typically caused by Windows 11 Core Isolation (Memory Integrity / HVCI) blocking third-party kernel filters. TJCap automatically rolled back the filter so your USB port remains healthy.",
+        "1. Open Windows Security -> Device Security -> Core Isolation Details -> check 'Memory Integrity' status.\n"
+        "2. To allow the libusb0 filter driver, temporarily disable 'Memory Integrity', reboot, and click 'Repair Driver'.\n"
+        "3. If conflicts persist, click 'Uninstall' to clear stale filter entries and replug your iPhone.",
         false,
     },
     {
@@ -486,6 +508,12 @@ DiagCode ClassifyUsbOrTransportError(std::string_view raw_err) {
         (low.find("missing") != std::string::npos || low.find("not found") != std::string::npos ||
          low.find("failed to load") != std::string::npos)) {
         return DiagCode::E101_MissingCoreFiles;
+    }
+    if (low.find("hvci") != std::string::npos || low.find("memory integrity") != std::string::npos ||
+        low.find("rollback") != std::string::npos || low.find("code 39") != std::string::npos ||
+        low.find("code 52") != std::string::npos || low.find("not_supported") != std::string::npos ||
+        low.find("code -12") != std::string::npos || low.find("(-12)") != std::string::npos) {
+        return DiagCode::E205_UsbDriverBlockedOrCodeError;
     }
     if (low.find("busy") != std::string::npos || low.find("code -6") != std::string::npos ||
         low.find("(-6)") != std::string::npos) {

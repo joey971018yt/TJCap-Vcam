@@ -57,8 +57,33 @@ bool SharedCaptureProducer::Open(const std::string& shm_name) {
     DWORD size_low = static_cast<DWORD>(sizeof(SharedCaptureLayout) & 0xFFFFFFFFULL);
     DWORD size_high = static_cast<DWORD>((static_cast<uint64_t>(sizeof(SharedCaptureLayout)) >> 32) & 0xFFFFFFFFULL);
 
+    // Grant Authenticated Users read access + Low Mandatory Label so standard-user OBS/Discord
+    // can still read frames even if the user launches TJCap elevated as Administrator.
+    SECURITY_ATTRIBUTES sa{};
+    SECURITY_ATTRIBUTES* sa_ptr = nullptr;
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    using ConvertSddlFn = BOOL(WINAPI*)(LPCWSTR, DWORD, PSECURITY_DESCRIPTOR*, PULONG);
+    if (HMODULE adv = GetModuleHandleW(L"advapi32.dll")) {
+        auto fn = reinterpret_cast<ConvertSddlFn>(
+            GetProcAddress(adv, "ConvertStringSecurityDescriptorToSecurityDescriptorW"));
+        if (fn && fn(L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;GR;;;AU)S:(ML;;NW;;;LW)", 1, &sd, nullptr)) {
+            sa.nLength = sizeof(sa);
+            sa.lpSecurityDescriptor = sd;
+            sa.bInheritHandle = FALSE;
+            sa_ptr = &sa;
+        }
+    }
+
     HANDLE hMap = CreateFileMappingW(
-        INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, size_high, size_low, wname.c_str());
+        INVALID_HANDLE_VALUE, sa_ptr, PAGE_READWRITE, size_high, size_low, wname.c_str());
+    if (!hMap && sa_ptr) {
+        // Fallback to default DACL if restricted environment disallows SDDL label
+        hMap = CreateFileMappingW(
+            INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, size_high, size_low, wname.c_str());
+    }
+    if (sd) {
+        LocalFree(sd);
+    }
     if (!hMap) {
         return false;
     }

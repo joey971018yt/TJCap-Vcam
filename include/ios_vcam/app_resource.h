@@ -3,12 +3,12 @@
 #define IDI_APP_MAIN_ICON 101
 
 #define IOS_VCAM_VER_MAJOR 2
-#define IOS_VCAM_VER_MINOR 0
+#define IOS_VCAM_VER_MINOR 1
 #define IOS_VCAM_VER_PATCH 0
 #define IOS_VCAM_VER_BUILD 0
-#define IOS_VCAM_VER_STR          "2.0.0.0"
-#define IOS_VCAM_VER_DISPLAY_STR  "2.0.0"
-#define IOS_VCAM_VER_DISPLAY_WSTR L"2.0.0"
+#define IOS_VCAM_VER_STR          "2.1.0.0"
+#define IOS_VCAM_VER_DISPLAY_STR  "2.1.0"
+#define IOS_VCAM_VER_DISPLAY_WSTR L"2.1.0"
 
 #define IOS_VCAM_GITHUB_OWNER     "joey971018yt"
 #define IOS_VCAM_GITHUB_REPO      "TJCap-for-iOS"

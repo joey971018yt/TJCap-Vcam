@@ -324,6 +324,34 @@ int main(int argc, char** argv) {
         return rc;
     }
 
+#ifdef _WIN32
+    // Exclusive single-instance host lock: prevents two ios_vcam_host processes from fighting over
+    // the same iPhone USB interface (which would cause LIBUSB_ERROR_ACCESS/BUSY or port stalls).
+    struct ScopedHostLock {
+        HANDLE mtx = nullptr;
+        ~ScopedHostLock() {
+            if (mtx) {
+                ReleaseMutex(mtx);
+                CloseHandle(mtx);
+            }
+        }
+    } host_usb_lock;
+    host_usb_lock.mtx = CreateMutexW(nullptr, TRUE, L"Local\\TJCapForIos_UsbCaptureHostLock");
+    if (host_usb_lock.mtx && GetLastError() == ERROR_ALREADY_EXISTS) {
+        CloseHandle(host_usb_lock.mtx);
+        host_usb_lock.mtx = nullptr;
+        std::cerr << FormatHostDiagLine(
+                         DiagCode::E204_UsbInterfaceBusy,
+                         DiagSeverity::Error,
+                         "偵測到另一個 TJCap 擷取背景程序 (ios_vcam_host.exe) 正在使用 USB 接口，已阻止重複搶佔以避免接口衝突。")
+                  << "\n";
+        audio_router.Stop();
+        producer.Close();
+        timeEndPeriod(1);
+        return EXIT_FAILURE;
+    }
+#endif
+
     UsbIosTransport usb;
     std::string usb_err;
     if (!usb.Initialize(&usb_err)) {
@@ -357,7 +385,10 @@ int main(int argc, char** argv) {
         UsbTransportConfig ucfg;
         ucfg.preferred_udid = opts.preferred_udid;
         usb_err.clear();
-        if (!usb.OpenAndClaimQuickTimeInterface(ucfg, &usb_err)) {
+        if (!usb.OpenAndClaimQuickTimeInterface(ucfg, &usb_err, &g_stop_flag)) {
+            if (g_stop_flag.load(std::memory_order_acquire)) {
+                break;
+            }
             static auto last_log = std::chrono::steady_clock::now() - std::chrono::seconds(10);
             auto now = std::chrono::steady_clock::now();
             DiagCode cur_diag = ClassifyUsbOrTransportError(usb_err);
@@ -665,12 +696,17 @@ int main(int argc, char** argv) {
             session_watchdog.join();
         }
 
-        for (const auto& spkt : session.BuildStopPackets()) {
-            usb.SendBulk(spkt);
+        const bool usb_alive = !usb.IsDeviceDisconnected();
+        if (usb_alive) {
+            for (const auto& spkt : session.BuildStopPackets()) {
+                if (!usb.SendBulk(spkt)) {
+                    break;
+                }
+            }
         }
 
         decoder.Shutdown();
-        usb.CloseAndRestoreUsbMux();
+        usb.CloseAndRestoreUsbMux(usb_alive && !usb.IsDeviceDisconnected());
 
         if (!g_stop_flag.load(std::memory_order_relaxed)) {
             DiagCode drop_code = ClassifyUsbOrTransportError(loop_err);

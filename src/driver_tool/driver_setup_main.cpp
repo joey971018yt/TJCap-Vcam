@@ -1,10 +1,13 @@
 #include "ios_vcam/dshow_guids.h"
+#include "ios_vcam/usb_ios_transport.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cwctype>
 #include <filesystem>
 #include <iostream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifdef _WIN32
@@ -43,6 +46,23 @@ bool IsProcessElevated() {
     bool ok = GetTokenInformation(token, TokenElevation, &elev, sizeof(elev), &ret_len) && elev.TokenIsElevated != 0;
     CloseHandle(token);
     return ok;
+}
+
+bool IsMemoryIntegrityHvciEnabled() {
+    HKEY hKey = nullptr;
+    const wchar_t* kPath =
+        L"SYSTEM\\CurrentControlSet\\Control\\DeviceGuard\\Scenarios\\HypervisorEnforcedCodeIntegrity";
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, kPath, 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
+        return false;
+    }
+    DWORD enabled = 0;
+    DWORD cb = sizeof(enabled);
+    DWORD type = 0;
+    bool active = (RegQueryValueExW(hKey, L"Enabled", nullptr, &type, reinterpret_cast<BYTE*>(&enabled), &cb) ==
+                   ERROR_SUCCESS) &&
+                  (type == REG_DWORD) && (enabled != 0);
+    RegCloseKey(hKey);
+    return active;
 }
 
 std::filesystem::path ExeDirectory() {
@@ -86,6 +106,20 @@ std::vector<BYTE> SerializeMultiSz(const std::vector<std::wstring>& items) {
     return std::vector<BYTE>(bptr, bptr + wbuf.size() * sizeof(wchar_t));
 }
 
+bool WriteUpperFiltersProperty(HDEVINFO dev_info, SP_DEVINFO_DATA& dev_data, const std::vector<std::wstring>& filters) {
+    if (filters.empty()) {
+        return SetupDiSetDeviceRegistryPropertyW(
+                   dev_info, &dev_data, SPDRP_UPPERFILTERS, nullptr, 0) != FALSE;
+    }
+    auto raw_msz = SerializeMultiSz(filters);
+    return SetupDiSetDeviceRegistryPropertyW(
+               dev_info,
+               &dev_data,
+               SPDRP_UPPERFILTERS,
+               raw_msz.data(),
+               static_cast<DWORD>(raw_msz.size())) != FALSE;
+}
+
 bool RestartUsbDeviceNode(HDEVINFO dev_info, SP_DEVINFO_DATA& dev_data) {
     SP_PROPCHANGE_PARAMS params{};
     params.ClassInstallHeader.cbSize = sizeof(SP_CLASSINSTALL_HEADER);
@@ -101,6 +135,27 @@ bool RestartUsbDeviceNode(HDEVINFO dev_info, SP_DEVINFO_DATA& dev_data) {
     return SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, dev_info, &dev_data) != FALSE;
 }
 
+bool QueryDevNodeProblemAfterRestart(DEVINST dev_inst, ULONG& out_status, ULONG& out_problem) {
+    out_status = 0;
+    out_problem = 0;
+    // Allow Windows PnP a brief settle window after DICS_PROPCHANGE before evaluating node health
+    std::this_thread::sleep_for(std::chrono::milliseconds(550));
+    for (int i = 0; i < 6; ++i) {
+        CONFIGRET cr = CM_Get_DevNode_Status(&out_status, &out_problem, dev_inst, 0);
+        if (cr == CR_SUCCESS) {
+            if ((out_status & DN_HAS_PROBLEM) != 0) {
+                return true;
+            }
+            if ((out_status & DN_STARTED) != 0) {
+                return false;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    }
+    CONFIGRET cr = CM_Get_DevNode_Status(&out_status, &out_problem, dev_inst, 0);
+    return (cr == CR_SUCCESS) && ((out_status & DN_HAS_PROBLEM) != 0);
+}
+
 bool InstallLibUsb0KernelService(const std::filesystem::path& driver_dir) {
     std::filesystem::path src_sys = driver_dir / L"libusb0.sys";
     std::filesystem::path src_dll = driver_dir / L"libusb0.dll";
@@ -111,20 +166,28 @@ bool InstallLibUsb0KernelService(const std::filesystem::path& driver_dir) {
     std::filesystem::path dst_sys = sys32_dir / L"drivers" / L"libusb0.sys";
     std::filesystem::path dst_dll = sys32_dir / L"libusb0.dll";
 
-    std::error_code ec;
-    if (std::filesystem::exists(src_sys, ec)) {
-        std::filesystem::copy_file(src_sys, dst_sys, std::filesystem::copy_options::overwrite_existing, ec);
+    auto copy_if_needed = [](const std::filesystem::path& src, const std::filesystem::path& dst, const char* label) {
+        std::error_code ec;
+        if (!std::filesystem::exists(src, ec)) return;
+        bool same_size = std::filesystem::exists(dst, ec) &&
+                         (std::filesystem::file_size(src, ec) == std::filesystem::file_size(dst, ec)) && !ec;
+        if (same_size) {
+            std::cout << "[Driver] Verified existing " << label << " -> " << WideToUtf8(dst.wstring()) << "\n";
+            return;
+        }
+        std::filesystem::copy_file(src, dst, std::filesystem::copy_options::overwrite_existing, ec);
         if (ec) {
-            std::cerr << "[Driver] Warning: Could not copy libusb0.sys to System32\\drivers: "
+            std::cerr << "[Driver] Warning: Could not update " << label << " (may be in use): "
                       << ec.message() << "\n";
         } else {
-            std::cout << "[Driver] Staged signed libusb0.sys -> " << WideToUtf8(dst_sys.wstring()) << "\n";
+            std::cout << "[Driver] Staged signed " << label << " -> " << WideToUtf8(dst.wstring()) << "\n";
         }
-    }
-    if (std::filesystem::exists(src_dll, ec)) {
-        std::filesystem::copy_file(src_dll, dst_dll, std::filesystem::copy_options::overwrite_existing, ec);
-    }
+    };
 
+    copy_if_needed(src_sys, dst_sys, "libusb0.sys");
+    copy_if_needed(src_dll, dst_dll, "libusb0.dll");
+
+    std::error_code ec;
     if (!std::filesystem::exists(dst_sys, ec)) {
         std::cerr << "[Driver] Notice: " << WideToUtf8(dst_sys.wstring())
                   << " not found yet. Place signed amd64\\libusb0.sys into drivers\\ before attaching UpperFilter.\n";
@@ -160,7 +223,24 @@ bool InstallLibUsb0KernelService(const std::filesystem::path& driver_dir) {
         }
         std::cout << "[Driver] Created Windows kernel driver service 'libusb0'.\n";
     } else {
-        std::cout << "[Driver] Verified Windows kernel driver service 'libusb0' is registered.\n";
+        // Ensure any pre-existing 'libusb0' service is not SERVICE_DISABLED or pointing to a stale path
+        // (a disabled UpperFilter service will prevent the iPhone USB node from starting!).
+        if (ChangeServiceConfigW(
+                svc,
+                SERVICE_KERNEL_DRIVER,
+                SERVICE_DEMAND_START,
+                SERVICE_ERROR_NORMAL,
+                L"System32\\drivers\\libusb0.sys",
+                nullptr,
+                nullptr,
+                nullptr,
+                nullptr,
+                nullptr,
+                L"libusb-win32 - Kernel Driver")) {
+            std::cout << "[Driver] Verified & normalized Windows kernel driver service 'libusb0' (DEMAND_START).\n";
+        } else {
+            std::cout << "[Driver] Verified Windows kernel driver service 'libusb0' is registered.\n";
+        }
     }
 
     CloseServiceHandle(svc);
@@ -168,14 +248,28 @@ bool InstallLibUsb0KernelService(const std::filesystem::path& driver_dir) {
     return true;
 }
 
-int ConfigureAppleUpperFilters(bool attach_filter, bool status_only) {
-    HDEVINFO dev_info = SetupDiGetClassDevsW(nullptr, L"USB", nullptr, DIGCF_ALLCLASSES | DIGCF_PRESENT);
+struct FilterConfigResult {
+    int matched_devices = 0;
+    int conflict_devices = 0;
+    int rollback_devices = 0;
+};
+
+FilterConfigResult ConfigureAppleUpperFilters(bool attach_filter, bool status_only) {
+    FilterConfigResult result;
+    // During --uninstall, omit DIGCF_PRESENT so unplugged iPhones also have libusb0 cleanly removed.
+    DWORD flags = DIGCF_ALLCLASSES | ((attach_filter || status_only) ? DIGCF_PRESENT : 0);
+    HDEVINFO dev_info = SetupDiGetClassDevsW(nullptr, L"USB", nullptr, flags);
     if (dev_info == INVALID_HANDLE_VALUE) {
         std::cerr << "[SetupAPI] SetupDiGetClassDevsW failed.\n";
-        return 0;
+        return result;
     }
 
-    int matched_devices = 0;
+    const bool hvci_enabled = IsMemoryIntegrityHvciEnabled();
+    if (status_only) {
+        std::cout << "[Security] Windows Memory Integrity (HVCI): "
+                  << (hvci_enabled ? "ENABLED" : "Disabled / Not Active") << "\n";
+    }
+
     SP_DEVINFO_DATA dev_data{};
     dev_data.cbSize = sizeof(dev_data);
 
@@ -192,10 +286,7 @@ int ConfigureAppleUpperFilters(bool attach_filter, bool status_only) {
         bool is_apple_parent = false;
         std::wstring primary_hwid;
         for (const auto& id : hwids) {
-            std::wstring low = ToLowerWide(id);
-            // Match root Apple iOS device (VID_05AC & PID_1290..12AF) and exclude child &MI_xx interfaces
-            if (low.find(L"vid_05ac&pid_12") != std::wstring::npos &&
-                low.find(L"&mi_") == std::wstring::npos) {
+            if (ios_vcam::IsAppleIosParentHardwareId(WideToUtf8(id))) {
                 is_apple_parent = true;
                 primary_hwid = id;
                 break;
@@ -204,7 +295,7 @@ int ConfigureAppleUpperFilters(bool attach_filter, bool status_only) {
         if (!is_apple_parent) {
             continue;
         }
-        ++matched_devices;
+        ++result.matched_devices;
 
         wchar_t svc_buf[256] = {0};
         SetupDiGetDeviceRegistryPropertyW(
@@ -216,20 +307,23 @@ int ConfigureAppleUpperFilters(bool attach_filter, bool status_only) {
             sizeof(svc_buf) - sizeof(wchar_t),
             nullptr);
         std::wstring service_name(svc_buf);
-        std::wstring low_svc = ToLowerWide(service_name);
+        std::string service_utf8 = WideToUtf8(service_name);
+
+        ULONG node_status = 0, node_problem = 0;
+        bool is_present = (CM_Get_DevNode_Status(&node_status, &node_problem, dev_data.DevInst, 0) == CR_SUCCESS);
 
         std::cout << "[Device] Found Apple iOS Parent USB Device: " << WideToUtf8(primary_hwid)
-                  << " (Active Service: " << WideToUtf8(service_name) << ")\n";
+                  << " (Active Service: " << (service_utf8.empty() ? "(none)" : service_utf8) << ")\n";
 
-        // Detect accidental Zadig full driver replacement that breaks iTunes/USBMux pairing!
-        if (low_svc == L"winusb" || low_svc == L"libusbk" || low_svc == L"libusb0") {
+        const bool is_zadig_conflict = ios_vcam::IsConflictingUsbFunctionDriver(service_utf8);
+        if (is_zadig_conflict) {
             std::cerr
-                << "  [WARNING] Detected non-Apple function driver '" << WideToUtf8(service_name)
+                << "  [CONFLICT] Detected non-Apple function driver '" << service_utf8
                 << "' on the parent iOS device (likely installed by Zadig)!\n"
-                << "            Replacing 'usbccgp'/'usbaapl64' breaks iTunes trust & USBMux pairing.\n"
-                << "            Recommended fix: In Device Manager -> Update Driver -> Browse my computer ->\n"
-                << "            Let me pick -> Restore 'USB Composite Device' or 'Apple Mobile Device USB Driver',\n"
-                << "            then re-run install_all_admin.ps1.\n";
+                << "             Stacking libusb0 UpperFilter on top of '" << service_utf8
+                << "' can crash or stall the USB device node.\n"
+                << "             Recommended fix: In Device Manager -> Uninstall device (check delete driver) ->\n"
+                << "             Re-plug iPhone to restore 'USB Composite Device' / 'Apple Mobile Device USB Driver'.\n";
         }
 
         BYTE filt_buf[1024] = {0};
@@ -247,6 +341,9 @@ int ConfigureAppleUpperFilters(bool attach_filter, bool status_only) {
             } else {
                 for (const auto& f : filters) std::cout << " " << WideToUtf8(f);
             }
+            if (is_present && (node_status & DN_HAS_PROBLEM) != 0) {
+                std::cout << " | PnP Problem Code: " << node_problem;
+            }
             std::cout << "\n";
             continue;
         }
@@ -260,24 +357,59 @@ int ConfigureAppleUpperFilters(bool attach_filter, bool status_only) {
         }
 
         if (attach_filter) {
+            // SAFETY GUARD: Never stack libusb0 UpperFilter onto WinUSB/libusbK/libusb0 function drivers!
+            if (is_zadig_conflict) {
+                ++result.conflict_devices;
+                std::cerr << "  [SKIP] Refusing to attach libusb0 UpperFilter onto conflicting driver '"
+                          << service_utf8 << "' to protect USB port stability.\n";
+                continue;
+            }
+
+            std::vector<std::wstring> original_filters = filters;
+            bool modified = false;
             if (!has_libusb0) {
                 filters.push_back(L"libusb0");
-                auto raw_msz = SerializeMultiSz(filters);
-                if (SetupDiSetDeviceRegistryPropertyW(
-                        dev_info,
-                        &dev_data,
-                        SPDRP_UPPERFILTERS,
-                         raw_msz.data(),
-                        static_cast<DWORD>(raw_msz.size()))) {
+                if (WriteUpperFiltersProperty(dev_info, dev_data, filters)) {
+                    modified = true;
                     std::cout << "  [OK] Attached 'libusb0' UpperFilter while preserving '"
-                              << WideToUtf8(service_name) << "'!\n";
+                              << service_utf8 << "'!\n";
                     RestartUsbDeviceNode(dev_info, dev_data);
                 } else {
                     std::cerr << "  [Error] SetupDiSetDeviceRegistryPropertyW failed (code "
                               << GetLastError() << ").\n";
+                    continue;
                 }
             } else {
                 std::cout << "  [OK] 'libusb0' UpperFilter is already active on this device.\n";
+            }
+
+            // POST-ATTACH HEALTH CHECK & AUTO-ROLLBACK:
+            // If libusb0.sys fails to load (e.g., blocked by Windows Memory Integrity / HVCI or Code 39/31/19/52),
+            // immediately roll back UpperFilters and restart the USB node so the port NEVER stays dead!
+            ULONG post_status = 0, post_problem = 0;
+            bool has_problem = modified
+                                   ? QueryDevNodeProblemAfterRestart(dev_data.DevInst, post_status, post_problem)
+                                   : (is_present && (node_status & DN_HAS_PROBLEM) != 0 &&
+                                      ((post_problem = node_problem) != 0));
+            if (has_problem) {
+                ++result.rollback_devices;
+                std::cerr << "  [ROLLBACK] USB device node reported Windows PnP Problem Code " << post_problem
+                          << " after attaching libusb0 UpperFilter!"
+                          << (hvci_enabled ? " (Windows Memory Integrity / HVCI is ENABLED and may block libusb0.sys.)"
+                                           : "")
+                          << "\n"
+                          << "             Automatically removing libusb0 UpperFilter to restore normal iPhone USB port...\n";
+                std::vector<std::wstring> rollback_filters = original_filters;
+                rollback_filters.erase(
+                    std::remove_if(
+                        rollback_filters.begin(),
+                        rollback_filters.end(),
+                        [](const std::wstring& f) { return ToLowerWide(f) == L"libusb0"; }),
+                    rollback_filters.end());
+                if (WriteUpperFiltersProperty(dev_info, dev_data, rollback_filters)) {
+                    RestartUsbDeviceNode(dev_info, dev_data);
+                    std::cout << "  [RESTORED] Rolled back libusb0 UpperFilter cleanly; USB port restored.\n";
+                }
             }
         } else {
             if (has_libusb0) {
@@ -287,22 +419,11 @@ int ConfigureAppleUpperFilters(bool attach_filter, bool status_only) {
                         filters.end(),
                         [](const std::wstring& f) { return ToLowerWide(f) == L"libusb0"; }),
                     filters.end());
-                BOOL ok = FALSE;
-                if (filters.empty()) {
-                    ok = SetupDiSetDeviceRegistryPropertyW(
-                        dev_info, &dev_data, SPDRP_UPPERFILTERS, nullptr, 0);
-                } else {
-                    auto raw_msz = SerializeMultiSz(filters);
-                    ok = SetupDiSetDeviceRegistryPropertyW(
-                        dev_info,
-                        &dev_data,
-                        SPDRP_UPPERFILTERS,
-                        raw_msz.data(),
-                        static_cast<DWORD>(raw_msz.size()));
-                }
-                if (ok) {
+                if (WriteUpperFiltersProperty(dev_info, dev_data, filters)) {
                     std::cout << "  [OK] Removed 'libusb0' UpperFilter cleanly.\n";
-                    RestartUsbDeviceNode(dev_info, dev_data);
+                    if (is_present) {
+                        RestartUsbDeviceNode(dev_info, dev_data);
+                    }
                 }
             } else {
                 std::cout << "  [OK] No 'libusb0' UpperFilter present on this device.\n";
@@ -311,7 +432,7 @@ int ConfigureAppleUpperFilters(bool attach_filter, bool status_only) {
     }
 
     SetupDiDestroyDeviceInfoList(dev_info);
-    return matched_devices;
+    return result;
 }
 
 bool ManageDirectShowDll(const std::filesystem::path& dll_path, bool register_server) {
@@ -383,8 +504,8 @@ int main(int argc, char** argv) {
     }
 
     if (status_only) {
-        int n = ConfigureAppleUpperFilters(false, true);
-        if (n == 0) {
+        auto r = ConfigureAppleUpperFilters(false, true);
+        if (r.matched_devices == 0) {
             std::cout << "[Status] No Apple iOS USB device currently plugged in.\n";
         }
         return 0;
@@ -403,14 +524,18 @@ int main(int argc, char** argv) {
         std::cout << "=== Installing TJCap for iOS Virtual Capture Card ===\n";
         bool dshow_ok = ManageDirectShowDll(dshow_dll, true);
         bool svc_ready = InstallLibUsb0KernelService(drivers_dir);
+        FilterConfigResult r{};
         if (svc_ready) {
-            int count = ConfigureAppleUpperFilters(true, false);
-            if (count == 0) {
+            r = ConfigureAppleUpperFilters(true, false);
+            if (r.matched_devices == 0) {
                 std::cout << "[Notice] No iPhone/iPad currently plugged in via USB. "
                              "Plug in your unlocked iPhone and re-run to attach the UpperFilter to its USB node.\n";
             }
         }
-        return dshow_ok ? 0 : 1;
+        if (!dshow_ok) return 1;
+        if (r.rollback_devices > 0) return 2;
+        if (r.conflict_devices > 0) return 3;
+        return 0;
     }
 
     if (do_uninstall) {

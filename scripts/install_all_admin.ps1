@@ -13,11 +13,11 @@ if (-not $currentPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Adm
 Set-Location -LiteralPath $PSScriptRoot
 
 Write-Host "=============================================================" -ForegroundColor Cyan
-Write-Host "  TJCap for iOS v2.2.0 一鍵安裝與安全驅動掛載程式" -ForegroundColor Cyan
+Write-Host "  TJCap for iOS v2.2.0 驅動與虛擬擷取卡安裝程式" -ForegroundColor Cyan
 Write-Host "=============================================================" -ForegroundColor Cyan
 
 if (-not (Test-Path ".\ios_vcam_driver_setup.exe") -or -not (Test-Path ".\ios_vcam_dshow.dll")) {
-    Write-Host "[錯誤] 找不到 ios_vcam_driver_setup.exe 或 ios_vcam_dshow.dll，請確認檔案完整解壓縮於同一目錄！" -ForegroundColor Red
+    Write-Host "[錯誤] 找不到 ios_vcam_driver_setup.exe 或 ios_vcam_dshow.dll，請先完整解壓縮程式目錄。" -ForegroundColor Red
     Read-Host "按 Enter 鍵離開"
     exit 1
 }
@@ -27,11 +27,11 @@ $exitCode = $LASTEXITCODE
 
 Write-Host ""
 if ($exitCode -eq 0) {
-    Write-Host "[完成] TJCap for iOS 視訊與音訊虛擬擷取卡安裝成功！" -ForegroundColor Green
-    Write-Host "  1. 開啟圖形介面：雙擊 'TJCap for iOS.exe'" -ForegroundColor White
-    Write-Host "  2. 開啟 OBS / Discord / Zoom 選取 'TJCap for iOS (Video)' 與 'TJCap for iOS (Audio)'" -ForegroundColor White
+    Write-Host "[完成] 虛擬擷取卡與驅動服務已註冊完成。" -ForegroundColor Green
+    Write-Host "  1. 執行 'TJCap for iOS.exe' 啟動擷取" -ForegroundColor White
+    Write-Host "  2. 於 OBS / Discord 選擇 'TJCap for iOS (Video)' 與 'TJCap for iOS (Audio)'" -ForegroundColor White
 } else {
-    Write-Host "[警告] 安裝程式回傳代碼 $exitCode，請檢查上方訊息。" -ForegroundColor Yellow
+    Write-Host "[警告] 設定工具回傳代碼 $exitCode，請檢查上方訊息。" -ForegroundColor Yellow
 }
 
 Write-Host ""

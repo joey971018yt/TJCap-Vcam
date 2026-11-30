@@ -9,10 +9,9 @@ PackageName: TJCap for iOS
 PackageUrl: https://github.com/joey971018yt/TJCap-for-iOS
 License: Apache-2.0
 LicenseUrl: https://github.com/joey971018yt/TJCap-for-iOS/blob/main/LICENSE
-ShortDescription: Wired 2K+ 60fps iOS USB Virtual Capture Card for Windows 10/11 (No Capture Box, No iTunes, OBS Ready).
+ShortDescription: Wired USB virtual capture card for iPhone and iPad on Windows 10/11.
 Description: >-
-  Turn any USB-C or Lightning cable into an ultra-low-latency 2K+ 60fps iPhone/iPad virtual capture card on Windows 10 & 11.
-  Features a built-in iTunes-free standalone trust pairing engine, D3D11VA hardware H.264 decoding, DirectShow video + 48kHz stereo audio filters for OBS Studio / Discord / Zoom, fullscreen live monitor, and 1:1 lossless screenshots.
+  Streams up to native 2K+ 60fps video and 48kHz stereo audio from iPhone or iPad over USB into OBS Studio, Discord, and Zoom via DirectShow. Includes standalone iTunes-free pairing, D3D11VA hardware H.264 decoding, fullscreen monitor, and lossless PNG capture.
 Moniker: tjcap-for-ios
 Tags:
   - ios

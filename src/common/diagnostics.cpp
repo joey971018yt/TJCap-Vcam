@@ -15,7 +15,7 @@ const DiagCodeSpec kNoneSpec{
     DiagSeverity::Info,
     "TJCAP-OK",
     "系統運作正常",
-    "目前未偵測到任何硬體、驅動或串流異常。",
+    "未偵測到硬體、驅動或串流異常。",
     "無需額外操作。",
     false,
 };
@@ -25,131 +25,131 @@ const DiagCodeSpec kSpecs[] = {
         DiagCode::E101_MissingCoreFiles,
         DiagSeverity::Critical,
         "TJCAP-E101",
-        "缺少核心執行檔或驅動元件",
-        "程式資料夾內遺失必要元件（如 ios_vcam_host.exe、ios_vcam_dshow.dll、libusb-1.0.dll 或 drivers\\libusb0.sys），常見於未完整解壓縮 Portable.zip 或遭防毒軟體誤隔離。",
-        "1. 請確認已將整個 ZIP 壓縮包「完整解壓縮」至同一資料夾（勿直接在壓縮檔內雙擊執行）。\n"
-        "2. 若防毒軟體攔截，請將 TJCap for iOS 資料夾加入信任排除清單，或改下載 Setup.exe 正式安裝版重新安裝。",
+        "缺少核心執行檔或驅動檔案",
+        "程式目錄缺少必要檔案（如 ios_vcam_host.exe、ios_vcam_dshow.dll、libusb-1.0.dll 或 drivers\\libusb0.sys），常見於未完整解壓縮或遭防毒軟體隔離。",
+        "1. 請將 Portable.zip 完整解壓縮至一般資料夾後再執行。\n"
+        "2. 若遭防毒軟體誤判隔離，請將資料夾加入排除清單或改用 Setup.exe 安裝。",
         false,
     },
     {
         DiagCode::E102_MissingAppleService,
         DiagSeverity::Info,
         "TJCAP-E102",
-        "未安裝 Apple 行動裝置服務（已自動啟用 TJCap 內建免 iTunes 配對引擎）",
-        "系統未偵測到 iTunes 或 Apple 裝置 (AMDS) 背景服務；TJCap 已自動接手使用內建獨立 usbmux + lockdownd 信任配對引擎，免安裝任何 Apple 軟體即可直接使用。",
-        "1. 無需安裝 iTunes！直接插上解鎖的 iPhone / iPad 點擊「🚀 智慧一鍵啟動」，手機彈出「信任這部電腦」時點擊「信任」並輸入密碼即可。\n"
-        "2. 若您電腦同時有備份手機需求而自行安裝了 iTunes / Apple 裝置，TJCap 也會自動偵測並切換為原廠服務共存模式，絕不互搶通道。",
+        "未安裝 Apple 服務（已使用內建配對引擎）",
+        "系統未安裝 iTunes 或 Apple 裝置服務；程式已改用內建 usbmux + lockdownd 配對引擎。",
+        "1. 直接連接解鎖狀態的 iPhone / iPad 並點擊「開始擷取」，於手機上點選「信任」並輸入鎖屏密碼即可。\n"
+        "2. 若日後安裝 iTunes / Apple 裝置，程式會自動切換為原廠服務共存模式。",
         false,
     },
     {
         DiagCode::E103_MissingMediaFoundation,
         DiagSeverity::Critical,
         "TJCAP-E103",
-        "系統缺少 Windows Media Foundation H.264 視訊解碼元件",
-        "找不到 mfplat.dll 或 msmpeg2vdec.dll，常見於 Windows 10 / 11 N 或 KN 歐洲精簡版系統未安裝媒體功能套件。",
-        "1. 開啟 Windows「設定 ➔ 系統 ➔ 選用功能 (Optional Features) ➔ 新增選用功能」。\n"
-        "2. 搜尋並安裝「媒體功能套件 (Media Feature Pack)」，完成後重新開機即可正常硬體解碼。",
+        "缺少 Windows Media Foundation H.264 解碼器",
+        "找不到 mfplat.dll 或 msmpeg2vdec.dll，常見於 Windows 10/11 N 或 KN 版系統未安裝媒體功能套件。",
+        "1. 開啟 Windows「設定 -> 系統 -> 選用功能 -> 新增選用功能」。\n"
+        "2. 安裝「媒體功能套件 (Media Feature Pack)」並重新開機。",
         false,
     },
     {
         DiagCode::E104_DshowNotRegistered,
         DiagSeverity::Warning,
         "TJCAP-E104",
-        "DirectShow 虛擬擷取卡尚未註冊或路徑已變更",
-        "尚未完成首次虛擬鏡頭註冊，或解壓縮資料夾在註冊後曾被搬移至其他路徑。",
-        "1. 點擊主視窗或本診斷視窗中的「🔧 安裝／修復驅動」按鈕，自動以系統管理員權限重新指向目前路徑。\n"
-        "2. 若 OBS Studio 已開啟，修復後重新啟動 OBS 即可抓到 TJCap for iOS (Video) / (Audio)。",
+        "DirectShow 虛擬擷取卡尚未註冊或路徑變更",
+        "尚未註冊虛擬擷取卡，或便攜版資料夾在註冊後曾搬移位置。",
+        "1. 點擊「修復驅動」重新註冊目前路徑。\n"
+        "2. 若 OBS 已開啟，請重新啟動 OBS 以載入 TJCap for iOS (Video) / (Audio)。",
         true,
     },
     {
         DiagCode::E201_ZadigDriverConflict,
         DiagSeverity::Critical,
         "TJCAP-E201",
-        "偵測到 iPhone 父複合裝置驅動遭 Zadig (WinUSB / libusbK) 覆蓋",
-        "曾使用 Zadig 等工具將 Apple Mobile Device USB Composite Device 原廠驅動強制替換，導致手機失去原廠配對與 QuickTime 多組態切換能力。",
-        "1. 開啟 Windows「裝置管理員」➔ 找到該 Apple / WinUSB 裝置 ➔ 右鍵「解除安裝裝置」，勾選「嘗試移除此裝置的驅動程式」。\n"
-        "2. 重新拔插 iPhone 讓系統恢復標準 USB Composite 驅動後，再點擊本程式「🔧 安裝／修復驅動」以安全 UpperFilter 模式掛載。",
+        "Apple 複合裝置驅動遭 Zadig 覆蓋",
+        "父裝置原廠驅動被替換為 WinUSB 或 libusbK，導致無法進行配對與切換 QuickTime 組態。",
+        "1. 開啟「裝置管理員」，對該 Apple / WinUSB 裝置按右鍵選「解除安裝裝置」，勾選移除驅動程式。\n"
+        "2. 重新插拔手機恢復系統預設複合驅動後，點擊「修復驅動」掛載過濾層。",
         false,
     },
     {
         DiagCode::E202_UpperFilterMissing,
         DiagSeverity::Warning,
         "TJCAP-E202",
-        "此 iPhone / iPad 尚未掛載 libusb0 安全過濾層",
-        "首次插入此台 iOS 裝置或更換不同型號手機時，尚未在該裝置節點寫入 UpperFilters=libusb0。",
-        "1. 保持手機連接在電腦上，點擊「🔧 安裝／修復驅動」（或直接點「🚀 智慧一鍵啟動」）自動完成無損掛載。\n"
-        "2. 若掛載後仍提示權限不足，請拔下 USB 線重插一次即可立即生效。",
+        "此裝置尚未掛載 libusb0 過濾層",
+        "首次連接此台 iPhone / iPad 時，裝置節點尚未寫入 UpperFilters=libusb0。",
+        "1. 保持手機連接，點擊「修復驅動」或「開始擷取」完成掛載。\n"
+        "2. 若仍顯示權限不足，請重新插拔一次 USB 線。",
         true,
     },
     {
         DiagCode::E203_UsbOpenAccessDenied,
         DiagSeverity::Error,
         "TJCAP-E203",
-        "開啟 iOS USB 裝置遭拒 (LIBUSB_ERROR_ACCESS)",
-        "已偵測到 Apple 裝置，但 Windows 拒絕開啟低階 USB 控制代碼；通常為剛安裝完過濾驅動尚未重新插拔，或權限受限。",
-        "1. 請將手機端的 USB 傳輸線拔下，等待 2 秒後重新插回電腦。\n"
-        "2. 若仍發生，請點擊一次「🔧 安裝／修復驅動」刷新裝置節點。",
+        "開啟 USB 裝置遭拒 (LIBUSB_ERROR_ACCESS)",
+        "Windows 拒絕開啟低階 USB 控制代碼，通常發生在剛掛載過濾驅動尚未重新插拔時。",
+        "1. 拔下 USB 線等待 2 秒後重新插回。\n"
+        "2. 若問題持續，點擊一次「修復驅動」重新整理裝置節點。",
         true,
     },
     {
         DiagCode::E204_UsbInterfaceBusy,
         DiagSeverity::Error,
         "TJCAP-E204",
-        "iOS QuickTime 影音通道正被其他程式佔用 (LIBUSB_ERROR_BUSY)",
-        "背景已有另一個投屏工具、macOS/Windows 虛擬機或殘留的 ios_vcam_host.exe 鎖定了 SubClass 0x2A 介面。",
-        "1. 請關閉其他手機有線投屏軟體或第三方手機助手。\n"
-        "2. 開啟工作管理員確認無多餘的 ios_vcam_host.exe 後，重新拔插 USB 線再啟動投影。",
+        "QuickTime 影音介面被佔用 (LIBUSB_ERROR_BUSY)",
+        "其他有線投屏軟體、虛擬機或殘留的 ios_vcam_host.exe 正在佔用 SubClass 0x2A 介面。",
+        "1. 關閉其他手機投屏軟體或手機管理工具。\n"
+        "2. 檢查工作管理員無殘留 ios_vcam_host.exe 後，重新插拔 USB 線再啟動。",
         false,
     },
     {
         DiagCode::E205_UsbDriverBlockedOrCodeError,
         DiagSeverity::Critical,
         "TJCAP-E205",
-        "USB 過濾驅動遭系統核心隔離 (HVCI) 封鎖或裝置節點啟動異常（已自動保護還原）",
-        "掛載 libusb0 過濾層後 Windows 回報裝置管理員錯誤碼（如 Code 39 / 31 / 19 / 52），常見於 Windows 11「核心隔離 ➔ 記憶體完整性 (HVCI)」或系統驅動封鎖清單攔截第三方核心過濾驅動。TJCap 已自動回滾過濾層，確保您的 USB 接口不會罷工。",
-        "1. 開啟 Windows 安全性 ➔「裝置安全性」➔「核心隔離詳細資料」➔ 確認「記憶體完整性 (Memory Integrity)」狀態。\n"
-        "2. 若需使用 libusb0 過濾模式，請暫時關閉「記憶體完整性」並重新開機，再點擊「🔧 安裝／修復驅動」重試。\n"
-        "3. 若仍發生衝突，請先點擊「🗑 完整移除」清除殘留過濾層並重插手機。",
+        "USB 過濾驅動遭系統核心隔離封鎖（已自動回滾）",
+        "掛載 libusb0 後裝置管理員回報錯誤（如 Code 39 / 52），常見於 Windows 11「記憶體完整性 (HVCI)」攔截過濾驅動；程式已自動移除過濾層以維持 USB 正常運作。",
+        "1. 開啟「Windows 安全性 -> 裝置安全性 -> 核心隔離詳細資料」檢查「記憶體完整性」狀態。\n"
+        "2. 若需使用過濾驅動，請關閉記憶體完整性並重開機後再點「修復驅動」。\n"
+        "3. 若仍有異常，請點「移除驅動」清理殘留設定並重插手機。",
         false,
     },
     {
         DiagCode::E301_IosNotTrustedOrLocked,
         DiagSeverity::Warning,
         "TJCAP-E301",
-        "尚未取得手機信任授權或手機處於鎖屏狀態",
-        "尚未完成「信任這部電腦」安全配對，或手機螢幕鎖定中、誤按了「不信任」，抑或使用了僅供充電的線材。",
-        "1. 請解鎖 iPhone / iPad 螢幕並保持亮屏，在手機彈出「要信任這部電腦嗎？」時點擊「信任」並輸入手機鎖屏密碼（TJCap 已內建免 iTunes 獨立配對引擎，無需額外安裝 iTunes）。\n"
-        "2. 若先前誤點了「不信任」，請將 USB 線拔下重插一次再點「🚀 智慧一鍵啟動」，並確認使用支援資料傳輸的 USB 線材。",
+        "手機尚未授權信任或處於鎖屏狀態",
+        "尚未完成「信任這部電腦」配對、手機螢幕鎖定、曾點選「不信任」，或使用了純充電線。",
+        "1. 解鎖手機螢幕，於彈出視窗點選「信任」並輸入鎖屏密碼。\n"
+        "2. 若曾誤觸「不信任」，請重新插拔 USB 線再點「開始擷取」，並確認線材支援資料傳輸。",
         false,
     },
     {
         DiagCode::E302_SetConfigFailed,
         DiagSeverity::Error,
         "TJCAP-E302",
-        "切換 USB QuickTime 組態失敗 (libusb_set_configuration)",
-        "切換至高頻寬影音組態時遭匯流排拒絕，常見於過濾驅動未完整生效或外接 USB Hub 供電不足。",
-        "1. 點擊「🔧 安裝／修復驅動」重新確認 UpperFilter 狀態。\n"
-        "2. 改插電腦主機板後方的原生 USB 3.0 / Type-C 接口（避免透過無獨立供電的集線器或機殼前置延長孔），並重插手機。",
+        "切換 USB QuickTime 組態失敗",
+        "切換影音組態時遭匯流排拒絕，常見於過濾驅動未生效或外接 USB 集線器供電不足。",
+        "1. 點擊「修復驅動」確認過濾層狀態。\n"
+        "2. 改接主機板後方的原生 USB 接口並重插手機。",
         true,
     },
     {
         DiagCode::E303_HandshakeNoFrames,
         DiagSeverity::Warning,
         "TJCAP-E303",
-        "USB 影音通道已建立但逾時未收到畫面封包",
-        "已成功宣稱 QuickTime 介面並送出音視訊同步握手，但超過 8 秒未收到任何 H.264 影格；通常因手機在握手瞬間鎖屏或 iOS 媒體服務暫時卡住。",
-        "1. 請將 iPhone / iPad 解鎖並滑動一下螢幕。\n"
-        "2. 若仍無畫面，請點擊「停止投影」，拔插一次 USB 線後再重新點擊「啟動投影」。",
+        "影音通道已建立但逾時未收到畫面",
+        "已完成握手但超過 8 秒未收到 H.264 影格，通常因握手瞬間手機鎖屏或 iOS 媒體服務暫停。",
+        "1. 解鎖手機並滑動一下螢幕。\n"
+        "2. 若仍無畫面，點擊停止後重新插拔 USB 線再啟動。",
         false,
     },
     {
         DiagCode::E304_UsbTransferIoDrop,
         DiagSeverity::Error,
         "TJCAP-E304",
-        "USB 傳輸途中發生 I/O 中斷或頻寬溢位",
-        "串流期間收到 LIBUSB_ERROR_IO / PIPE / OVERFLOW / NO_DEVICE；除正常拔線外，多因線材接觸不良、機殼前置 USB 孔壓降過大，或老舊 USB 孔跑超高碼率所致。",
-        "1. 檢查 Lightning / USB-C 接頭是否鬆動，並優先改插「主機板後方原生 USB 接口」。\n"
-        "2. 若使用一般 USB 2.0 線材偶發瞬斷，可於啟動前將最大解析度上限調降至「1080p (1920p)」以降低峰值匯流排負載。",
+        "USB 傳輸中斷或頻寬溢位",
+        "收到 LIBUSB_ERROR_IO / PIPE / OVERFLOW / NO_DEVICE，多因線材鬆動、前置 USB 孔壓降或 USB 2.0 頻寬不足。",
+        "1. 檢查接頭是否鬆動，建議改插主機板後方原生 USB 接口。\n"
+        "2. 使用 USB 2.0 線材時，可先將解析度上限調降至 1080p (1920p)。",
         false,
     },
     {
@@ -157,48 +157,48 @@ const DiagCodeSpec kSpecs[] = {
         DiagSeverity::Critical,
         "TJCAP-E401",
         "H.264 視訊解碼器初始化失敗",
-        "顯示卡 D3D11VA 硬體解碼與系統軟體解碼器皆無法建立，可能因顯示卡驅動異常或缺少系統解碼器。",
-        "1. 請嘗試取消勾選主視窗的「啟用 GPU 硬體超低延遲解碼 (D3D11VA)」改用 CPU 軟解測試。\n"
-        "2. 更新 NVIDIA / AMD / Intel 顯示卡驅動程式；若為 Windows N 版請安裝 Media Feature Pack。",
+        "D3D11VA 硬體解碼與系統軟體解碼皆無法建立，可能因顯卡驅動異常或缺少系統解碼元件。",
+        "1. 嘗試關閉「GPU 硬體解碼 (D3D11VA)」改用 CPU 軟解測試。\n"
+        "2. 更新顯示卡驅動；Windows N 版請確認已安裝 Media Feature Pack。",
         false,
     },
     {
         DiagCode::E402_GpuFallbackToSoftware,
         DiagSeverity::Warning,
         "TJCAP-E402",
-        "GPU 硬體解碼異常，已自動無縫降級為 CPU 軟體解碼",
-        "顯示卡 D3D11VA 發生驅動重置 (TDR) 或不支援目前畫面組態；系統已自動切換至 CPU 軟體解碼以確保直播不中斷。",
-        "1. 目前串流已自動恢復運作，您可繼續使用。\n"
-        "2. 若 CPU 軟解在 2K+ 下延遲超過 14ms，建議稍後更新顯示卡驅動，或將解析度上限選為 1080p。",
+        "GPU 硬解異常，已切換為 CPU 軟體解碼",
+        "D3D11VA 發生驅動重置 (TDR) 或不支援目前組態，已自動改用 CPU 解碼維持輸出。",
+        "1. 串流仍正常運作，可繼續使用。\n"
+        "2. 若 CPU 解碼延遲超過 14ms，建議更新顯卡驅動或將解析度上限設為 1080p。",
         false,
     },
     {
         DiagCode::E403_HighDecodeLatency,
         DiagSeverity::Warning,
         "TJCAP-E403",
-        "解碼管線延遲偏高（超過 60fps 16.7ms 預算）",
-        "單張影格解碼與縮放耗時過長，可能導致 60fps 直播掉幀；常見於未開啟 D3D11VA 硬體解碼卻執行 2K+ 超高解析度。",
-        "1. 請確認已勾選「啟用 GPU 硬體超低延遲解碼 (D3D11VA)」。\n"
-        "2. 若電腦無獨立／內建硬解加速能力，建議將最大解析度改選為「1080p (1920p)」或「720p (1280p)」。",
+        "解碼管線延遲超過 16.7ms",
+        "單張影格處理耗時偏高，可能影響 60fps 流暢度，常見於未開啟硬體解碼下輸出 2K+ 畫面。",
+        "1. 確認已開啟「GPU 硬體解碼 (D3D11VA)」。\n"
+        "2. 若硬體不支援加速，請將解析度上限改為 1080p 或 720p。",
         false,
     },
     {
         DiagCode::E501_AudioEndpointLost,
         DiagSeverity::Warning,
         "TJCAP-E501",
-        "電腦端音訊監聽裝置已斷開或失效",
-        "直播途中拔除了耳機／USB 音效卡或藍牙音訊中斷 (AUDCLNT_E_DEVICE_INVALIDATED)。註：OBS 內的「TJCap for iOS (Audio)」不受影響仍正常收音！",
-        "1. 若僅需 OBS 直播收音，可忽略此提示，OBS 音軌完全正常。\n"
-        "2. 若需恢復電腦耳機同步監聽，請重新接上耳機後停止並重新啟動一次投影。",
+        "電腦端音訊監聽裝置已中斷",
+        "耳機或音效裝置在中途拔除 (AUDCLNT_E_DEVICE_INVALIDATED)；OBS 內的 TJCap for iOS (Audio) 不受影響。",
+        "1. 僅需 OBS 收音時可忽略此訊息。\n"
+        "2. 若需恢復耳機監聽，請重新接上音訊裝置後重啟一次擷取。",
         false,
     },
     {
         DiagCode::E502_SharedMemInitFailed,
         DiagSeverity::Critical,
         "TJCAP-E502",
-        "無法建立跨行程高畫質共享記憶體 (IosUsbVcamSharedMemV2)",
-        "系統可用虛擬記憶體（分頁檔 Commit Charge）不足，或遭舊版高權限行程鎖定同名區段。",
-        "1. 關閉佔用大量記憶體的閒置程式，確認 Windows 虛擬記憶體（分頁檔）未被手動停用。\n"
+        "無法建立共享記憶體 (IosUsbVcamSharedMemV2)",
+        "系統分頁檔虛擬記憶體不足，或有殘留行程佔用同名共享區段。",
+        "1. 關閉佔用大量記憶體的程式，確認系統未停用虛擬記憶體分頁檔。\n"
         "2. 重新啟動 TJCap for iOS 與 OBS Studio。",
         false,
     },
@@ -206,10 +206,10 @@ const DiagCodeSpec kSpecs[] = {
         DiagCode::E503_HostUnexpectedExit,
         DiagSeverity::Critical,
         "TJCAP-E503",
-        "背景擷取核心程序 (ios_vcam_host.exe) 異常終止",
-        "擷取引擎在非使用者手動停止的情況下提前結束並回傳非零錯誤碼。",
-        "1. 請檢視下方「程序結束代碼說明」與近期錯誤紀錄。\n"
-        "2. 點擊「📋 複製診斷報告」或「🐞 開啟 GitHub 回報問題」將完整脫敏診斷單提供給開發者快速排查。",
+        "擷取背景程序 (ios_vcam_host.exe) 異常結束",
+        "背景擷取程序在未手動停止的情況下回傳非零錯誤碼結束。",
+        "1. 查看下方程序結束代碼與近期事件紀錄。\n"
+        "2. 點擊「複製報告」或「GitHub 回報」提交脫敏診斷資訊。",
         false,
     },
 };
@@ -219,7 +219,7 @@ const DiagCodeSpec kNoneSpecEn{
     DiagSeverity::Info,
     "TJCAP-OK",
     "System Operating Normally",
-    "No hardware, driver, or streaming faults have been detected.",
+    "No hardware, driver, or streaming faults detected.",
     "No action required.",
     false,
 };
@@ -229,20 +229,20 @@ const DiagCodeSpec kSpecsEn[] = {
         DiagCode::E101_MissingCoreFiles,
         DiagSeverity::Critical,
         "TJCAP-E101",
-        "Missing Core Executables or Driver Components",
-        "Required files are missing from the app folder (e.g. ios_vcam_host.exe, ios_vcam_dshow.dll, libusb-1.0.dll, or drivers\\libusb0.sys), commonly caused by running directly inside a ZIP archive or antivirus quarantine.",
-        "1. Extract the entire Portable ZIP archive into a normal folder before launching (do not run from inside the ZIP viewer).\n"
-        "2. If quarantined by antivirus software, allow the TJCap for iOS folder or reinstall using the official Setup.exe installer.",
+        "Missing Core Executables or Driver Files",
+        "Required files are missing from the app folder (ios_vcam_host.exe, ios_vcam_dshow.dll, libusb-1.0.dll, or drivers\\libusb0.sys), usually from running inside a ZIP viewer or antivirus quarantine.",
+        "1. Extract the entire Portable ZIP to a regular folder before launching.\n"
+        "2. If quarantined by antivirus, add an exclusion or reinstall with Setup.exe.",
         false,
     },
     {
         DiagCode::E102_MissingAppleService,
         DiagSeverity::Info,
         "TJCAP-E102",
-        "Apple Service Not Installed (Built-in iTunes-Free Pairing Active)",
-        "Neither iTunes nor Apple Devices (AMDS) is installed; TJCap automatically uses its built-in standalone usbmux + lockdownd pairing engine — no Apple software installation required.",
-        "1. No need to install iTunes! Simply unlock your iPhone / iPad, click 'Smart Start', and tap 'Trust' + enter your passcode when prompted.\n"
-        "2. If you later install iTunes / Apple Devices for backups, TJCap automatically detects it and yields usbmux cleanly with zero conflict.",
+        "Apple Service Absent (Standalone Pairing Active)",
+        "Neither iTunes nor Apple Devices is installed; TJCap is using its built-in usbmux + lockdownd pairing engine.",
+        "1. Connect an unlocked iPhone / iPad, click 'Start Capture', and tap 'Trust' on the device.\n"
+        "2. If iTunes or Apple Devices is installed later, TJCap automatically switches to coexistence mode.",
         false,
     },
     {
@@ -250,159 +250,159 @@ const DiagCodeSpec kSpecsEn[] = {
         DiagSeverity::Critical,
         "TJCAP-E103",
         "Windows Media Foundation H.264 Decoder Missing",
-        "mfplat.dll or msmpeg2vdec.dll was not found. This commonly occurs on Windows 10/11 N or KN editions without Media Feature Pack.",
+        "mfplat.dll or msmpeg2vdec.dll was not found, typically on Windows 10/11 N or KN editions without Media Feature Pack.",
         "1. Open Windows Settings -> System -> Optional Features -> Add an optional feature.\n"
-        "2. Search for and install 'Media Feature Pack', then reboot your PC.",
+        "2. Install 'Media Feature Pack' and reboot.",
         false,
     },
     {
         DiagCode::E104_DshowNotRegistered,
         DiagSeverity::Warning,
         "TJCAP-E104",
-        "DirectShow Virtual Capture Card Not Registered or Moved",
-        "The virtual capture card has not been registered yet, or the portable folder was moved after registration.",
-        "1. Click 'Install / Repair Driver' in the main window or this dialog to register the current path as administrator.\n"
-        "2. If OBS Studio is already open, restart OBS to see 'TJCap for iOS (Video)' and 'TJCap for iOS (Audio)'.",
+        "DirectShow Virtual Capture Card Not Registered",
+        "The DirectShow filter has not been registered yet, or the portable folder was moved after registration.",
+        "1. Click 'Repair Driver' to register the current path.\n"
+        "2. Restart OBS Studio if it is already open.",
         true,
     },
     {
         DiagCode::E201_ZadigDriverConflict,
         DiagSeverity::Critical,
         "TJCAP-E201",
-        "Apple USB Composite Driver Overwritten by Zadig (WinUSB / libusbK)",
-        "A third-party tool such as Zadig replaced the original USB Composite Device driver, breaking pairing and QuickTime configuration switching.",
-        "1. Open Windows Device Manager -> locate the Apple / WinUSB device -> right-click 'Uninstall device' and check 'Attempt to remove the driver'.\n"
-        "2. Reconnect your iPhone so Windows restores the stock USB Composite driver, then click 'Install / Repair Driver' here to attach the safe UpperFilter.",
+        "Apple Composite Driver Replaced by Zadig",
+        "WinUSB or libusbK replaced the stock USB Composite driver on the parent device, preventing pairing and QuickTime mode switching.",
+        "1. In Device Manager, right-click the Apple / WinUSB device -> Uninstall device (check 'Attempt to remove the driver').\n"
+        "2. Replug the device to restore the stock composite driver, then click 'Repair Driver'.",
         false,
     },
     {
         DiagCode::E202_UpperFilterMissing,
         DiagSeverity::Warning,
         "TJCAP-E202",
-        "libusb0 Safe Filter Not Attached to This iOS Device Yet",
-        "When connecting this iPhone / iPad for the first time, UpperFilters=libusb0 has not been attached to its device node yet.",
-        "1. Keep your device plugged in and click 'Install / Repair Driver' (or 'Smart Start') to attach the non-destructive filter.\n"
-        "2. If access is still denied afterward, unplug and reconnect the USB cable once.",
+        "libusb0 Filter Not Attached to Device",
+        "UpperFilters=libusb0 has not been configured on this iOS device node yet.",
+        "1. Keep the device connected and click 'Repair Driver' or 'Start Capture'.\n"
+        "2. Replug the USB cable once if access is still denied.",
         true,
     },
     {
         DiagCode::E203_UsbOpenAccessDenied,
         DiagSeverity::Error,
         "TJCAP-E203",
-        "Failed to Open iOS USB Device (LIBUSB_ERROR_ACCESS)",
-        "The Apple device was found, but Windows denied opening a low-level USB handle — usually because the device needs one replug right after filter installation.",
-        "1. Unplug the USB cable from your iPhone / iPad, wait 2 seconds, and plug it back in.\n"
-        "2. If it persists, click 'Install / Repair Driver' once to refresh the device node.",
+        "USB Device Access Denied (LIBUSB_ERROR_ACCESS)",
+        "Windows denied opening a USB handle, commonly when the device needs a replug after attaching the filter driver.",
+        "1. Unplug the USB cable, wait 2 seconds, and reconnect.\n"
+        "2. Click 'Repair Driver' if the error persists.",
         true,
     },
     {
         DiagCode::E204_UsbInterfaceBusy,
         DiagSeverity::Error,
         "TJCAP-E204",
-        "iOS QuickTime Media Interface Is Busy (LIBUSB_ERROR_BUSY)",
-        "Another screen-mirroring app, VM USB passthrough, or leftover ios_vcam_host.exe is currently holding SubClass 0x2A.",
-        "1. Close any other wired iOS mirroring tools or phone manager software.\n"
-        "2. Check Task Manager for leftover ios_vcam_host.exe processes, then replug the USB cable and restart capture.",
+        "QuickTime USB Interface Busy (LIBUSB_ERROR_BUSY)",
+        "Another mirroring app, VM USB passthrough, or leftover ios_vcam_host.exe holds SubClass 0x2A.",
+        "1. Close other wired mirroring or phone management apps.\n"
+        "2. End any leftover ios_vcam_host.exe in Task Manager, replug USB, and start again.",
         false,
     },
     {
         DiagCode::E205_UsbDriverBlockedOrCodeError,
         DiagSeverity::Critical,
         "TJCAP-E205",
-        "USB Filter Driver Blocked by HVCI / Core Isolation or PnP Start Failure (Auto-Rolled Back)",
-        "After attaching the libusb0 UpperFilter, Windows reported a Device Manager PnP error (e.g. Code 39 / 31 / 19 / 52), typically caused by Windows 11 Core Isolation (Memory Integrity / HVCI) blocking third-party kernel filters. TJCap automatically rolled back the filter so your USB port remains healthy.",
-        "1. Open Windows Security -> Device Security -> Core Isolation Details -> check 'Memory Integrity' status.\n"
-        "2. To allow the libusb0 filter driver, temporarily disable 'Memory Integrity', reboot, and click 'Repair Driver'.\n"
-        "3. If conflicts persist, click 'Uninstall' to clear stale filter entries and replug your iPhone.",
+        "USB Filter Blocked by HVCI / PnP Error (Rolled Back)",
+        "Device Manager reported a PnP error (Code 39 / 52) after attaching libusb0, typically due to Windows 11 Memory Integrity (HVCI). The filter was rolled back automatically.",
+        "1. Check Windows Security -> Device Security -> Core Isolation -> Memory Integrity.\n"
+        "2. Disable Memory Integrity and reboot if you wish to use the libusb0 filter, then click 'Repair Driver'.\n"
+        "3. Click 'Uninstall' to clear stale filter entries if needed.",
         false,
     },
     {
         DiagCode::E301_IosNotTrustedOrLocked,
         DiagSeverity::Warning,
         "TJCAP-E301",
-        "Device Not Trusted / Locked or QuickTime Mode Unavailable",
-        "Trust pairing has not completed yet, the iPhone screen is locked, 'Don't Trust' was tapped, or a charge-only cable is used.",
-        "1. Unlock your iPhone / iPad, keep the screen awake, and tap 'Trust' + enter your passcode when prompted (TJCap includes a built-in iTunes-free pairing engine).\n"
-        "2. If 'Don't Trust' was tapped earlier, unplug and replug the USB cable once, click 'Smart Start', and verify your USB cable supports data transfer.",
+        "Device Locked or Not Trusted",
+        "Pairing is incomplete, the screen is locked, 'Don't Trust' was tapped, or a charge-only cable is in use.",
+        "1. Unlock your iPhone / iPad and tap 'Trust' + enter your passcode when prompted.\n"
+        "2. If 'Don't Trust' was tapped, replug the cable, click 'Start Capture', and verify the cable supports data.",
         false,
     },
     {
         DiagCode::E302_SetConfigFailed,
         DiagSeverity::Error,
         "TJCAP-E302",
-        "Failed to Switch USB QuickTime Configuration (libusb_set_configuration)",
-        "The USB bus rejected switching to the high-bandwidth media configuration, often due to filter state or an underpowered USB hub.",
-        "1. Click 'Install / Repair Driver' to verify the libusb0 UpperFilter state.\n"
-        "2. Connect directly to a rear motherboard USB 3.0 / USB-C port (avoid unpowered hubs or front-panel extension ports) and replug.",
+        "Failed to Set QuickTime USB Configuration",
+        "Switching to the media USB configuration failed, often due to filter state or an underpowered USB hub.",
+        "1. Click 'Repair Driver' to verify the filter setup.\n"
+        "2. Use a direct rear motherboard USB port instead of an unpowered hub.",
         true,
     },
     {
         DiagCode::E303_HandshakeNoFrames,
         DiagSeverity::Warning,
         "TJCAP-E303",
-        "QuickTime Interface Claimed but Timed Out Waiting for Video Frames",
-        "The QuickTime media channel opened and handshake completed, but no H.264 frames arrived within 8 seconds (often caused by locking the phone mid-handshake or stalled iOS media daemon).",
-        "1. Unlock your iPhone / iPad and swipe the screen.\n"
-        "2. If the screen stays blank, click Stop, unplug and replug the USB cable, then start capture again.",
+        "Timed Out Waiting for Video Frames",
+        "QuickTime handshake succeeded, but no H.264 frames arrived within 8 seconds (often due to screen lock mid-handshake).",
+        "1. Unlock the iPhone / iPad and swipe the screen.\n"
+        "2. If still blank, stop capture, replug the USB cable, and start again.",
         false,
     },
     {
         DiagCode::E304_UsbTransferIoDrop,
         DiagSeverity::Error,
         "TJCAP-E304",
-        "USB Transfer I/O Drop or Bandwidth Overflow Mid-Stream",
-        "Received LIBUSB_ERROR_IO / PIPE / OVERFLOW / NO_DEVICE during streaming — besides intentional unplugging, this is commonly caused by a loose cable, front-panel voltage drop, or high bitrate on a noisy USB 2.0 port.",
-        "1. Check the Lightning / USB-C connector and plug directly into a rear motherboard USB port.\n"
-        "2. If using a standard USB 2.0 cable with occasional drops, lower the max resolution ceiling to '1080p (1920p)' before starting.",
+        "USB Transfer Interrupted Mid-Stream",
+        "Received LIBUSB_ERROR_IO / PIPE / OVERFLOW / NO_DEVICE, typically caused by a loose connector, front-panel voltage drop, or USB 2.0 bandwidth saturation.",
+        "1. Check the cable connection and prefer a rear motherboard USB port.\n"
+        "2. Lower the resolution cap to 1080p (1920p) when using USB 2.0 cables.",
         false,
     },
     {
         DiagCode::E401_DecoderInitFailed,
         DiagSeverity::Critical,
         "TJCAP-E401",
-        "H.264 Video Decoder Initialization Failed",
-        "Both D3D11VA GPU hardware decode and CPU software decode failed to initialize.",
-        "1. Try unchecking 'Enable GPU Hardware Decode (D3D11VA)' in the main window to test CPU software decode.\n"
-        "2. Update your NVIDIA / AMD / Intel GPU driver; on Windows N editions, install Media Feature Pack.",
+        "H.264 Decoder Initialization Failed",
+        "Both D3D11VA hardware decode and CPU software decode failed to initialize.",
+        "1. Turn off 'GPU Hardware Decode (D3D11VA)' to test software decoding.\n"
+        "2. Update your GPU driver; on Windows N editions, install Media Feature Pack.",
         false,
     },
     {
         DiagCode::E402_GpuFallbackToSoftware,
         DiagSeverity::Warning,
         "TJCAP-E402",
-        "GPU Decode Error — Seamlessly Switched to CPU Software Decode",
-        "D3D11VA experienced a driver reset (TDR) or unsupported format; TJCap automatically fell back to CPU software decode to keep your stream live.",
-        "1. Your stream has automatically recovered and remains active.\n"
-        "2. If software decode latency exceeds 14ms at 2K+, consider updating your GPU driver or selecting 1080p max resolution.",
+        "GPU Decode Error — Switched to CPU Decode",
+        "D3D11VA encountered a driver reset (TDR) or unsupported state; CPU software decode took over automatically.",
+        "1. Capture remains active with no action required.\n"
+        "2. Update your GPU driver or cap resolution at 1080p if CPU latency exceeds 14ms.",
         false,
     },
     {
         DiagCode::E403_HighDecodeLatency,
         DiagSeverity::Warning,
         "TJCAP-E403",
-        "High Decode Pipeline Latency (Exceeding 16.7ms 60fps Budget)",
-        "Per-frame decode and scaling latency is high and may cause dropped frames at 60fps — commonly when running 2K+ without GPU hardware decode.",
-        "1. Make sure 'Enable GPU Hardware Decode (D3D11VA)' is checked.\n"
-        "2. On systems without GPU H.264 acceleration, select '1080p (1920p)' or '720p (1280p)' as the resolution ceiling.",
+        "Decode Latency Exceeds 16.7ms Budget",
+        "Frame decode and scaling time is high for 60fps, usually when decoding 2K+ on CPU.",
+        "1. Enable 'GPU Hardware Decode (D3D11VA)'.\n"
+        "2. Select 1080p or 720p on systems without hardware H.264 decode.",
         false,
     },
     {
         DiagCode::E501_AudioEndpointLost,
         DiagSeverity::Warning,
         "TJCAP-E501",
-        "PC Audio Monitoring Output Disconnected or Invalidated",
-        "Your headset, USB DAC, or Bluetooth output disconnected mid-stream (AUDCLNT_E_DEVICE_INVALIDATED). Note: OBS 'TJCap for iOS (Audio)' is unaffected and continues receiving audio.",
-        "1. If you only need OBS audio capture, you can safely ignore this warning.\n"
-        "2. To restore PC headphone monitoring, reconnect your audio device and restart capture once.",
+        "PC Audio Monitoring Device Disconnected",
+        "The selected playback device disconnected mid-stream (AUDCLNT_E_DEVICE_INVALIDATED). OBS 'TJCap for iOS (Audio)' is unaffected.",
+        "1. Ignore this notice if you only capture audio in OBS.\n"
+        "2. Reconnect your headphones and restart capture to resume PC monitoring.",
         false,
     },
     {
         DiagCode::E502_SharedMemInitFailed,
         DiagSeverity::Critical,
         "TJCAP-E502",
-        "Failed to Create High-Res Shared Memory (IosUsbVcamSharedMemV2)",
-        "Insufficient Windows virtual memory (pagefile commit charge) or a stale elevated process is locking the shared section.",
-        "1. Close memory-heavy idle apps and verify the Windows paging file is enabled.\n"
+        "Shared Memory Allocation Failed (IosUsbVcamSharedMemV2)",
+        "Insufficient Windows commit memory (pagefile) or a stale elevated process holding the section.",
+        "1. Close memory-heavy applications and ensure the Windows pagefile is enabled.\n"
         "2. Restart TJCap for iOS and OBS Studio.",
         false,
     },
@@ -410,10 +410,10 @@ const DiagCodeSpec kSpecsEn[] = {
         DiagCode::E503_HostUnexpectedExit,
         DiagSeverity::Critical,
         "TJCAP-E503",
-        "Background Capture Engine (ios_vcam_host.exe) Exited Unexpectedly",
-        "The capture engine terminated prematurely with a non-zero exit code without a manual stop request.",
-        "1. Review the process exit code details and recent events below.\n"
-        "2. Click 'Copy Redacted Report' or 'Report Issue on GitHub' to share the anonymized report for quick troubleshooting.",
+        "Capture Process (ios_vcam_host.exe) Exited Unexpectedly",
+        "The background capture process exited with a non-zero code without a stop request.",
+        "1. Check the exit code details and recent events below.\n"
+        "2. Click 'Copy Report' or 'Report on GitHub' to submit the redacted log.",
         false,
     },
 };
@@ -769,39 +769,39 @@ std::string BuildGitHubNewIssueUrl(
     std::string body;
     if (en) {
         body =
-            "### Issue Summary\n"
-            "(Please describe your setup, e.g. iPhone/iPad model, iOS version, USB cable/port)\n\n"
-            "### Auto-Detected Summary\n";
+            "### Summary\n"
+            "(Device model, iOS version, USB cable/port)\n\n"
+            "### Detected Status\n";
         body += "- Version: `v" + std::string(app_version) + "`\n";
         if (primary_code != DiagCode::None) {
-            body += std::string("- Primary Code: `") + spec.code_str + "` (" + spec.title_utf8 + ")\n";
+            body += std::string("- Code: `") + spec.code_str + "` (" + spec.title_utf8 + ")\n";
         }
         if (!short_summary_utf8.empty()) {
             body += "- Detail: " + RedactSensitiveReportText(short_summary_utf8) + "\n";
         }
         body +=
-            "\n### Full Diagnostic Report (Privacy-Redacted)\n"
-            "> 💡 **Your diagnostic report has been copied to your clipboard. Press `Ctrl + V` below to paste it:**\n\n"
+            "\n### Diagnostic Report (Redacted)\n"
+            "Report copied to clipboard — press `Ctrl + V` below:\n\n"
             "```text\n"
-            "(Press Ctrl+V here to paste your diagnostic report)\n"
+            "(Paste diagnostic report here)\n"
             "```\n";
     } else {
         body =
-            "### 問題簡述\n"
-            "（請在此補充您遇到的操作情境，例如手機型號、iOS 版本、使用的線材）\n\n"
-            "### 自動偵測摘要\n";
+            "### 問題描述\n"
+            "（請補充裝置型號、iOS 版本與使用線材）\n\n"
+            "### 偵測摘要\n";
         body += "- 版本：`v" + std::string(app_version) + "`\n";
         if (primary_code != DiagCode::None) {
-            body += std::string("- 主要錯誤碼：`") + spec.code_str + "` (" + spec.title_utf8 + ")\n";
+            body += std::string("- 錯誤碼：`") + spec.code_str + "` (" + spec.title_utf8 + ")\n";
         }
         if (!short_summary_utf8.empty()) {
-            body += "- 狀態摘要：" + RedactSensitiveReportText(short_summary_utf8) + "\n";
+            body += "- 摘要：" + RedactSensitiveReportText(short_summary_utf8) + "\n";
         }
         body +=
-            "\n### 完整系統診斷報告（已自動隱私脫敏）\n"
-            "> 💡 **診斷報告已自動複製到您的剪貼簿，請直接在下方空白處按 `Ctrl + V` 貼上：**\n\n"
+            "\n### 診斷報告（已脫敏）\n"
+            "報告已複製至剪貼簿，請於下方區塊按 `Ctrl + V` 貼上：\n\n"
             "```text\n"
-            "（請在此按 Ctrl+V 貼上剪貼簿中的診斷報告）\n"
+            "（按 Ctrl+V 貼上診斷報告）\n"
             "```\n";
     }
 

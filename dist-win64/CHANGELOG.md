@@ -4,6 +4,33 @@
 
 ---
 
+## [v2.1.0] - 2026-11-29 — 全新 Midnight Dark Studio 深色控制台 UI 與 USB 接口防衝突／防罷工全面加固
+
+### 🎨 介面全面美化升級 (UI Redesign)
+- **全新 Midnight Dark Studio 深色工作站主題 (`src/gui/gui_main.cpp`)**：
+  - 採用統一高對比暗色設計系統（`#0D1117` 主畫布、`#151B24` 圓角卡片、`#0F141D` 內嵌等寬日誌控制台、`#263144` 細緻框線），零第三方 UI 依賴。
+  - 動態載入 `dwmapi.dll`（`ApplyModernDarkWindowChrome`），為**主控制台**、**獨立大視窗 (`TJCap Live Monitor`)**、**自動更新視窗**與**診斷報錯中心**全面套用 Windows 10 / 11 原生深色標題列、系統圓角與一致邊框色彩。
+- **全套自繪現代化原生 Win32 元件**：
+  - 圓角語意按鈕（主動作藍、成功綠、危險紅、警告／強調淡底與次要按鈕），完整支援 Hover、Pressed、Disabled 與鍵盤焦點狀態。
+  - 現代化圓角切換開關（Toggle Switch）取代傳統方塊勾選框，並打造深色圓角自繪下拉選單（Owner-Draw ComboBox + 向量下拉箭頭 + 深色下拉清單）。
+  - 升級 **Hero 狀態橫幅**（左側狀態光條＋圓角狀態膠囊徽章 `LIVE` / `READY` / `SETUP` / `CONFLICT` / `USB ERROR`，即時顯示 HVCI 與 PnP 裝置錯誤碼）及 **四格獨立遙測卡片**（帶漸層面積填充折線圖、圓角硬解／軟解標籤與可點擊診斷卡 Hover 高亮）。
+
+### 🛡️ USB 接口權限與衝突深度加固 — 根治「接口罷工」(USB Stability & Hardening)
+- **嚴格攔截 Zadig 驅動自我堆疊 (`IsConflictingUsbFunctionDriver`)**：
+  - `ios_vcam_driver_setup.exe` 偵測到 `winusb` / `libusbk` / `libusb0` 作為功能驅動時立即中止掛載並回傳退出碼 `3`，杜絕把 `UpperFilters=libusb0` 疊加在衝突驅動上引發 PnP Code 10/19/31/39 接口罷工。
+- **HVCI 記憶體完整性偵測與「掛載失敗自動回滾保護 (`TJCAP-E205`)」**：
+  - 掛載前自動正規化既有 `libusb0` 系統服務（修復曾被停用或路徑過時的服務設定）；重啟 USB 裝置節點後透過 `CM_Get_DevNode_Status` 即時驗證節點健康度，若偵測到 `DN_HAS_PROBLEM`（例如 Windows 11 記憶體完整性 HVCI 阻擋或 Code 39/31/52），**立即自動移除 `UpperFilters` 並還原 USB 節點**（退出碼 `2`），不再讓 iPhone USB 接口卡死。
+  - 新增診斷碼 **`TJCAP-E205`**（含繁中／英文根因與修復指引），診斷中心擴充至 **9 項深度自檢**（新增 USB 權限、程序提權狀態、HVCI 與 PnP 錯誤碼檢查）。
+- **嚴格限定一般模式 iOS 父節點 PID (`IsAppleIosProductId` / `IsAppleIosParentHardwareId`)**：
+  - 僅針對一般模式 iOS 父裝置（`PID 0x1290–0x12AF`）操作，嚴格排除 `&MI_` 子介面、DFU 模式（`0x1227`）、恢復模式（`0x1281`）與舊款 iPod；`--uninstall` 亦清除未插線裝置的殘留 `UpperFilters`。
+- **修復 USB 釋放順序、可中斷連線等待與防雙開搶佔**：
+  - 修正 `CloseAndRestoreUsbMux()` 結束順序：先 `release_interface` → `set_configuration(usbmux)` → 再送復原控制傳輸，並在斷線時跳過阻塞停止封包；`OpenAndClaimQuickTimeInterface()` 支援即時響應停止旗標（GUI 優雅等待延長至 5 秒），避免 `TerminateProcess` 強殺造成介面卡死在 QuickTime 組態；新增有限次數 `clear_halt` 端點停滯自癒。
+  - 主程式與背景宿主新增單一實例具名 Mutex 鎖定防止雙開互搶 USB 通道；GUI 加入 `WM_DEVICECHANGE` 500ms 防抖與驅動設定期間鎖定，避免 PnP 重啟中途送出探測 IOCTL。
+- **跨權限共享記憶體存取修正 (`SharedCaptureProducer::Open`)**：
+  - 套用含 Low Mandatory Label 的跨權限安全描述符，解決使用者以「系統管理員身分」啟動 TJCap 時，一般權限的 OBS / Discord 讀取共享記憶體發生 `ERROR_ACCESS_DENIED` 的問題。
+
+---
+
 ## [v2.0.0] - 2026-11-27 — 正式更名「TJCap for iOS」全新品牌版本
 
 ### 🏷️ 品牌正式更名與升級相容 (Rebrand & Seamless Upgrade)

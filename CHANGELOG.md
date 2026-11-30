@@ -4,6 +4,25 @@
 
 ---
 
+## [v2.2.0] - 2026-11-30 — 內建「免裝 iTunes / Apple Devices」獨立信任配對引擎（雙模式零衝突）
+
+### ✨ 新增功能 (Added)
+- **🔌 免裝 iTunes / Apple 裝置，全新電腦直接插線即用 (`ios_standalone_pair` / `ios_pair_crypto` / `ios_lockdown_plist`)**：
+  - 內建輕量級 **`usbmux` (v1 / v2 `0xFEEDFACE`) + 偽 TCP (`Port 62078`) + `lockdownd` 信任配對引擎**：即使電腦完全沒有預先下載或安裝 iTunes / Apple 裝置（Apple Devices），點擊「`🚀 智慧一鍵啟動`」即可直接切換至 `usbmux` 組態（`0xFF/0xFE/0x02`）、主動喚起 iPhone / iPad 上的 **「要信任這部電腦嗎？」** 視窗並完成安全配對，隨後無縫進入 2K+ 60fps QuickTime 鏡像擷取。
+- **🔐 100% Windows 原生加密 (`BCrypt`)、零額外外部 DLL 依賴**：
+  - 直接採用 Windows 內建 CNG (`bcrypt.dll`) 動態產生 RSA-2048 金鑰對並以 `SHA-256 PKCS#1` 簽發符合 iOS `lockdownd` 規範的 `Root / Host / Device` X.509v3 憑證，不額外捆綁龐大的第三方加密 DLL。
+- **💾 一次信任永久記憶與既有紀錄無縫復用**：
+  - 固定主機識別碼（`SystemBUID` / 決定性 `HostID`）與配對紀錄持久化於 `%LOCALAPPDATA%\TJCapForiOS\Pairing\`，拔插 USB 無需重複點擊信任，也不會重複消耗手機配對槽位；若電腦曾有舊版 `%ProgramData%\Apple\Lockdown\` 配對檔亦支援唯讀自動復用（連線驗證 `< 150 ms`）。
+
+### 🛡️ 雙模式智慧退讓與防衝突保障 (Zero-Conflict Coexistence)
+- **四重防搶佔保護，絕不與已裝 iTunes 衝突或造成接口當機**：
+  1. 啟動前透過 SCM 偵測 `Apple Mobile Device Service`：若服務正在執行，TJCap **100% 退讓不觸碰 `usbmux` 介面**，維持與 iTunes / Apple 裝置完美共存。
+  2. 宣告 `usbmux` 介面時若遇 `LIBUSB_ERROR_BUSY` / `ACCESS`，立即禮讓退出，絕不強制重設 USB 匯流排。
+  3. 採用「一次性前置短暫握手（零常駐背景守護進程）」，`StartSession` 驗證通過後立即呼叫 `libusb_release_interface` 釋放 `usbmux`，再送出 QuickTime 組態切換指令。
+  4. 等待手機解鎖（`PasswordProtected`）或點擊信任（`PairingDialogResponsePending`）期間全程每 50ms 響應停止旗標，並於診斷報錯中心新增 36 字元 `HostID / SystemBUID` 自動隱私脫敏。
+
+---
+
 ## [v2.1.0] - 2026-11-29 — 全新 Midnight Dark Studio 深色控制台 UI 與 USB 接口防衝突／防罷工全面加固
 
 ### 🎨 介面全面美化升級 (UI Redesign)

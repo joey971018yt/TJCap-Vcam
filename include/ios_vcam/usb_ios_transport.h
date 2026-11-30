@@ -115,6 +115,7 @@ struct UsbTransportConfig {
     std::string preferred_udid;
     uint32_t read_timeout_ms = 100;
     uint32_t write_timeout_ms = 500;
+    std::function<void(std::string_view)> on_status_log;
 };
 
 class UsbIosTransport {

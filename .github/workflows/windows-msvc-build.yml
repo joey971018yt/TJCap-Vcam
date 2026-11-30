@@ -49,7 +49,7 @@ jobs:
             Copy-Item "dist-win64\drivers\*" "release-msvc-win64\drivers\"
           }
 
-          # Create clean Portable App ZIP (TJCap-for-iOS-Portable-v2.2.0.zip)
+          # Create clean Portable App ZIP (TJCap-for-iOS-Portable-v2.2.1.zip)
           New-Item -ItemType Directory -Force -Path "build-installer\TJCap-for-iOS" | Out-Null
           Copy-Item "release-msvc-win64\TJCap for iOS.exe" "build-installer\TJCap-for-iOS\"
           Copy-Item "release-msvc-win64\ios_vcam_gui.exe" "build-installer\TJCap-for-iOS\"
@@ -63,7 +63,7 @@ jobs:
           Copy-Item "release-msvc-win64\NOTICE" "build-installer\TJCap-for-iOS\"
           Copy-Item "release-msvc-win64\THIRD_PARTY_NOTICES.md" "build-installer\TJCap-for-iOS\"
           Copy-Item -Recurse "release-msvc-win64\drivers" "build-installer\TJCap-for-iOS\drivers"
-          Compress-Archive -Path "build-installer\TJCap-for-iOS" -DestinationPath "build-installer\TJCap-for-iOS-Portable-v2.2.0.zip" -Force
+          Compress-Archive -Path "build-installer\TJCap-for-iOS" -DestinationPath "build-installer\TJCap-for-iOS-Portable-v2.2.1.zip" -Force
 
       - name: Build Windows App Setup.exe via Inno Setup 6
         shell: pwsh
@@ -84,42 +84,40 @@ jobs:
           name: tjcap-for-ios-app-packages
           path: |
             release-msvc-win64/
-            build-installer/TJCap-for-iOS-Setup-v2.2.0.exe
-            build-installer/TJCap-for-iOS-Portable-v2.2.0.zip
+            build-installer/TJCap-for-iOS-Setup-v2.2.1.exe
+            build-installer/TJCap-for-iOS-Portable-v2.2.1.zip
 
-      - name: Publish TJCap for iOS Setup.exe & Portable.zip to GitHub Release v2.2.0
+      - name: Publish TJCap for iOS Setup.exe & Portable.zip to GitHub Release v2.2.1
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
           $notes = @'
-          ## TJCap for iOS v2.2.0
+          ## TJCap for iOS v2.2.1
 
-          ### 更新內容 / What's New
-          - **內建免 iTunes 信任配對引擎**：實作 `usbmux` (v1/v2) 與 `lockdownd` 配對協定，未預裝 iTunes 或 Apple 裝置的電腦可直接插線完成「信任這部電腦」配對並啟動擷取。
-          - **Windows 原生憑證簽發**：透過系統內建 CNG (`bcrypt.dll`) 簽發 RSA-2048 X.509v3 配對憑證，配對紀錄保存於 `%LOCALAPPDATA%\TJCapForiOS\Pairing\`，無額外外部加密 DLL。
-          - **雙模式共存保護**：啟動前檢查 `Apple Mobile Device Service`，若已執行則直接沿用原廠服務；獨立配對模式於驗證後立即釋放 `usbmux` 介面，不做背景常駐。
-          - **介面與文案精簡**：簡化主視窗、診斷報告與說明文件文字，移除冗贅描述。
+          ### 修正內容 / What's Fixed
+          - **修復 `libusb_open` 報錯 `-5 (Entity not found)`**：新增直接呼叫 `libusb0.dll` 的 USB 傳輸後端作為主要路徑，繞過 `libusb-1.0` 在 `usbccgp` 複合裝置上忽略 `UpperFilters=libusb0` 的問題，不需額外安裝 `libusbK.dll` 或 UsbDk。
+          - **修正診斷錯誤分類**：`code -5 (Entity not found)` 不再被誤標為 `TJCAP-E203`（權限遭拒），改歸類為 `TJCAP-E202` 並提供正確排查提示。
 
           ### 下載說明 / Downloads
-          - **安裝版 (Recommended)**：`TJCap-for-iOS-Setup-v2.2.0.exe`
-          - **免安裝便攜版 (Portable)**：`TJCap-for-iOS-Portable-v2.2.0.zip`
-          - 已安裝舊版的使用者可直接在程式內點擊「檢查更新 / 升級」完成更新。
+          - **安裝版 (Recommended)**：`TJCap-for-iOS-Setup-v2.2.1.exe`
+          - **免安裝便攜版 (Portable)**：`TJCap-for-iOS-Portable-v2.2.1.zip`
+          - 已安裝 v2.2.0 或舊版的使用者可直接在程式內點擊「檢查更新 / 升級」完成更新。
           '@
-          gh release view v2.2.0 >$null 2>&1
+          gh release view v2.2.1 >$null 2>&1
           if ($LASTEXITCODE -eq 0) {
-            gh release edit v2.2.0 `
-              --title "TJCap for iOS v2.2.0" `
+            gh release edit v2.2.1 `
+              --title "TJCap for iOS v2.2.1" `
               --notes $notes
-            gh release upload v2.2.0 `
-              "build-installer\TJCap-for-iOS-Setup-v2.2.0.exe" `
-              "build-installer\TJCap-for-iOS-Portable-v2.2.0.zip" `
+            gh release upload v2.2.1 `
+              "build-installer\TJCap-for-iOS-Setup-v2.2.1.exe" `
+              "build-installer\TJCap-for-iOS-Portable-v2.2.1.zip" `
               --clobber
           } else {
-            gh release create v2.2.0 `
-              "build-installer\TJCap-for-iOS-Setup-v2.2.0.exe" `
-              "build-installer\TJCap-for-iOS-Portable-v2.2.0.zip" `
-              --title "TJCap for iOS v2.2.0" `
+            gh release create v2.2.1 `
+              "build-installer\TJCap-for-iOS-Setup-v2.2.1.exe" `
+              "build-installer\TJCap-for-iOS-Portable-v2.2.1.zip" `
+              --title "TJCap for iOS v2.2.1" `
               --notes $notes
           }

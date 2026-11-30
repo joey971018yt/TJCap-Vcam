@@ -33,12 +33,12 @@ const DiagCodeSpec kSpecs[] = {
     },
     {
         DiagCode::E102_MissingAppleService,
-        DiagSeverity::Warning,
+        DiagSeverity::Info,
         "TJCAP-E102",
-        "未偵測到 Apple 行動裝置配對服務 (AMDS / Apple USB Driver)",
-        "電腦尚未安裝 Apple 原廠 USB 驅動與信任配對服務，iPhone / iPad 插上電腦後將無法跳出「信任這部電腦」提示。",
-        "1. 請開啟 Microsoft Store 搜尋並安裝官方免費的「Apple 裝置 (Apple Devices)」或「iTunes」。\n"
-        "2. 安裝完成後重新插拔 iPhone / iPad，解鎖螢幕並點擊「信任」輸入手機密碼。",
+        "未安裝 Apple 行動裝置服務（已自動啟用 TJCap 內建免 iTunes 配對引擎）",
+        "系統未偵測到 iTunes 或 Apple 裝置 (AMDS) 背景服務；TJCap 已自動接手使用內建獨立 usbmux + lockdownd 信任配對引擎，免安裝任何 Apple 軟體即可直接使用。",
+        "1. 無需安裝 iTunes！直接插上解鎖的 iPhone / iPad 點擊「🚀 智慧一鍵啟動」，手機彈出「信任這部電腦」時點擊「信任」並輸入密碼即可。\n"
+        "2. 若您電腦同時有備份手機需求而自行安裝了 iTunes / Apple 裝置，TJCap 也會自動偵測並切換為原廠服務共存模式，絕不互搶通道。",
         false,
     },
     {
@@ -68,7 +68,7 @@ const DiagCodeSpec kSpecs[] = {
         "偵測到 iPhone 父複合裝置驅動遭 Zadig (WinUSB / libusbK) 覆蓋",
         "曾使用 Zadig 等工具將 Apple Mobile Device USB Composite Device 原廠驅動強制替換，導致手機失去原廠配對與 QuickTime 多組態切換能力。",
         "1. 開啟 Windows「裝置管理員」➔ 找到該 Apple / WinUSB 裝置 ➔ 右鍵「解除安裝裝置」，勾選「嘗試移除此裝置的驅動程式」。\n"
-        "2. 重新拔插 iPhone 讓系統恢復原廠 Apple Composite 驅動後，再點擊本程式「🔧 安裝／修復驅動」以安全 UpperFilter 模式掛載。",
+        "2. 重新拔插 iPhone 讓系統恢復標準 USB Composite 驅動後，再點擊本程式「🔧 安裝／修復驅動」以安全 UpperFilter 模式掛載。",
         false,
     },
     {
@@ -116,10 +116,10 @@ const DiagCodeSpec kSpecs[] = {
         DiagCode::E301_IosNotTrustedOrLocked,
         DiagSeverity::Warning,
         "TJCAP-E301",
-        "尚未取得手機信任授權或無法切換 QuickTime 影音模式",
-        "已送出 QuickTime 隱藏組態啟用指令，但手機未開啟 SubClass 0x2A 影音介面；最常見原因為手機處於鎖屏狀態、尚未點擊「信任這部電腦」，或使用了僅供充電的線材。",
-        "1. 請解鎖 iPhone / iPad 保持螢幕亮起，若跳出「要信任這部電腦嗎？」請點選「信任」並輸入鎖屏密碼。\n"
-        "2. 若完全沒跳出信任視窗，請確認已安裝「Apple 裝置 / iTunes」且使用的是支援資料傳輸的 USB 線（非純充電線）。",
+        "尚未取得手機信任授權或手機處於鎖屏狀態",
+        "尚未完成「信任這部電腦」安全配對，或手機螢幕鎖定中、誤按了「不信任」，抑或使用了僅供充電的線材。",
+        "1. 請解鎖 iPhone / iPad 螢幕並保持亮屏，在手機彈出「要信任這部電腦嗎？」時點擊「信任」並輸入手機鎖屏密碼（TJCap 已內建免 iTunes 獨立配對引擎，無需額外安裝 iTunes）。\n"
+        "2. 若先前誤點了「不信任」，請將 USB 線拔下重插一次再點「🚀 智慧一鍵啟動」，並確認使用支援資料傳輸的 USB 線材。",
         false,
     },
     {
@@ -237,12 +237,12 @@ const DiagCodeSpec kSpecsEn[] = {
     },
     {
         DiagCode::E102_MissingAppleService,
-        DiagSeverity::Warning,
+        DiagSeverity::Info,
         "TJCAP-E102",
-        "Apple Mobile Device Pairing Service Not Detected",
-        "Apple's official USB driver / pairing service is not installed, so iPhone / iPad cannot show the 'Trust This Computer' prompt.",
-        "1. Open Microsoft Store and install the free official 'Apple Devices' app or 'iTunes'.\n"
-        "2. Unplug and reconnect your iPhone / iPad, unlock the screen, and tap 'Trust' with your passcode.",
+        "Apple Service Not Installed (Built-in iTunes-Free Pairing Active)",
+        "Neither iTunes nor Apple Devices (AMDS) is installed; TJCap automatically uses its built-in standalone usbmux + lockdownd pairing engine — no Apple software installation required.",
+        "1. No need to install iTunes! Simply unlock your iPhone / iPad, click 'Smart Start', and tap 'Trust' + enter your passcode when prompted.\n"
+        "2. If you later install iTunes / Apple Devices for backups, TJCap automatically detects it and yields usbmux cleanly with zero conflict.",
         false,
     },
     {
@@ -270,9 +270,9 @@ const DiagCodeSpec kSpecsEn[] = {
         DiagSeverity::Critical,
         "TJCAP-E201",
         "Apple USB Composite Driver Overwritten by Zadig (WinUSB / libusbK)",
-        "A third-party tool such as Zadig replaced the original Apple Mobile Device USB Composite Device driver, breaking Apple pairing and QuickTime configuration switching.",
+        "A third-party tool such as Zadig replaced the original USB Composite Device driver, breaking pairing and QuickTime configuration switching.",
         "1. Open Windows Device Manager -> locate the Apple / WinUSB device -> right-click 'Uninstall device' and check 'Attempt to remove the driver'.\n"
-        "2. Reconnect your iPhone so Windows restores the stock Apple driver, then click 'Install / Repair Driver' here to attach the safe UpperFilter.",
+        "2. Reconnect your iPhone so Windows restores the stock USB Composite driver, then click 'Install / Repair Driver' here to attach the safe UpperFilter.",
         false,
     },
     {
@@ -321,9 +321,9 @@ const DiagCodeSpec kSpecsEn[] = {
         DiagSeverity::Warning,
         "TJCAP-E301",
         "Device Not Trusted / Locked or QuickTime Mode Unavailable",
-        "The QuickTime hidden configuration command was sent, but SubClass 0x2A did not appear — usually because the iPhone is locked, 'Trust This Computer' was not tapped, or a charge-only cable is used.",
-        "1. Unlock your iPhone / iPad, keep the screen awake, and tap 'Trust' + enter your passcode when prompted.\n"
-        "2. If no Trust prompt appears, verify 'Apple Devices' / 'iTunes' is installed and use a data-capable USB cable.",
+        "Trust pairing has not completed yet, the iPhone screen is locked, 'Don't Trust' was tapped, or a charge-only cable is used.",
+        "1. Unlock your iPhone / iPad, keep the screen awake, and tap 'Trust' + enter your passcode when prompted (TJCap includes a built-in iTunes-free pairing engine).\n"
+        "2. If 'Don't Trust' was tapped earlier, unplug and replug the USB cable once, click 'Smart Start', and verify your USB cable supports data transfer.",
         false,
     },
     {
@@ -523,6 +523,11 @@ DiagCode ClassifyUsbOrTransportError(std::string_view raw_err) {
         low.find("code -3") != std::string::npos || low.find("(-3)") != std::string::npos) {
         return DiagCode::E203_UsbOpenAccessDenied;
     }
+    if (low.find("userdeniedpairing") != std::string::npos || low.find("don't trust") != std::string::npos ||
+        low.find("passwordprotected") != std::string::npos || low.find("trust this computer") != std::string::npos ||
+        low.find("lockdownd") != std::string::npos) {
+        return DiagCode::E301_IosNotTrustedOrLocked;
+    }
     if (low.find("set_configuration") != std::string::npos) {
         return DiagCode::E302_SetConfigFailed;
     }
@@ -679,8 +684,30 @@ std::string RedactSensitiveReportText(std::string_view raw_utf8) {
         }
     }
 
-    // 3. Mask standalone 25-char dashed UDIDs (00008130-001A2B3C4D5E6F70) and classic 40-char hex UDIDs
+    // 3. Mask standalone 25-char dashed UDIDs, 36-char HostID/SystemBUID UUIDs, and classic 40-char hex UDIDs
     for (size_t i = 0; i + 25 <= s.size(); ++i) {
+        // Pattern C: 36-char UUID (8-4-4-4-12, e.g. HostID / SystemBUID) — preserve known DirectShow CLSID
+        if (i + 36 <= s.size() &&
+            s[i + 8] == '-' && s[i + 13] == '-' && s[i + 18] == '-' && s[i + 23] == '-') {
+            bool prev_hex = (i > 0 && IsHexChar(s[i - 1]));
+            bool next_hex = (i + 36 < s.size() && IsHexChar(s[i + 36]));
+            if (!prev_hex && !next_hex) {
+                bool ok36 = true;
+                for (size_t k = 0; k < 36; ++k) {
+                    if (k == 8 || k == 13 || k == 18 || k == 23) continue;
+                    if (!IsHexChar(s[i + k])) {
+                        ok36 = false;
+                        break;
+                    }
+                }
+                if (ok36 && ToLowerCopy(s.substr(i, 8)) != "8e74a2b1") {
+                    std::string masked = s.substr(i, 4) + "****-UUID-REDACTED";
+                    s.replace(i, 36, masked);
+                    i += masked.size() - 1;
+                    continue;
+                }
+            }
+        }
         // Pattern A: 8 hex + '-' + 16 hex (25 chars, iPhone XS / iPad Pro 2018+)
         if (s[i + 8] == '-') {
             bool ok = true;

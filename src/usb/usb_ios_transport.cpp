@@ -1,3 +1,4 @@
+#include "ios_vcam/ios_standalone_pair.h"
 #include "ios_vcam/usb_ios_transport.h"
 
 #include <chrono>
@@ -117,6 +118,7 @@ constexpr uint16_t kAppleVendorId = 0x05AC;
 constexpr uint8_t kUsbClassVendorSpec = 0xFF;
 constexpr uint8_t kSubClassQuickTimeAv = 0x2A;
 constexpr uint8_t kSubClassUsbMux = 0xFE;
+constexpr uint8_t kProtocolUsbMux = 0x02;
 constexpr uint8_t kEndpointTransferMask = 0x03;
 constexpr uint8_t kEndpointTransferBulk = 0x02;
 constexpr uint8_t kEndpointDirIn = 0x80;
@@ -147,7 +149,12 @@ struct QtInterfaceMatch {
     int qt_interface_number = -1;
     uint8_t bulk_in_ep = 0;
     uint8_t bulk_out_ep = 0;
+
+    bool found_usbmux = false;
     int usbmux_config_value = 1;
+    int usbmux_interface_number = -1;
+    uint8_t usbmux_in_ep = 0;
+    uint8_t usbmux_out_ep = 0;
 };
 
 QtInterfaceMatch InspectDeviceConfigs(LibUsbApi& api, libusb_device* dev, const libusb_device_descriptor& desc) {
@@ -159,12 +166,33 @@ QtInterfaceMatch InspectDeviceConfigs(LibUsbApi& api, libusb_device* dev, const 
         }
         bool has_qt_in_cfg = false;
         bool has_mux_only = false;
+        int mux_intf = -1;
+        uint8_t mux_in = 0, mux_out = 0;
+
         for (uint8_t i = 0; i < cfg->bNumInterfaces; ++i) {
             const auto& iface = cfg->interface[i];
             for (int a = 0; a < iface.num_altsetting; ++a) {
                 const auto& alt = iface.altsetting[a];
-                if (alt.bInterfaceClass == kUsbClassVendorSpec && alt.bInterfaceSubClass == kSubClassUsbMux) {
+                if (alt.bInterfaceClass == kUsbClassVendorSpec &&
+                    alt.bInterfaceSubClass == kSubClassUsbMux &&
+                    (alt.bInterfaceProtocol == kProtocolUsbMux || mux_intf < 0)) {
+                    uint8_t ep_in = 0, ep_out = 0;
+                    for (uint8_t e = 0; e < alt.bNumEndpoints; ++e) {
+                        const auto& ep = alt.endpoint[e];
+                        if ((ep.bmAttributes & kEndpointTransferMask) == kEndpointTransferBulk) {
+                            if ((ep.bEndpointAddress & kEndpointDirIn) != 0) {
+                                ep_in = ep.bEndpointAddress;
+                            } else {
+                                ep_out = ep.bEndpointAddress;
+                            }
+                        }
+                    }
                     has_mux_only = true;
+                    if (ep_in != 0 && ep_out != 0) {
+                        mux_intf = alt.bInterfaceNumber;
+                        mux_in = ep_in;
+                        mux_out = ep_out;
+                    }
                 }
                 if (alt.bInterfaceClass == kUsbClassVendorSpec && alt.bInterfaceSubClass == kSubClassQuickTimeAv) {
                     uint8_t ep_in = 0, ep_out = 0;
@@ -191,6 +219,12 @@ QtInterfaceMatch InspectDeviceConfigs(LibUsbApi& api, libusb_device* dev, const 
         }
         if (has_mux_only && !has_qt_in_cfg) {
             m.usbmux_config_value = cfg->bConfigurationValue;
+            if (mux_intf >= 0 && mux_in != 0 && mux_out != 0) {
+                m.found_usbmux = true;
+                m.usbmux_interface_number = mux_intf;
+                m.usbmux_in_ep = mux_in;
+                m.usbmux_out_ep = mux_out;
+            }
         }
         api.free_config_descriptor(cfg);
     }
@@ -209,6 +243,126 @@ bool SleepCancellableMs(uint32_t total_ms, const std::atomic<bool>* stop_flag) {
         elapsed += slice;
     }
     return !(stop_flag && stop_flag->load(std::memory_order_acquire));
+}
+
+// Ephemeral standalone pairing helper:
+// ONLY invoked when Apple Mobile Device Service is NOT running! Claims usbmux (0xFE/0x02) briefly,
+// verifies or establishes Trust PairRecord, and ALWAYS releases the interface before returning.
+StandalonePairOutcome RunEphemeralStandaloneUsbPairing(
+    LibUsbApi& api,
+    libusb_device_handle* h,
+    const QtInterfaceMatch& match,
+    std::string_view serial_udid,
+    const std::atomic<bool>* stop_flag,
+    const std::function<void(std::string_view)>& on_log,
+    std::string* out_error) {
+    if (!match.found_usbmux || match.usbmux_interface_number < 0) {
+        if (out_error) *out_error = "iOS device did not expose a standard usbmux (0xFE/0x02) configuration.";
+        return StandalonePairOutcome::UsbOrProtocolError;
+    }
+
+    int cur_cfg = -1;
+    if (api.get_configuration(h, &cur_cfg) != 0 || cur_cfg != match.usbmux_config_value) {
+        int set_rc = api.set_configuration(h, match.usbmux_config_value);
+        if (set_rc != 0) {
+            // If another driver momentarily holds it, yield gracefully without forcing a reset!
+            if (set_rc == kLibUsbErrBusy || set_rc == kLibUsbErrAccess) {
+                return StandalonePairOutcome::SkippedAppleService;
+            }
+            if (out_error) {
+                const char* sname = api.strerror ? api.strerror(set_rc) : "set_configuration error";
+                *out_error = "Standalone pairing set_configuration(" +
+                             std::to_string(match.usbmux_config_value) + ") failed (" + sname + ").";
+            }
+            return StandalonePairOutcome::UsbOrProtocolError;
+        }
+    }
+
+    int claim_rc = api.claim_interface(h, match.usbmux_interface_number);
+    if (claim_rc != 0) {
+        // SAFETY GUARD: If any external tool or newly-started Apple daemon claimed usbmux, yield immediately
+        // instead of fighting over the interface!
+        if (claim_rc == kLibUsbErrBusy || claim_rc == kLibUsbErrAccess) {
+            if (on_log) {
+                on_log("[Pair] usbmux interface is already managed by an active host service; yielding cleanly.");
+            }
+            return StandalonePairOutcome::SkippedAppleService;
+        }
+        if (out_error) {
+            const char* sname = api.strerror ? api.strerror(claim_rc) : "claim error";
+            *out_error = "Standalone pairing claim_interface(" +
+                         std::to_string(match.usbmux_interface_number) + ") failed (" + sname + ").";
+        }
+        return StandalonePairOutcome::UsbOrProtocolError;
+    }
+
+    api.clear_halt(h, match.usbmux_in_ep);
+    api.clear_halt(h, match.usbmux_out_ep);
+
+    UsbmuxRawIoCallbacks callbacks;
+    callbacks.bulk_write = [&api, h, ep_out = match.usbmux_out_ep](std::span<const uint8_t> pkt) -> bool {
+        size_t off = 0;
+        while (off < pkt.size()) {
+            int xfer = 0;
+            int rc = api.bulk_transfer(
+                h,
+                ep_out,
+                const_cast<unsigned char*>(pkt.data() + off),
+                static_cast<int>(pkt.size() - off),
+                &xfer,
+                1000);
+            if (rc == kLibUsbErrPipe && api.clear_halt(h, ep_out) == 0) {
+                rc = api.bulk_transfer(
+                    h,
+                    ep_out,
+                    const_cast<unsigned char*>(pkt.data() + off),
+                    static_cast<int>(pkt.size() - off),
+                    &xfer,
+                    1000);
+            }
+            if (rc != 0 || xfer <= 0) {
+                return false;
+            }
+            off += static_cast<size_t>(xfer);
+        }
+        // Per Apple usbmux USB framing: send Zero-Length Packet (ZLP) if total transfer is an exact multiple of 512
+        if (!pkt.empty() && (pkt.size() % 512U) == 0U) {
+            unsigned char zlp = 0;
+            int dummy_xfer = 0;
+            api.bulk_transfer(h, ep_out, &zlp, 0, &dummy_xfer, 250);
+        }
+        return true;
+    };
+
+    callbacks.bulk_read = [&api, h, ep_in = match.usbmux_in_ep](
+                              uint8_t* buf, size_t max_len, uint32_t timeout_ms) -> int {
+        int xfer = 0;
+        int rc = api.bulk_transfer(h, ep_in, buf, static_cast<int>(max_len), &xfer, timeout_ms);
+        if (rc == 0) {
+            return xfer;
+        }
+        if (rc == kLibUsbErrTimeout) {
+            return (xfer > 0) ? xfer : 0;
+        }
+        if (rc == kLibUsbErrPipe && api.clear_halt(h, ep_in) == 0) {
+            return 0;
+        }
+        return -1;
+    };
+
+    StandalonePairOutcome outcome = StandalonePairOutcome::UsbOrProtocolError;
+    {
+        UsbmuxLockdownClient mux_client(std::move(callbacks));
+        if (mux_client.InitializeMuxVersion(stop_flag, out_error)) {
+            outcome = RunLockdownTrustHandshake(mux_client, serial_udid, stop_flag, on_log, out_error);
+        } else if (stop_flag && stop_flag->load(std::memory_order_acquire)) {
+            outcome = StandalonePairOutcome::Cancelled;
+        }
+    }
+
+    // ALWAYS release usbmux interface before switching configuration to QuickTime!
+    api.release_interface(h, match.usbmux_interface_number);
+    return outcome;
 }
 
 }  // namespace
@@ -403,6 +557,8 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
     impl_->write_timeout_ms = cfg.write_timeout_ms;
     impl_->device_disconnected.store(false, std::memory_order_release);
 
+    const bool apple_service_running = IsAppleMobileDeviceServiceRunning();
+    bool completed_standalone_pair = false;
     bool sent_hidden_config_request = false;
 
     for (int attempt = 0; attempt < 25; ++attempt) {
@@ -475,6 +631,46 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
 
             auto match = InspectDeviceConfigs(impl_->api, dev, desc);
             if (!match.found_qt) {
+                // DUAL-MODE COEXISTENCE:
+                // When Apple Mobile Device Service is NOT running (user has NOT installed iTunes / Apple Devices),
+                // run TJCap's built-in ephemeral usbmux + lockdownd trust handshake first so iOS trusts this PC
+                // and permits switching to the hidden QuickTime configuration!
+                if (!apple_service_running && !completed_standalone_pair && match.found_usbmux) {
+                    if (cfg.on_status_log) {
+                        cfg.on_status_log(
+                            "[Pair] Apple Mobile Device Service not detected — activating built-in iTunes-free trust engine...");
+                    }
+                    std::string pair_err;
+                    StandalonePairOutcome pair_res = RunEphemeralStandaloneUsbPairing(
+                        impl_->api,
+                        h,
+                        match,
+                        serial_str,
+                        stop_flag,
+                        cfg.on_status_log,
+                        &pair_err);
+                    if (pair_res == StandalonePairOutcome::Cancelled) {
+                        impl_->api.close(h);
+                        if (out_error) *out_error = "Cancelled by stop request.";
+                        fatal_perm_error = true;
+                        break;
+                    }
+                    if (pair_res == StandalonePairOutcome::UserDeniedTrust ||
+                        pair_res == StandalonePairOutcome::DeviceLockedOrTimeout) {
+                        impl_->api.close(h);
+                        if (out_error) *out_error = pair_err;
+                        fatal_perm_error = true;
+                        break;
+                    }
+                    if (pair_res == StandalonePairOutcome::PairedAndVerified ||
+                        pair_res == StandalonePairOutcome::SkippedAppleService) {
+                        completed_standalone_pair = true;
+                    } else if (!pair_err.empty() && cfg.on_status_log) {
+                        cfg.on_status_log("[Pair] Warning: " + pair_err);
+                        completed_standalone_pair = true;
+                    }
+                }
+
                 if (!sent_hidden_config_request) {
                     unsigned char dummy[4] = {0};
                     int ctrl_rc = impl_->api.control_transfer(h, 0x40, 0x52, 0x0000, 0x0002, dummy, 0, 1000);

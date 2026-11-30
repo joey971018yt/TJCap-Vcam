@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ios_usb_vcam VERSION 2.1.0 LANGUAGES CXX)
+project(ios_usb_vcam VERSION 2.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -19,10 +19,13 @@ else()
     endif()
 endif()
 
-# Core cross-platform protocol, image scaling, shared-memory IPC, updater, screenshot, language, and diagnostics library
+# Core cross-platform protocol, image scaling, shared-memory IPC, updater, screenshot, language, diagnostics, and standalone iTunes-free pairing library
 add_library(ios_vcam_core STATIC
     src/protocol/coremedia_codec.cpp
     src/protocol/qt_session.cpp
+    src/protocol/ios_lockdown_plist.cpp
+    src/protocol/ios_pair_crypto.cpp
+    src/usb/ios_standalone_pair.cpp
     src/common/image_convert.cpp
     src/common/shared_ipc.cpp
     src/common/app_updater.cpp
@@ -43,7 +46,7 @@ add_executable(ios_vcam_tests
 )
 target_link_libraries(ios_vcam_tests PRIVATE ios_vcam_core)
 if(WIN32)
-    target_link_libraries(ios_vcam_tests PRIVATE winhttp bcrypt shell32 ole32 user32 windowscodecs)
+    target_link_libraries(ios_vcam_tests PRIVATE winhttp bcrypt shell32 ole32 advapi32 user32 windowscodecs)
 endif()
 if(MINGW)
     target_link_options(ios_vcam_tests PRIVATE -static -static-libgcc -static-libstdc++)
@@ -71,6 +74,8 @@ if(WIN32)
         oleaut32
         uuid
         advapi32
+        shell32
+        bcrypt
         user32
         gdi32
         winmm
@@ -111,6 +116,8 @@ if(WIN32)
         avrt
         winmm
         advapi32
+        shell32
+        bcrypt
         user32
     )
     if(MINGW)

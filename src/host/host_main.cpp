@@ -384,6 +384,10 @@ int main(int argc, char** argv) {
 
         UsbTransportConfig ucfg;
         ucfg.preferred_udid = opts.preferred_udid;
+        ucfg.on_status_log = [&producer](std::string_view msg) {
+            producer.TouchHeartbeat(false);
+            std::cout << msg << "\n";
+        };
         usb_err.clear();
         if (!usb.OpenAndClaimQuickTimeInterface(ucfg, &usb_err, &g_stop_flag)) {
             if (g_stop_flag.load(std::memory_order_acquire)) {

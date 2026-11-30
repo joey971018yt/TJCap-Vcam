@@ -696,7 +696,7 @@ bool DownloadReleaseAssetHttps(
         path_query.append(uc.lpszExtraInfo, uc.dwExtraInfoLength);
     }
 
-    WinHttpHandleGuard session(OpenConfiguredWinHttpSession(L"TJCap-for-iOS-Updater/2.1.0"));
+    WinHttpHandleGuard session(OpenConfiguredWinHttpSession(L"TJCap-for-iOS-Updater/2.2.0"));
     if (!session) {
         if (out_error) *out_error = "無法初始化 WinHTTP 下載工作階段。";
         return false;

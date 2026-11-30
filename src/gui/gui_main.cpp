@@ -1608,7 +1608,6 @@ private:
 
         if (!h.missing_core_files.empty()) push_unique_code(DiagCode::E101_MissingCoreFiles);
         if (!h.mf_h264_ok) push_unique_code(DiagCode::E103_MissingMediaFoundation);
-        if (!h.apple_service_installed) push_unique_code(DiagCode::E102_MissingAppleService);
         if (h.dshow != DshowRegState::Ready) push_unique_code(DiagCode::E104_DshowNotRegistered);
         if (h.ios_usb == IosUsbState::PluggedZadigConflict) {
             push_unique_code(DiagCode::E201_ZadigDriverConflict);
@@ -1671,14 +1670,11 @@ private:
                     : Tu("[FAIL] 缺少 Media Feature Pack H.264 解碼元件 (TJCAP-E103)\n",
                          "[FAIL] Missing Media Feature Pack H.264 decoder (TJCAP-E103)\n"));
         if (h.apple_service_running) {
-            rpt += Tu("5. Apple 配對服務: [PASS] Apple 行動裝置服務與驅動運作中\n",
-                      "5. Apple Pairing    : [PASS] Apple Mobile Device service & driver active\n");
-        } else if (h.apple_service_installed) {
-            rpt += Tu("5. Apple 配對服務: [PASS] 已偵測到 Apple USB 驅動元件\n",
-                      "5. Apple Pairing    : [PASS] Apple USB driver components detected\n");
+            rpt += Tu("5. iOS 配對引擎  : [PASS] Apple 原廠服務運作中（自動退讓共存，零通道衝突）\n",
+                      "5. iOS Trust Engine : [PASS] Apple service running (coexistence mode, zero conflict)\n");
         } else {
-            rpt += Tu("5. Apple 配對服務: [WARN] 未偵測到 Apple 裝置 / iTunes 服務 (TJCAP-E102)\n",
-                      "5. Apple Pairing    : [WARN] Apple Devices / iTunes service not detected (TJCAP-E102)\n");
+            rpt += Tu("5. iOS 配對引擎  : [PASS] 免裝 iTunes 內建獨立配對引擎已待命 (usbmux + lockdownd)\n",
+                      "5. iOS Trust Engine : [PASS] Built-in iTunes-free pairing engine ready (usbmux + lockdownd)\n");
         }
         rpt += std::string(Tu("6. WHQL 過濾服務 : ", "6. WHQL Filter Svc  : ")) +
                (h.libusb_service_ok
@@ -4257,13 +4253,10 @@ private:
             return;
         }
 
-        if (!mock_mode && !health_.apple_service_installed) {
-            RecordDiagnosticFault(
-                DiagCode::E102_MissingAppleService,
-                DiagSeverity::Warning,
-                T(L"尚未偵測到 Apple 裝置 / iTunes 配對服務；若手機未跳出「信任這部電腦」請先安裝 Apple 裝置。",
-                  L"Apple Devices / iTunes pairing service not detected; install Apple Devices if Trust prompt does not appear."),
-                false);
+        if (!mock_mode && !health_.apple_service_running) {
+            AppendLogLine(T(
+                L"[免 iTunes 模式] 未偵測到執行中的 Apple 背景服務，將自動使用內建獨立信任配對引擎（若手機跳出「信任這部電腦」請點選信任）。",
+                L"[iTunes-Free Mode] No active Apple background service detected — built-in standalone trust pairing engine will run automatically."));
         }
 
         std::filesystem::path host_exe = base_dir_ / L"ios_vcam_host.exe";

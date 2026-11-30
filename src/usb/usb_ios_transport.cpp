@@ -126,10 +126,149 @@ constexpr uint8_t kEndpointDirIn = 0x80;
 constexpr int kLibUsbErrIo = -1;
 constexpr int kLibUsbErrAccess = -3;
 constexpr int kLibUsbErrNoDevice = -4;
+constexpr int kLibUsbErrNotFound = -5;
 constexpr int kLibUsbErrBusy = -6;
 constexpr int kLibUsbErrTimeout = -7;
 constexpr int kLibUsbErrPipe = -9;
 constexpr int kLibUsbErrNotSupported = -12;
+
+// Exact ABI layout from libusb-win32 lusb0_usb.h (v1.4.0.2, 1-byte packing via pshpack1.h).
+// Talking directly to libusb0.dll bypasses libusb-1.0's usbccgp composite classifier so
+// UpperFilters=libusb0 on the iOS composite parent works without libusbK.dll or UsbDk.
+constexpr size_t kLibUsb0PathMax = 512;
+constexpr int kLibUsb0ErrIo = -5;
+constexpr int kLibUsb0ErrAccess = -13;
+constexpr int kLibUsb0ErrBusy = -16;
+constexpr int kLibUsb0ErrNoDev = -19;
+constexpr int kLibUsb0ErrInval = -22;
+constexpr int kLibUsb0ErrPipe = -32;
+constexpr int kLibUsb0ErrTimeout = -116;
+constexpr int kLibUsb0ErrTimeoutUcrt = -138;
+
+struct LibUsb0DevHandle;
+struct LibUsb0Bus;
+
+#pragma pack(push, 1)
+struct LibUsb0EndpointDescriptor {
+    uint8_t bLength;
+    uint8_t bDescriptorType;
+    uint8_t bEndpointAddress;
+    uint8_t bmAttributes;
+    uint16_t wMaxPacketSize;
+    uint8_t bInterval;
+    uint8_t bRefresh;
+    uint8_t bSynchAddress;
+    unsigned char* extra;
+    int extralen;
+};
+
+struct LibUsb0InterfaceDescriptor {
+    uint8_t bLength;
+    uint8_t bDescriptorType;
+    uint8_t bInterfaceNumber;
+    uint8_t bAlternateSetting;
+    uint8_t bNumEndpoints;
+    uint8_t bInterfaceClass;
+    uint8_t bInterfaceSubClass;
+    uint8_t bInterfaceProtocol;
+    uint8_t iInterface;
+    LibUsb0EndpointDescriptor* endpoint;
+    unsigned char* extra;
+    int extralen;
+};
+
+struct LibUsb0Interface {
+    LibUsb0InterfaceDescriptor* altsetting;
+    int num_altsetting;
+};
+
+struct LibUsb0ConfigDescriptor {
+    uint8_t bLength;
+    uint8_t bDescriptorType;
+    uint16_t wTotalLength;
+    uint8_t bNumInterfaces;
+    uint8_t bConfigurationValue;
+    uint8_t iConfiguration;
+    uint8_t bmAttributes;
+    uint8_t MaxPower;
+    LibUsb0Interface* interface;
+    unsigned char* extra;
+    int extralen;
+};
+
+struct LibUsb0DeviceDescriptor {
+    uint8_t bLength;
+    uint8_t bDescriptorType;
+    uint16_t bcdUSB;
+    uint8_t bDeviceClass;
+    uint8_t bDeviceSubClass;
+    uint8_t bDeviceProtocol;
+    uint8_t bMaxPacketSize0;
+    uint16_t idVendor;
+    uint16_t idProduct;
+    uint16_t bcdDevice;
+    uint8_t iManufacturer;
+    uint8_t iProduct;
+    uint8_t iSerialNumber;
+    uint8_t bNumConfigurations;
+};
+
+struct LibUsb0Device {
+    LibUsb0Device* next;
+    LibUsb0Device* prev;
+    char filename[kLibUsb0PathMax];
+    LibUsb0Bus* bus;
+    LibUsb0DeviceDescriptor descriptor;
+    LibUsb0ConfigDescriptor* config;
+    void* dev;
+    uint8_t devnum;
+    uint8_t num_children;
+    LibUsb0Device** children;
+};
+
+struct LibUsb0Bus {
+    LibUsb0Bus* next;
+    LibUsb0Bus* prev;
+    char dirname[kLibUsb0PathMax];
+    LibUsb0Device* devices;
+    unsigned long location;
+    LibUsb0Device* root_dev;
+};
+#pragma pack(pop)
+
+static_assert(sizeof(LibUsb0DeviceDescriptor) == 18, "LibUsb0DeviceDescriptor ABI mismatch");
+
+struct LibUsb0Api {
+    HMODULE dll = nullptr;
+    bool initialized = false;
+    void (*init)(void) = nullptr;
+    int (*find_busses)(void) = nullptr;
+    int (*find_devices)(void) = nullptr;
+    LibUsb0Bus* (*get_busses)(void) = nullptr;
+    LibUsb0DevHandle* (*open)(LibUsb0Device*) = nullptr;
+    int (*close)(LibUsb0DevHandle*) = nullptr;
+    int (*set_configuration)(LibUsb0DevHandle*, int) = nullptr;
+    int (*claim_interface)(LibUsb0DevHandle*, int) = nullptr;
+    int (*release_interface)(LibUsb0DevHandle*, int) = nullptr;
+    int (*clear_halt)(LibUsb0DevHandle*, unsigned int) = nullptr;
+    int (*control_msg)(LibUsb0DevHandle*, int, int, int, int, char*, int, int) = nullptr;
+    int (*bulk_read)(LibUsb0DevHandle*, int, char*, int, int) = nullptr;
+    int (*bulk_write)(LibUsb0DevHandle*, int, char*, int, int) = nullptr;
+    int (*get_string_simple)(LibUsb0DevHandle*, int, char*, size_t) = nullptr;
+    char* (*strerror)(void) = nullptr;
+
+    bool Ready() const { return dll != nullptr && initialized; }
+};
+
+bool IsLibUsb0Timeout(int rc) {
+    return rc == kLibUsb0ErrTimeout || rc == kLibUsb0ErrTimeoutUcrt;
+}
+
+const char* SafeLibUsb0Error(const LibUsb0Api& api0) {
+    if (!api0.strerror) return "libusb0 error";
+    const char* s = api0.strerror();
+    return (s && s[0] != '\0') ? s : "libusb0 error";
+}
 
 UsbLinkSpeed ConvertRawLibUsbSpeed(int raw_speed, uint16_t bcd_usb) {
     if (raw_speed >= 1 && raw_speed <= 6) {
@@ -365,14 +504,231 @@ StandalonePairOutcome RunEphemeralStandaloneUsbPairing(
     return outcome;
 }
 
+QtInterfaceMatch InspectDeviceConfigs0(const LibUsb0Device* dev) {
+    QtInterfaceMatch m;
+    if (!dev || !dev->config) {
+        return m;
+    }
+    for (uint8_t c = 0; c < dev->descriptor.bNumConfigurations; ++c) {
+        const auto& cfg = dev->config[c];
+        if (!cfg.interface) {
+            continue;
+        }
+        bool has_qt_in_cfg = false;
+        bool has_mux_only = false;
+        int mux_intf = -1;
+        uint8_t mux_in = 0, mux_out = 0;
+
+        for (uint8_t i = 0; i < cfg.bNumInterfaces; ++i) {
+            const auto& iface = cfg.interface[i];
+            if (!iface.altsetting) {
+                continue;
+            }
+            for (int a = 0; a < iface.num_altsetting; ++a) {
+                const auto& alt = iface.altsetting[a];
+                if (alt.bInterfaceClass == kUsbClassVendorSpec &&
+                    alt.bInterfaceSubClass == kSubClassUsbMux &&
+                    (alt.bInterfaceProtocol == kProtocolUsbMux || mux_intf < 0)) {
+                    uint8_t ep_in = 0, ep_out = 0;
+                    if (alt.endpoint) {
+                        for (uint8_t e = 0; e < alt.bNumEndpoints; ++e) {
+                            const auto& ep = alt.endpoint[e];
+                            if ((ep.bmAttributes & kEndpointTransferMask) == kEndpointTransferBulk) {
+                                if ((ep.bEndpointAddress & kEndpointDirIn) != 0) {
+                                    ep_in = ep.bEndpointAddress;
+                                } else {
+                                    ep_out = ep.bEndpointAddress;
+                                }
+                            }
+                        }
+                    }
+                    has_mux_only = true;
+                    if (ep_in != 0 && ep_out != 0) {
+                        mux_intf = alt.bInterfaceNumber;
+                        mux_in = ep_in;
+                        mux_out = ep_out;
+                    }
+                }
+                if (alt.bInterfaceClass == kUsbClassVendorSpec && alt.bInterfaceSubClass == kSubClassQuickTimeAv) {
+                    uint8_t ep_in = 0, ep_out = 0;
+                    if (alt.endpoint) {
+                        for (uint8_t e = 0; e < alt.bNumEndpoints; ++e) {
+                            const auto& ep = alt.endpoint[e];
+                            if ((ep.bmAttributes & kEndpointTransferMask) == kEndpointTransferBulk) {
+                                if ((ep.bEndpointAddress & kEndpointDirIn) != 0) {
+                                    ep_in = ep.bEndpointAddress;
+                                } else {
+                                    ep_out = ep.bEndpointAddress;
+                                }
+                            }
+                        }
+                    }
+                    if (ep_in != 0 && ep_out != 0) {
+                        m.found_qt = true;
+                        m.qt_config_value = cfg.bConfigurationValue;
+                        m.qt_interface_number = alt.bInterfaceNumber;
+                        m.bulk_in_ep = ep_in;
+                        m.bulk_out_ep = ep_out;
+                        has_qt_in_cfg = true;
+                    }
+                }
+            }
+        }
+        if (has_mux_only && !has_qt_in_cfg) {
+            m.usbmux_config_value = cfg.bConfigurationValue;
+            if (mux_intf >= 0 && mux_in != 0 && mux_out != 0) {
+                m.found_usbmux = true;
+                m.usbmux_interface_number = mux_intf;
+                m.usbmux_in_ep = mux_in;
+                m.usbmux_out_ep = mux_out;
+            }
+        }
+    }
+    return m;
+}
+
+bool GetActiveConfig0(const LibUsb0Api& api0, LibUsb0DevHandle* h, int* out_cfg) {
+    if (!api0.control_msg || !h || !out_cfg) {
+        return false;
+    }
+    unsigned char cfg_val = 0;
+    int rc = api0.control_msg(h, 0x80, 0x08, 0, 0, reinterpret_cast<char*>(&cfg_val), 1, 1000);
+    if (rc == 1) {
+        *out_cfg = static_cast<int>(cfg_val);
+        return true;
+    }
+    return false;
+}
+
+StandalonePairOutcome RunEphemeralStandaloneUsbPairing0(
+    LibUsb0Api& api0,
+    LibUsb0DevHandle* h,
+    const QtInterfaceMatch& match,
+    std::string_view serial_udid,
+    const std::atomic<bool>* stop_flag,
+    const std::function<void(std::string_view)>& on_log,
+    std::string* out_error) {
+    if (!match.found_usbmux || match.usbmux_interface_number < 0) {
+        if (out_error) *out_error = "iOS device did not expose a standard usbmux (0xFE/0x02) configuration.";
+        return StandalonePairOutcome::UsbOrProtocolError;
+    }
+
+    int cur_cfg = -1;
+    if (!GetActiveConfig0(api0, h, &cur_cfg) || cur_cfg != match.usbmux_config_value) {
+        int set_rc = api0.set_configuration(h, match.usbmux_config_value);
+        if (set_rc < 0) {
+            if (set_rc == kLibUsb0ErrBusy || set_rc == kLibUsb0ErrAccess) {
+                return StandalonePairOutcome::SkippedAppleService;
+            }
+            if (out_error) {
+                *out_error = "Standalone pairing set_configuration(" +
+                             std::to_string(match.usbmux_config_value) + ") failed (" + SafeLibUsb0Error(api0) + ").";
+            }
+            return StandalonePairOutcome::UsbOrProtocolError;
+        }
+    }
+
+    int claim_rc = api0.claim_interface(h, match.usbmux_interface_number);
+    if (claim_rc == kLibUsb0ErrInval) {
+        // libusb0 requires dev->config > 0 internally; ensure configuration is set and retry claim once.
+        if (api0.set_configuration(h, match.usbmux_config_value) >= 0) {
+            claim_rc = api0.claim_interface(h, match.usbmux_interface_number);
+        }
+    }
+    if (claim_rc < 0) {
+        if (claim_rc == kLibUsb0ErrBusy || claim_rc == kLibUsb0ErrAccess) {
+            if (on_log) {
+                on_log("[Pair] usbmux interface is already managed by an active host service; yielding cleanly.");
+            }
+            return StandalonePairOutcome::SkippedAppleService;
+        }
+        if (out_error) {
+            *out_error = "Standalone pairing claim_interface(" +
+                         std::to_string(match.usbmux_interface_number) + ") failed (" + SafeLibUsb0Error(api0) + ").";
+        }
+        return StandalonePairOutcome::UsbOrProtocolError;
+    }
+
+    api0.clear_halt(h, match.usbmux_in_ep);
+    api0.clear_halt(h, match.usbmux_out_ep);
+
+    UsbmuxRawIoCallbacks callbacks;
+    callbacks.bulk_write = [&api0, h, ep_out = match.usbmux_out_ep](std::span<const uint8_t> pkt) -> bool {
+        size_t off = 0;
+        while (off < pkt.size()) {
+            size_t rem = pkt.size() - off;
+            int chunk = static_cast<int>(rem > 65536U ? 65536U : rem);
+            int rc = api0.bulk_write(
+                h,
+                ep_out,
+                reinterpret_cast<char*>(const_cast<uint8_t*>(pkt.data() + off)),
+                chunk,
+                1000);
+            if ((rc == kLibUsb0ErrPipe || rc == kLibUsb0ErrIo) && api0.clear_halt(h, ep_out) >= 0) {
+                rc = api0.bulk_write(
+                    h,
+                    ep_out,
+                    reinterpret_cast<char*>(const_cast<uint8_t*>(pkt.data() + off)),
+                    chunk,
+                    1000);
+            }
+            if (rc <= 0) {
+                return false;
+            }
+            off += static_cast<size_t>(rc);
+        }
+        if (!pkt.empty() && (pkt.size() % 512U) == 0U) {
+            char zlp = 0;
+            api0.bulk_write(h, ep_out, &zlp, 0, 250);
+        }
+        return true;
+    };
+
+    callbacks.bulk_read = [&api0, h, ep_in = match.usbmux_in_ep](
+                              uint8_t* buf, size_t max_len, uint32_t timeout_ms) -> int {
+        int chunk = static_cast<int>(max_len > 65536U ? 65536U : max_len);
+        int rc = api0.bulk_read(h, ep_in, reinterpret_cast<char*>(buf), chunk, static_cast<int>(timeout_ms));
+        if (rc >= 0) {
+            return rc;
+        }
+        if (IsLibUsb0Timeout(rc)) {
+            return 0;
+        }
+        if (rc == kLibUsb0ErrPipe && api0.clear_halt(h, ep_in) >= 0) {
+            return 0;
+        }
+        return -1;
+    };
+
+    StandalonePairOutcome outcome = StandalonePairOutcome::UsbOrProtocolError;
+    {
+        UsbmuxLockdownClient mux_client(std::move(callbacks));
+        if (mux_client.InitializeMuxVersion(stop_flag, out_error)) {
+            outcome = RunLockdownTrustHandshake(mux_client, serial_udid, stop_flag, on_log, out_error);
+        } else if (stop_flag && stop_flag->load(std::memory_order_acquire)) {
+            outcome = StandalonePairOutcome::Cancelled;
+        }
+    }
+
+    api0.release_interface(h, match.usbmux_interface_number);
+    return outcome;
+}
+
 }  // namespace
 #endif
 
 struct UsbIosTransport::Impl {
 #ifdef _WIN32
+    enum class ActiveBackend { None, LibUsb0, LibUsb1 };
+
+    LibUsb0Api api0;
+    LibUsb0DevHandle* handle0 = nullptr;
+
     LibUsbApi api;
     libusb_context* ctx = nullptr;
     libusb_device_handle* handle = nullptr;
+
+    ActiveBackend active_backend = ActiveBackend::None;
     int claimed_interface = -1;
     int usbmux_config_value = 1;
     uint8_t bulk_in_ep = 0;
@@ -396,6 +752,11 @@ UsbIosTransport::~UsbIosTransport() {
         FreeLibrary(impl_->api.dll);
         impl_->api.dll = nullptr;
     }
+    if (impl_->api0.dll) {
+        FreeLibrary(impl_->api0.dll);
+        impl_->api0.dll = nullptr;
+        impl_->api0.initialized = false;
+    }
 #endif
     delete impl_;
 }
@@ -416,18 +777,44 @@ std::mutex& ProbeMutex() {
     return mtx;
 }
 
-HMODULE LoadBundledLibUsbDll() {
+std::wstring GetExeDirWithSlash() {
     wchar_t exe_buf[MAX_PATH * 2] = {0};
     DWORD n = GetModuleFileNameW(nullptr, exe_buf, MAX_PATH * 2 - 1);
-    if (n == 0) return nullptr;
-    std::wstring dll_path(exe_buf, n);
-    size_t slash = dll_path.find_last_of(L"\\/");
-    if (slash == std::wstring::npos) return nullptr;
-    dll_path = dll_path.substr(0, slash + 1) + L"libusb-1.0.dll";
+    if (n == 0) return {};
+    std::wstring dir(exe_buf, n);
+    size_t slash = dir.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) return {};
+    return dir.substr(0, slash + 1);
+}
+
+HMODULE LoadBundledLibUsbDll() {
+    std::wstring base = GetExeDirWithSlash();
+    if (base.empty()) return nullptr;
+    std::wstring dll_path = base + L"libusb-1.0.dll";
     return LoadLibraryExW(
         dll_path.c_str(),
         nullptr,
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+}
+
+HMODULE LoadBundledLibUsb0Dll() {
+    std::wstring base = GetExeDirWithSlash();
+    if (!base.empty()) {
+        std::wstring candidates[2] = {
+            base + L"drivers\\libusb0.dll",
+            base + L"libusb0.dll",
+        };
+        for (const auto& path : candidates) {
+            HMODULE mod = LoadLibraryExW(
+                path.c_str(),
+                nullptr,
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+            if (mod) {
+                return mod;
+            }
+        }
+    }
+    return LoadLibraryExW(L"libusb0.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
 }
 
 }  // namespace
@@ -484,53 +871,105 @@ UsbLinkSpeed UsbIosTransport::ProbeConnectedIosLinkSpeed(uint16_t* out_bcd_usb) 
 
 bool UsbIosTransport::Initialize(std::string* out_error) {
 #ifdef _WIN32
-    if (impl_->ctx != nullptr) {
+    if (impl_->api0.Ready() || impl_->ctx != nullptr) {
         return true;
     }
-    HMODULE dll = LoadBundledLibUsbDll();
-    if (!dll) {
-        if (out_error) {
-            *out_error = "Unable to load libusb-1.0.dll from application directory.";
+
+    // 1. Load direct libusb0.dll backend (primary path for UpperFilters=libusb0 on usbccgp / usbaapl64).
+    if (!impl_->api0.dll) {
+        HMODULE dll0 = LoadBundledLibUsb0Dll();
+        if (dll0) {
+            impl_->api0.dll = dll0;
+            bool ok0 = true;
+#define LOAD_SYM0(field, name)                                                         \
+    impl_->api0.field = reinterpret_cast<decltype(impl_->api0.field)>(                 \
+        GetProcAddress(dll0, name));                                                   \
+    if (!impl_->api0.field) ok0 = false;
+
+            LOAD_SYM0(init, "usb_init");
+            LOAD_SYM0(find_busses, "usb_find_busses");
+            LOAD_SYM0(find_devices, "usb_find_devices");
+            LOAD_SYM0(get_busses, "usb_get_busses");
+            LOAD_SYM0(open, "usb_open");
+            LOAD_SYM0(close, "usb_close");
+            LOAD_SYM0(set_configuration, "usb_set_configuration");
+            LOAD_SYM0(claim_interface, "usb_claim_interface");
+            LOAD_SYM0(release_interface, "usb_release_interface");
+            LOAD_SYM0(clear_halt, "usb_clear_halt");
+            LOAD_SYM0(control_msg, "usb_control_msg");
+            LOAD_SYM0(bulk_read, "usb_bulk_read");
+            LOAD_SYM0(bulk_write, "usb_bulk_write");
+            LOAD_SYM0(get_string_simple, "usb_get_string_simple");
+            impl_->api0.strerror = reinterpret_cast<decltype(impl_->api0.strerror)>(
+                GetProcAddress(dll0, "usb_strerror"));
+#undef LOAD_SYM0
+            if (ok0) {
+                impl_->api0.init();
+                impl_->api0.initialized = true;
+            } else {
+                FreeLibrary(dll0);
+                impl_->api0 = LibUsb0Api{};
+            }
         }
-        return false;
-    }
-    impl_->api.dll = dll;
-
-#define LOAD_SYM(field, name)                                                        \
-    impl_->api.field = reinterpret_cast<decltype(impl_->api.field)>(                 \
-        GetProcAddress(dll, name));                                                  \
-    if (!impl_->api.field) {                                                         \
-        if (out_error) *out_error = std::string("Missing symbol in libusb: ") + name; \
-        return false;                                                                \
     }
 
-    LOAD_SYM(init, "libusb_init");
-    LOAD_SYM(exit, "libusb_exit");
-    LOAD_SYM(get_device_list, "libusb_get_device_list");
-    LOAD_SYM(free_device_list, "libusb_free_device_list");
-    LOAD_SYM(get_device_descriptor, "libusb_get_device_descriptor");
-    LOAD_SYM(get_config_descriptor, "libusb_get_config_descriptor");
-    LOAD_SYM(free_config_descriptor, "libusb_free_config_descriptor");
-    LOAD_SYM(open, "libusb_open");
-    LOAD_SYM(close, "libusb_close");
-    LOAD_SYM(get_configuration, "libusb_get_configuration");
-    LOAD_SYM(set_configuration, "libusb_set_configuration");
-    LOAD_SYM(claim_interface, "libusb_claim_interface");
-    LOAD_SYM(release_interface, "libusb_release_interface");
-    LOAD_SYM(clear_halt, "libusb_clear_halt");
-    LOAD_SYM(control_transfer, "libusb_control_transfer");
-    LOAD_SYM(bulk_transfer, "libusb_bulk_transfer");
-    LOAD_SYM(get_string_descriptor_ascii, "libusb_get_string_descriptor_ascii");
-    impl_->api.get_device_speed = reinterpret_cast<decltype(impl_->api.get_device_speed)>(
-        GetProcAddress(dll, "libusb_get_device_speed"));
-    impl_->api.strerror = reinterpret_cast<decltype(impl_->api.strerror)>(
-        GetProcAddress(dll, "libusb_strerror"));
+    // 2. Load libusb-1.0.dll (used for USB link-speed probing and fallback when UsbDk/WinUSB is installed).
+    std::string libusb1_err;
+    if (!impl_->ctx) {
+        HMODULE dll = LoadBundledLibUsbDll();
+        if (!dll) {
+            libusb1_err = "Unable to load libusb-1.0.dll from application directory.";
+        } else {
+            impl_->api.dll = dll;
+            bool ok1 = true;
+#define LOAD_SYM(field, name)                                                           \
+    impl_->api.field = reinterpret_cast<decltype(impl_->api.field)>(                    \
+        GetProcAddress(dll, name));                                                     \
+    if (!impl_->api.field) {                                                            \
+        libusb1_err = std::string("Missing symbol in libusb: ") + name;                 \
+        ok1 = false;                                                                    \
+    }
+
+            LOAD_SYM(init, "libusb_init");
+            LOAD_SYM(exit, "libusb_exit");
+            LOAD_SYM(get_device_list, "libusb_get_device_list");
+            LOAD_SYM(free_device_list, "libusb_free_device_list");
+            LOAD_SYM(get_device_descriptor, "libusb_get_device_descriptor");
+            LOAD_SYM(get_config_descriptor, "libusb_get_config_descriptor");
+            LOAD_SYM(free_config_descriptor, "libusb_free_config_descriptor");
+            LOAD_SYM(open, "libusb_open");
+            LOAD_SYM(close, "libusb_close");
+            LOAD_SYM(get_configuration, "libusb_get_configuration");
+            LOAD_SYM(set_configuration, "libusb_set_configuration");
+            LOAD_SYM(claim_interface, "libusb_claim_interface");
+            LOAD_SYM(release_interface, "libusb_release_interface");
+            LOAD_SYM(clear_halt, "libusb_clear_halt");
+            LOAD_SYM(control_transfer, "libusb_control_transfer");
+            LOAD_SYM(bulk_transfer, "libusb_bulk_transfer");
+            LOAD_SYM(get_string_descriptor_ascii, "libusb_get_string_descriptor_ascii");
+            impl_->api.get_device_speed = reinterpret_cast<decltype(impl_->api.get_device_speed)>(
+                GetProcAddress(dll, "libusb_get_device_speed"));
+            impl_->api.strerror = reinterpret_cast<decltype(impl_->api.strerror)>(
+                GetProcAddress(dll, "libusb_strerror"));
 #undef LOAD_SYM
+            if (ok1) {
+                int rc = impl_->api.init(&impl_->ctx);
+                if (rc != 0) {
+                    libusb1_err = "libusb_init failed with error code " + std::to_string(rc);
+                    impl_->ctx = nullptr;
+                }
+            } else {
+                FreeLibrary(dll);
+                impl_->api = LibUsbApi{};
+            }
+        }
+    }
 
-    int rc = impl_->api.init(&impl_->ctx);
-    if (rc != 0) {
+    if (!impl_->api0.Ready() && !impl_->ctx) {
         if (out_error) {
-            *out_error = "libusb_init failed with error code " + std::to_string(rc);
+            *out_error = libusb1_err.empty()
+                             ? "Unable to load drivers\\libusb0.dll or libusb-1.0.dll from application directory."
+                             : libusb1_err;
         }
         return false;
     }
@@ -560,6 +999,7 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
     const bool apple_service_running = IsAppleMobileDeviceServiceRunning();
     bool completed_standalone_pair = false;
     bool sent_hidden_config_request = false;
+    bool logged_libusb0_backend = false;
 
     for (int attempt = 0; attempt < 25; ++attempt) {
         if (stop_flag && stop_flag->load(std::memory_order_acquire)) {
@@ -569,181 +1009,365 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
             return false;
         }
 
-        libusb_device** list = nullptr;
-        SSIZE_T count = impl_->api.get_device_list(impl_->ctx, &list);
-        if (count < 0 || !list) {
-            if (!SleepCancellableMs(250, stop_flag)) {
-                return false;
-            }
-            continue;
-        }
-
         bool found_any_ios = false;
         bool fatal_perm_error = false;
-        for (SSIZE_T idx = 0; idx < count; ++idx) {
-            if (stop_flag && stop_flag->load(std::memory_order_acquire)) {
-                impl_->api.free_device_list(list, 1);
-                return false;
-            }
+        bool handled_by_libusb0 = false;
 
-            libusb_device* dev = list[idx];
-            libusb_device_descriptor desc{};
-            if (impl_->api.get_device_descriptor(dev, &desc) != 0) {
-                continue;
-            }
-            if (desc.idVendor != kAppleVendorId || !IsAppleIosProductId(desc.idProduct)) {
-                continue;
-            }
-            found_any_ios = true;
-
-            int raw_spd = impl_->api.get_device_speed ? impl_->api.get_device_speed(dev) : 0;
-            UsbLinkSpeed dev_speed = ConvertRawLibUsbSpeed(raw_spd, desc.bcdUSB);
-
-            libusb_device_handle* h = nullptr;
-            int open_rc = impl_->api.open(dev, &h);
-            if (open_rc != 0 || !h) {
-                if (out_error && out_error->empty()) {
-                    const char* sname = impl_->api.strerror ? impl_->api.strerror(open_rc) : "open error";
-                    *out_error =
-                        "Found iPhone/iPad (VID 05AC), but libusb_open failed (code " + std::to_string(open_rc) +
-                        ": " + sname + "). Ensure libusb0 UpperFilter is mounted and re-plug USB once.";
-                }
-                continue;
-            }
-
-            unsigned char serial_buf[128] = {0};
-            std::string serial_str;
-            if (desc.iSerialNumber != 0 &&
-                impl_->api.get_string_descriptor_ascii(h, desc.iSerialNumber, serial_buf, sizeof(serial_buf) - 1) > 0) {
-                serial_str = reinterpret_cast<const char*>(serial_buf);
-            }
-            if (!cfg.preferred_udid.empty() && serial_str.find(cfg.preferred_udid) == std::string::npos) {
-                impl_->api.close(h);
-                continue;
-            }
-
-            unsigned char prod_buf[128] = {0};
-            std::string prod_str = "Apple iOS Device";
-            if (desc.iProduct != 0 &&
-                impl_->api.get_string_descriptor_ascii(h, desc.iProduct, prod_buf, sizeof(prod_buf) - 1) > 0) {
-                prod_str = reinterpret_cast<const char*>(prod_buf);
-            }
-
-            auto match = InspectDeviceConfigs(impl_->api, dev, desc);
-            if (!match.found_qt) {
-                // DUAL-MODE COEXISTENCE:
-                // When Apple Mobile Device Service is NOT running (user has NOT installed iTunes / Apple Devices),
-                // run TJCap's built-in ephemeral usbmux + lockdownd trust handshake first so iOS trusts this PC
-                // and permits switching to the hidden QuickTime configuration!
-                if (!apple_service_running && !completed_standalone_pair && match.found_usbmux) {
-                    if (cfg.on_status_log) {
-                        cfg.on_status_log(
-                            "[Pair] Apple Mobile Device Service not detected — activating built-in iTunes-free trust engine...");
-                    }
-                    std::string pair_err;
-                    StandalonePairOutcome pair_res = RunEphemeralStandaloneUsbPairing(
-                        impl_->api,
-                        h,
-                        match,
-                        serial_str,
-                        stop_flag,
-                        cfg.on_status_log,
-                        &pair_err);
-                    if (pair_res == StandalonePairOutcome::Cancelled) {
-                        impl_->api.close(h);
+        // Primary path: direct libusb0.dll filter backend (works on both usbccgp and usbaapl64 parents).
+        if (impl_->api0.Ready()) {
+            impl_->api0.find_busses();
+            impl_->api0.find_devices();
+            LibUsb0Bus* busses = impl_->api0.get_busses();
+            for (LibUsb0Bus* bus = busses; bus != nullptr && !handled_by_libusb0 && !fatal_perm_error; bus = bus->next) {
+                for (LibUsb0Device* dev = bus->devices; dev != nullptr; dev = dev->next) {
+                    if (stop_flag && stop_flag->load(std::memory_order_acquire)) {
                         if (out_error) *out_error = "Cancelled by stop request.";
-                        fatal_perm_error = true;
-                        break;
+                        return false;
                     }
-                    if (pair_res == StandalonePairOutcome::UserDeniedTrust ||
-                        pair_res == StandalonePairOutcome::DeviceLockedOrTimeout) {
-                        impl_->api.close(h);
-                        if (out_error) *out_error = pair_err;
-                        fatal_perm_error = true;
-                        break;
+                    const auto& desc = dev->descriptor;
+                    if (desc.idVendor != kAppleVendorId || !IsAppleIosProductId(desc.idProduct)) {
+                        continue;
                     }
-                    if (pair_res == StandalonePairOutcome::PairedAndVerified ||
-                        pair_res == StandalonePairOutcome::SkippedAppleService) {
-                        completed_standalone_pair = true;
-                    } else if (!pair_err.empty() && cfg.on_status_log) {
-                        cfg.on_status_log("[Pair] Warning: " + pair_err);
-                        completed_standalone_pair = true;
-                    }
-                }
+                    found_any_ios = true;
 
-                if (!sent_hidden_config_request) {
-                    unsigned char dummy[4] = {0};
-                    int ctrl_rc = impl_->api.control_transfer(h, 0x40, 0x52, 0x0000, 0x0002, dummy, 0, 1000);
-                    if (ctrl_rc == kLibUsbErrAccess || ctrl_rc == kLibUsbErrBusy || ctrl_rc == kLibUsbErrNotSupported) {
-                        if (out_error) {
-                            const char* sname = impl_->api.strerror ? impl_->api.strerror(ctrl_rc) : "control error";
-                            *out_error = "QuickTime hidden-config control_transfer failed (code " +
-                                         std::to_string(ctrl_rc) + ": " + sname +
-                                         "). Verify libusb0 UpperFilter permissions and close conflicting USB tools.";
+                    LibUsb0DevHandle* h = impl_->api0.open(dev);
+                    if (!h) {
+                        if (out_error && out_error->empty()) {
+                            *out_error = std::string("Found iPhone/iPad via libusb0 (VID 05AC), but usb_open failed: ") +
+                                         SafeLibUsb0Error(impl_->api0) +
+                                         ". Re-plug USB once or run Repair Driver.";
                         }
-                        impl_->api.close(h);
-                        fatal_perm_error = true;
-                        break;
+                        continue;
                     }
-                    sent_hidden_config_request = true;
-                }
-                impl_->api.close(h);
-                break;  // Wait briefly for USB descriptor re-enumeration before rescanning
-            }
 
-            int current_cfg = -1;
-            if (impl_->api.get_configuration(h, &current_cfg) != 0 || current_cfg != match.qt_config_value) {
-                int set_rc = impl_->api.set_configuration(h, match.qt_config_value);
-                if (set_rc != 0) {
-                    if (out_error) {
-                        const char* sname = impl_->api.strerror ? impl_->api.strerror(set_rc) : "set_configuration error";
-                        *out_error = "libusb_set_configuration(" + std::to_string(match.qt_config_value) +
-                                     ") failed (code " + std::to_string(set_rc) + ": " + sname +
-                                     "). Check that libusb0 UpperFilter is installed on the composite parent.";
+                    char serial_buf[128] = {0};
+                    std::string serial_str;
+                    if (desc.iSerialNumber != 0 &&
+                        impl_->api0.get_string_simple(h, desc.iSerialNumber, serial_buf, sizeof(serial_buf) - 1) > 0) {
+                        serial_str = serial_buf;
                     }
-                    impl_->api.close(h);
-                    continue;
+                    if (!cfg.preferred_udid.empty() && serial_str.find(cfg.preferred_udid) == std::string::npos) {
+                        impl_->api0.close(h);
+                        continue;
+                    }
+
+                    char prod_buf[128] = {0};
+                    std::string prod_str = "Apple iOS Device";
+                    if (desc.iProduct != 0 &&
+                        impl_->api0.get_string_simple(h, desc.iProduct, prod_buf, sizeof(prod_buf) - 1) > 0) {
+                        prod_str = prod_buf;
+                    }
+
+                    if (!logged_libusb0_backend && cfg.on_status_log) {
+                        cfg.on_status_log("[USB] Direct libusb0 filter backend connected (" + prod_str + ").");
+                        logged_libusb0_backend = true;
+                    }
+
+                    auto match = InspectDeviceConfigs0(dev);
+                    if (!match.found_qt) {
+                        if (!apple_service_running && !completed_standalone_pair && match.found_usbmux) {
+                            if (cfg.on_status_log) {
+                                cfg.on_status_log(
+                                    "[Pair] Apple Mobile Device Service not detected — activating built-in iTunes-free trust engine...");
+                            }
+                            std::string pair_err;
+                            StandalonePairOutcome pair_res = RunEphemeralStandaloneUsbPairing0(
+                                impl_->api0,
+                                h,
+                                match,
+                                serial_str,
+                                stop_flag,
+                                cfg.on_status_log,
+                                &pair_err);
+                            if (pair_res == StandalonePairOutcome::Cancelled) {
+                                impl_->api0.close(h);
+                                if (out_error) *out_error = "Cancelled by stop request.";
+                                fatal_perm_error = true;
+                                break;
+                            }
+                            if (pair_res == StandalonePairOutcome::UserDeniedTrust ||
+                                pair_res == StandalonePairOutcome::DeviceLockedOrTimeout) {
+                                impl_->api0.close(h);
+                                if (out_error) *out_error = pair_err;
+                                fatal_perm_error = true;
+                                break;
+                            }
+                            if (pair_res == StandalonePairOutcome::PairedAndVerified ||
+                                pair_res == StandalonePairOutcome::SkippedAppleService) {
+                                completed_standalone_pair = true;
+                            } else if (!pair_err.empty() && cfg.on_status_log) {
+                                cfg.on_status_log("[Pair] Warning: " + pair_err);
+                                completed_standalone_pair = true;
+                            }
+                        }
+
+                        if (!sent_hidden_config_request) {
+                            char dummy[4] = {0};
+                            int ctrl_rc = impl_->api0.control_msg(h, 0x40, 0x52, 0x0000, 0x0002, dummy, 0, 1000);
+                            if (ctrl_rc == kLibUsb0ErrAccess || ctrl_rc == kLibUsb0ErrBusy) {
+                                if (out_error) {
+                                    *out_error = "QuickTime hidden-config control_transfer failed (code " +
+                                                 std::to_string(ctrl_rc) + ": " + SafeLibUsb0Error(impl_->api0) +
+                                                 "). Verify libusb0 UpperFilter permissions and close conflicting USB tools.";
+                                }
+                                impl_->api0.close(h);
+                                fatal_perm_error = true;
+                                break;
+                            }
+                            sent_hidden_config_request = true;
+                        }
+                        impl_->api0.close(h);
+                        handled_by_libusb0 = true;
+                        break;  // Wait briefly for USB descriptor re-enumeration before rescanning
+                    }
+
+                    int current_cfg = -1;
+                    if (!GetActiveConfig0(impl_->api0, h, &current_cfg) || current_cfg != match.qt_config_value) {
+                        int set_rc = impl_->api0.set_configuration(h, match.qt_config_value);
+                        if (set_rc < 0) {
+                            if (out_error) {
+                                *out_error = "libusb0 set_configuration(" + std::to_string(match.qt_config_value) +
+                                             ") failed (code " + std::to_string(set_rc) + ": " +
+                                             SafeLibUsb0Error(impl_->api0) +
+                                             "). Check that libusb0 UpperFilter is installed on the composite parent.";
+                            }
+                            impl_->api0.close(h);
+                            continue;
+                        }
+                    }
+
+                    int claim_rc = impl_->api0.claim_interface(h, match.qt_interface_number);
+                    if (claim_rc == kLibUsb0ErrInval) {
+                        if (impl_->api0.set_configuration(h, match.qt_config_value) >= 0) {
+                            claim_rc = impl_->api0.claim_interface(h, match.qt_interface_number);
+                        }
+                    }
+                    if (claim_rc < 0) {
+                        if (out_error) {
+                            *out_error = "libusb0 claim_interface(" + std::to_string(match.qt_interface_number) +
+                                         ") failed (code " + std::to_string(claim_rc) + ": " +
+                                         SafeLibUsb0Error(impl_->api0) + ").";
+                        }
+                        impl_->api0.close(h);
+                        continue;
+                    }
+
+                    impl_->api0.clear_halt(h, match.bulk_in_ep);
+                    impl_->api0.clear_halt(h, match.bulk_out_ep);
+
+                    UsbLinkSpeed dev_speed = ProbeConnectedIosLinkSpeed();
+                    if (dev_speed == UsbLinkSpeed::Unknown) {
+                        dev_speed = ConvertRawLibUsbSpeed(0, desc.bcdUSB);
+                    }
+
+                    impl_->handle0 = h;
+                    impl_->active_backend = Impl::ActiveBackend::LibUsb0;
+                    impl_->claimed_interface = match.qt_interface_number;
+                    impl_->usbmux_config_value = match.usbmux_config_value;
+                    impl_->bulk_in_ep = match.bulk_in_ep;
+                    impl_->bulk_out_ep = match.bulk_out_ep;
+                    impl_->device_disconnected.store(false, std::memory_order_release);
+                    connected_speed_ = dev_speed;
+
+                    char info[320];
+                    std::snprintf(
+                        info,
+                        sizeof(info),
+                        "%s | %s | PID=0x%04X, Serial=%s",
+                        prod_str.c_str(),
+                        UsbLinkSpeedName(dev_speed),
+                        desc.idProduct,
+                        serial_str.empty() ? "N/A" : serial_str.c_str());
+                    device_desc_ = info;
+                    return true;
                 }
             }
-
-            int claim_rc = impl_->api.claim_interface(h, match.qt_interface_number);
-            if (claim_rc != 0) {
-                if (out_error) {
-                    const char* sname = impl_->api.strerror ? impl_->api.strerror(claim_rc) : "claim error";
-                    *out_error = "libusb_claim_interface(" + std::to_string(match.qt_interface_number) +
-                                 ") failed (code " + std::to_string(claim_rc) + ": " + sname + ").";
-                }
-                impl_->api.close(h);
-                continue;
-            }
-
-            impl_->api.clear_halt(h, match.bulk_in_ep);
-            impl_->api.clear_halt(h, match.bulk_out_ep);
-
-            impl_->handle = h;
-            impl_->claimed_interface = match.qt_interface_number;
-            impl_->usbmux_config_value = match.usbmux_config_value;
-            impl_->bulk_in_ep = match.bulk_in_ep;
-            impl_->bulk_out_ep = match.bulk_out_ep;
-            impl_->device_disconnected.store(false, std::memory_order_release);
-            connected_speed_ = dev_speed;
-
-            char info[320];
-            std::snprintf(
-                info,
-                sizeof(info),
-                "%s | %s | PID=0x%04X, Serial=%s",
-                prod_str.c_str(),
-                UsbLinkSpeedName(dev_speed),
-                desc.idProduct,
-                serial_str.empty() ? "N/A" : serial_str.c_str());
-            device_desc_ = info;
-
-            impl_->api.free_device_list(list, 1);
-            return true;
         }
 
-        impl_->api.free_device_list(list, 1);
+        if (fatal_perm_error) {
+            return false;
+        }
+
+        // Fallback path: libusb-1.0 backend (e.g. when UsbDk or WinUSB is used instead of libusb0 filter).
+        if (!handled_by_libusb0 && impl_->ctx != nullptr) {
+            libusb_device** list = nullptr;
+            SSIZE_T count = impl_->api.get_device_list(impl_->ctx, &list);
+            if (count >= 0 && list) {
+                for (SSIZE_T idx = 0; idx < count; ++idx) {
+                    if (stop_flag && stop_flag->load(std::memory_order_acquire)) {
+                        impl_->api.free_device_list(list, 1);
+                        return false;
+                    }
+
+                    libusb_device* dev = list[idx];
+                    libusb_device_descriptor desc{};
+                    if (impl_->api.get_device_descriptor(dev, &desc) != 0) {
+                        continue;
+                    }
+                    if (desc.idVendor != kAppleVendorId || !IsAppleIosProductId(desc.idProduct)) {
+                        continue;
+                    }
+                    found_any_ios = true;
+
+                    int raw_spd = impl_->api.get_device_speed ? impl_->api.get_device_speed(dev) : 0;
+                    UsbLinkSpeed dev_speed = ConvertRawLibUsbSpeed(raw_spd, desc.bcdUSB);
+
+                    libusb_device_handle* h = nullptr;
+                    int open_rc = impl_->api.open(dev, &h);
+                    if (open_rc != 0 || !h) {
+                        if (out_error && out_error->empty()) {
+                            const char* sname = impl_->api.strerror ? impl_->api.strerror(open_rc) : "open error";
+                            if (open_rc == kLibUsbErrNotFound) {
+                                *out_error =
+                                    "Found iPhone/iPad (VID 05AC), but libusb0 filter device was not exposed and "
+                                    "libusb_open failed (code -5: Entity not found). Click Repair Driver and re-plug USB once.";
+                            } else {
+                                *out_error =
+                                    "Found iPhone/iPad (VID 05AC), but libusb_open failed (code " +
+                                    std::to_string(open_rc) + ": " + sname +
+                                    "). Ensure libusb0 UpperFilter is mounted and re-plug USB once.";
+                            }
+                        }
+                        continue;
+                    }
+
+                    unsigned char serial_buf[128] = {0};
+                    std::string serial_str;
+                    if (desc.iSerialNumber != 0 &&
+                        impl_->api.get_string_descriptor_ascii(
+                            h, desc.iSerialNumber, serial_buf, sizeof(serial_buf) - 1) > 0) {
+                        serial_str = reinterpret_cast<const char*>(serial_buf);
+                    }
+                    if (!cfg.preferred_udid.empty() && serial_str.find(cfg.preferred_udid) == std::string::npos) {
+                        impl_->api.close(h);
+                        continue;
+                    }
+
+                    unsigned char prod_buf[128] = {0};
+                    std::string prod_str = "Apple iOS Device";
+                    if (desc.iProduct != 0 &&
+                        impl_->api.get_string_descriptor_ascii(
+                            h, desc.iProduct, prod_buf, sizeof(prod_buf) - 1) > 0) {
+                        prod_str = reinterpret_cast<const char*>(prod_buf);
+                    }
+
+                    auto match = InspectDeviceConfigs(impl_->api, dev, desc);
+                    if (!match.found_qt) {
+                        if (!apple_service_running && !completed_standalone_pair && match.found_usbmux) {
+                            if (cfg.on_status_log) {
+                                cfg.on_status_log(
+                                    "[Pair] Apple Mobile Device Service not detected — activating built-in iTunes-free trust engine...");
+                            }
+                            std::string pair_err;
+                            StandalonePairOutcome pair_res = RunEphemeralStandaloneUsbPairing(
+                                impl_->api,
+                                h,
+                                match,
+                                serial_str,
+                                stop_flag,
+                                cfg.on_status_log,
+                                &pair_err);
+                            if (pair_res == StandalonePairOutcome::Cancelled) {
+                                impl_->api.close(h);
+                                if (out_error) *out_error = "Cancelled by stop request.";
+                                fatal_perm_error = true;
+                                break;
+                            }
+                            if (pair_res == StandalonePairOutcome::UserDeniedTrust ||
+                                pair_res == StandalonePairOutcome::DeviceLockedOrTimeout) {
+                                impl_->api.close(h);
+                                if (out_error) *out_error = pair_err;
+                                fatal_perm_error = true;
+                                break;
+                            }
+                            if (pair_res == StandalonePairOutcome::PairedAndVerified ||
+                                pair_res == StandalonePairOutcome::SkippedAppleService) {
+                                completed_standalone_pair = true;
+                            } else if (!pair_err.empty() && cfg.on_status_log) {
+                                cfg.on_status_log("[Pair] Warning: " + pair_err);
+                                completed_standalone_pair = true;
+                            }
+                        }
+
+                        if (!sent_hidden_config_request) {
+                            unsigned char dummy[4] = {0};
+                            int ctrl_rc = impl_->api.control_transfer(h, 0x40, 0x52, 0x0000, 0x0002, dummy, 0, 1000);
+                            if (ctrl_rc == kLibUsbErrAccess || ctrl_rc == kLibUsbErrBusy ||
+                                ctrl_rc == kLibUsbErrNotSupported) {
+                                if (out_error) {
+                                    const char* sname =
+                                        impl_->api.strerror ? impl_->api.strerror(ctrl_rc) : "control error";
+                                    *out_error = "QuickTime hidden-config control_transfer failed (code " +
+                                                 std::to_string(ctrl_rc) + ": " + sname +
+                                                 "). Verify libusb0 UpperFilter permissions and close conflicting USB tools.";
+                                }
+                                impl_->api.close(h);
+                                fatal_perm_error = true;
+                                break;
+                            }
+                            sent_hidden_config_request = true;
+                        }
+                        impl_->api.close(h);
+                        break;
+                    }
+
+                    int current_cfg = -1;
+                    if (impl_->api.get_configuration(h, &current_cfg) != 0 || current_cfg != match.qt_config_value) {
+                        int set_rc = impl_->api.set_configuration(h, match.qt_config_value);
+                        if (set_rc != 0) {
+                            if (out_error) {
+                                const char* sname =
+                                    impl_->api.strerror ? impl_->api.strerror(set_rc) : "set_configuration error";
+                                *out_error = "libusb_set_configuration(" + std::to_string(match.qt_config_value) +
+                                             ") failed (code " + std::to_string(set_rc) + ": " + sname +
+                                             "). Check that libusb0 UpperFilter is installed on the composite parent.";
+                            }
+                            impl_->api.close(h);
+                            continue;
+                        }
+                    }
+
+                    int claim_rc = impl_->api.claim_interface(h, match.qt_interface_number);
+                    if (claim_rc != 0) {
+                        if (out_error) {
+                            const char* sname = impl_->api.strerror ? impl_->api.strerror(claim_rc) : "claim error";
+                            *out_error = "libusb_claim_interface(" + std::to_string(match.qt_interface_number) +
+                                         ") failed (code " + std::to_string(claim_rc) + ": " + sname + ").";
+                        }
+                        impl_->api.close(h);
+                        continue;
+                    }
+
+                    impl_->api.clear_halt(h, match.bulk_in_ep);
+                    impl_->api.clear_halt(h, match.bulk_out_ep);
+
+                    impl_->handle = h;
+                    impl_->active_backend = Impl::ActiveBackend::LibUsb1;
+                    impl_->claimed_interface = match.qt_interface_number;
+                    impl_->usbmux_config_value = match.usbmux_config_value;
+                    impl_->bulk_in_ep = match.bulk_in_ep;
+                    impl_->bulk_out_ep = match.bulk_out_ep;
+                    impl_->device_disconnected.store(false, std::memory_order_release);
+                    connected_speed_ = dev_speed;
+
+                    char info[320];
+                    std::snprintf(
+                        info,
+                        sizeof(info),
+                        "%s | %s | PID=0x%04X, Serial=%s",
+                        prod_str.c_str(),
+                        UsbLinkSpeedName(dev_speed),
+                        desc.idProduct,
+                        serial_str.empty() ? "N/A" : serial_str.c_str());
+                    device_desc_ = info;
+
+                    impl_->api.free_device_list(list, 1);
+                    return true;
+                }
+
+                impl_->api.free_device_list(list, 1);
+            }
+        }
 
         if (fatal_perm_error) {
             return false;
@@ -776,7 +1400,46 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
 bool UsbIosTransport::SendBulk(std::span<const uint8_t> data) {
 #ifdef _WIN32
     std::lock_guard<std::mutex> lock(write_mutex_);
-    if (!impl_->handle || data.empty() || impl_->device_disconnected.load(std::memory_order_acquire)) {
+    if (data.empty() || impl_->device_disconnected.load(std::memory_order_acquire)) {
+        return false;
+    }
+
+    if (impl_->active_backend == Impl::ActiveBackend::LibUsb0) {
+        if (!impl_->handle0) {
+            return false;
+        }
+        size_t offset = 0;
+        while (offset < data.size()) {
+            size_t rem = data.size() - offset;
+            int chunk = static_cast<int>(rem > 65536U ? 65536U : rem);
+            int rc = impl_->api0.bulk_write(
+                impl_->handle0,
+                impl_->bulk_out_ep,
+                reinterpret_cast<char*>(const_cast<uint8_t*>(data.data() + offset)),
+                chunk,
+                static_cast<int>(impl_->write_timeout_ms));
+            if (rc == kLibUsb0ErrPipe) {
+                if (impl_->api0.clear_halt(impl_->handle0, impl_->bulk_out_ep) >= 0) {
+                    rc = impl_->api0.bulk_write(
+                        impl_->handle0,
+                        impl_->bulk_out_ep,
+                        reinterpret_cast<char*>(const_cast<uint8_t*>(data.data() + offset)),
+                        chunk,
+                        static_cast<int>(impl_->write_timeout_ms));
+                }
+            }
+            if (rc <= 0) {
+                if (rc == kLibUsb0ErrNoDev || rc == kLibUsb0ErrIo || rc == kLibUsb0ErrPipe) {
+                    impl_->device_disconnected.store(true, std::memory_order_release);
+                }
+                return false;
+            }
+            offset += static_cast<size_t>(rc);
+        }
+        return true;
+    }
+
+    if (!impl_->handle) {
         return false;
     }
     size_t offset = 0;
@@ -821,6 +1484,49 @@ bool UsbIosTransport::RunBulkReadLoop(
     const OnUsbDataFn& on_data,
     std::string* out_error) {
 #ifdef _WIN32
+    if (impl_->active_backend == Impl::ActiveBackend::LibUsb0) {
+        if (!impl_->handle0) {
+            return false;
+        }
+        constexpr int kLibUsb0ReadBufSize = 64 * 1024;
+        std::vector<unsigned char> buf(kLibUsb0ReadBufSize);
+        int consecutive_pipe_stalls = 0;
+
+        while (!stop_flag.load(std::memory_order_relaxed)) {
+            int rc = impl_->api0.bulk_read(
+                impl_->handle0,
+                impl_->bulk_in_ep,
+                reinterpret_cast<char*>(buf.data()),
+                kLibUsb0ReadBufSize,
+                static_cast<int>(impl_->read_timeout_ms));
+
+            if (rc > 0) {
+                consecutive_pipe_stalls = 0;
+                if (on_data && !on_data(std::span<const uint8_t>(buf.data(), static_cast<size_t>(rc)))) {
+                    return false;
+                }
+                continue;
+            }
+            if (rc == 0 || IsLibUsb0Timeout(rc)) {
+                continue;
+            }
+            if ((rc == kLibUsb0ErrPipe || rc == kLibUsb0ErrIo) && consecutive_pipe_stalls < 2 &&
+                !stop_flag.load(std::memory_order_relaxed)) {
+                ++consecutive_pipe_stalls;
+                if (impl_->api0.clear_halt(impl_->handle0, impl_->bulk_in_ep) >= 0) {
+                    continue;
+                }
+            }
+            impl_->device_disconnected.store(true, std::memory_order_release);
+            if (out_error) {
+                *out_error = std::string("Bulk IN transfer ended (libusb0): ") + SafeLibUsb0Error(impl_->api0) +
+                             " (" + std::to_string(rc) + ")";
+            }
+            return false;
+        }
+        return true;
+    }
+
     if (!impl_->handle) {
         return false;
     }
@@ -876,7 +1582,32 @@ bool UsbIosTransport::RunBulkReadLoop(
 void UsbIosTransport::CloseAndRestoreUsbMux(bool device_alive) {
 #ifdef _WIN32
     std::lock_guard<std::mutex> lock(write_mutex_);
+    if (impl_->active_backend == Impl::ActiveBackend::LibUsb0) {
+        if (!impl_->handle0) {
+            impl_->active_backend = Impl::ActiveBackend::None;
+            return;
+        }
+        if (impl_->claimed_interface >= 0) {
+            impl_->api0.release_interface(impl_->handle0, impl_->claimed_interface);
+            impl_->claimed_interface = -1;
+        }
+        const bool can_restore_usb = device_alive && !impl_->device_disconnected.load(std::memory_order_acquire);
+        if (can_restore_usb) {
+            impl_->api0.set_configuration(impl_->handle0, impl_->usbmux_config_value);
+            char dummy[4] = {0};
+            impl_->api0.control_msg(impl_->handle0, 0x40, 0x52, 0x0000, 0x0000, dummy, 0, 350);
+        }
+        impl_->api0.close(impl_->handle0);
+        impl_->handle0 = nullptr;
+        impl_->active_backend = Impl::ActiveBackend::None;
+        impl_->device_disconnected.store(false, std::memory_order_release);
+        device_desc_.clear();
+        connected_speed_ = UsbLinkSpeed::Unknown;
+        return;
+    }
+
     if (!impl_->handle) {
+        impl_->active_backend = Impl::ActiveBackend::None;
         return;
     }
     if (impl_->claimed_interface >= 0) {
@@ -894,6 +1625,7 @@ void UsbIosTransport::CloseAndRestoreUsbMux(bool device_alive) {
 
     impl_->api.close(impl_->handle);
     impl_->handle = nullptr;
+    impl_->active_backend = Impl::ActiveBackend::None;
     impl_->device_disconnected.store(false, std::memory_order_release);
     device_desc_.clear();
     connected_speed_ = UsbLinkSpeed::Unknown;

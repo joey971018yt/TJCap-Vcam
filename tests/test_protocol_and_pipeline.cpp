@@ -674,6 +674,11 @@ bool TestFaultDiagnosticsAndRedaction() {
             DiagCode::E203_UsbOpenAccessDenied,
         "libusb_open (-3) should classify as E203");
     ASSERT_TRUE(
+        ClassifyUsbOrTransportError(
+            "Found iPhone/iPad (VID 05AC), but libusb_open failed (code -5: Entity not found).") ==
+            DiagCode::E202_UpperFilterMissing,
+        "libusb_open (-5: Entity not found) should classify as E202");
+    ASSERT_TRUE(
         ClassifyUsbOrTransportError("Failed to claim QuickTime USB interface (code -6: LIBUSB_ERROR_BUSY)") ==
             DiagCode::E204_UsbInterfaceBusy,
         "claim_interface (-6) should classify as E204");

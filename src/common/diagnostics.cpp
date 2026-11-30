@@ -504,9 +504,9 @@ DiagCode ParseDiagCodeToken(std::string_view token) {
 
 DiagCode ClassifyUsbOrTransportError(std::string_view raw_err) {
     std::string low = ToLowerCopy(raw_err);
-    if (low.find("libusb-1.0.dll") != std::string::npos &&
+    if ((low.find("libusb-1.0.dll") != std::string::npos || low.find("libusb0.dll") != std::string::npos) &&
         (low.find("missing") != std::string::npos || low.find("not found") != std::string::npos ||
-         low.find("failed to load") != std::string::npos)) {
+         low.find("failed to load") != std::string::npos || low.find("unable to load") != std::string::npos)) {
         return DiagCode::E101_MissingCoreFiles;
     }
     if (low.find("hvci") != std::string::npos || low.find("memory integrity") != std::string::npos ||
@@ -519,7 +519,18 @@ DiagCode ClassifyUsbOrTransportError(std::string_view raw_err) {
         low.find("(-6)") != std::string::npos) {
         return DiagCode::E204_UsbInterfaceBusy;
     }
-    if (low.find("libusb_open") != std::string::npos || low.find("access") != std::string::npos ||
+    if (low.find("set_configuration") != std::string::npos) {
+        return DiagCode::E302_SetConfigFailed;
+    }
+    if (low.find("entity not found") != std::string::npos ||
+        low.find("libusb_error_not_found") != std::string::npos ||
+        low.find("filter device was not exposed") != std::string::npos ||
+        (low.find("libusb_open") != std::string::npos &&
+         (low.find("code -5") != std::string::npos || low.find("(-5)") != std::string::npos))) {
+        return DiagCode::E202_UpperFilterMissing;
+    }
+    if (low.find("libusb_open") != std::string::npos || low.find("usb_open failed") != std::string::npos ||
+        low.find("access") != std::string::npos ||
         low.find("code -3") != std::string::npos || low.find("(-3)") != std::string::npos) {
         return DiagCode::E203_UsbOpenAccessDenied;
     }
@@ -527,9 +538,6 @@ DiagCode ClassifyUsbOrTransportError(std::string_view raw_err) {
         low.find("passwordprotected") != std::string::npos || low.find("trust this computer") != std::string::npos ||
         low.find("lockdownd") != std::string::npos) {
         return DiagCode::E301_IosNotTrustedOrLocked;
-    }
-    if (low.find("set_configuration") != std::string::npos) {
-        return DiagCode::E302_SetConfigFailed;
     }
     if (low.find("subclass 0x2a") != std::string::npos || low.find("re-enumeration") != std::string::npos) {
         return DiagCode::E301_IosNotTrustedOrLocked;

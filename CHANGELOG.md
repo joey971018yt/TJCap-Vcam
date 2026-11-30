@@ -4,6 +4,14 @@
 
 ---
 
+## [v2.2.1] - 2026-11-30
+
+### Fixed
+- **修復 `libusb_open` 報錯 `-5 (Entity not found)`**：在 `usb_ios_transport.cpp` 新增直接呼叫 `libusb0.dll` 的 USB 傳輸後端作為主要路徑，繞過 `libusb-1.0` 在 `usbccgp` 複合裝置上忽略 `UpperFilters=libusb0` 的問題，不需 `libusbK.dll` 或 UsbDk。
+- **修正診斷錯誤分類**：`libusb_open` 的 `code -5 (Entity not found)` 改歸類為 `TJCAP-E202`，不再誤判為 `TJCAP-E203`（權限遭拒）。
+
+---
+
 ## [v2.2.0] - 2026-11-30
 
 ### Added

@@ -13,7 +13,7 @@ if (-not $currentPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Adm
 Set-Location -LiteralPath $PSScriptRoot
 
 Write-Host "=============================================================" -ForegroundColor Cyan
-Write-Host "  TJCap for iOS v2.0.0 一鍵安裝與安全驅動掛載程式" -ForegroundColor Cyan
+Write-Host "  TJCap for iOS v2.1.0 一鍵安裝與安全驅動掛載程式" -ForegroundColor Cyan
 Write-Host "=============================================================" -ForegroundColor Cyan
 
 if (-not (Test-Path ".\ios_vcam_driver_setup.exe") -or -not (Test-Path ".\ios_vcam_dshow.dll")) {

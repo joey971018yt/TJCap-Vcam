@@ -609,6 +609,7 @@ bool TestFaultDiagnosticsAndRedaction() {
         DiagCode::E202_UpperFilterMissing,
         DiagCode::E203_UsbOpenAccessDenied,
         DiagCode::E204_UsbInterfaceBusy,
+        DiagCode::E205_UsbDriverBlockedOrCodeError,
         DiagCode::E301_IosNotTrustedOrLocked,
         DiagCode::E302_SetConfigFailed,
         DiagCode::E303_HandshakeNoFrames,
@@ -672,6 +673,14 @@ bool TestFaultDiagnosticsAndRedaction() {
         ClassifyUsbOrTransportError("Failed to claim QuickTime USB interface (code -6: LIBUSB_ERROR_BUSY)") ==
             DiagCode::E204_UsbInterfaceBusy,
         "claim_interface (-6) should classify as E204");
+    ASSERT_TRUE(
+        ClassifyUsbOrTransportError("HVCI Memory Integrity blocked libusb0.sys (Code 39, auto rollback completed)") ==
+            DiagCode::E205_UsbDriverBlockedOrCodeError,
+        "HVCI / Code 39 / rollback should classify as E205");
+    ASSERT_TRUE(
+        ClassifyUsbOrTransportError("control_transfer failed (-12: LIBUSB_ERROR_NOT_SUPPORTED)") ==
+            DiagCode::E205_UsbDriverBlockedOrCodeError,
+        "LIBUSB_ERROR_NOT_SUPPORTED (-12) should classify as E205");
     ASSERT_TRUE(
         ClassifyUsbOrTransportError("libusb_set_configuration(5) failed (-5)") ==
             DiagCode::E302_SetConfigFailed,
@@ -768,7 +777,7 @@ bool TestLanguageSettingsAndEnglishLocalization() {
     ASSERT_TRUE(std::string(LTextUtf8(AppLanguage::EnUS, "中文", "English")) == "English",
                 "LTextUtf8 EnUS mismatch");
 
-    // 4. Verify all 18 diagnostic specs exist in English and differ from ZhTW
+    // 4. Verify all 19 diagnostic specs exist in English and differ from ZhTW
     const DiagCode kAllCodes[] = {
         DiagCode::E101_MissingCoreFiles,
         DiagCode::E102_MissingAppleService,
@@ -778,6 +787,7 @@ bool TestLanguageSettingsAndEnglishLocalization() {
         DiagCode::E202_UpperFilterMissing,
         DiagCode::E203_UsbOpenAccessDenied,
         DiagCode::E204_UsbInterfaceBusy,
+        DiagCode::E205_UsbDriverBlockedOrCodeError,
         DiagCode::E301_IosNotTrustedOrLocked,
         DiagCode::E302_SetConfigFailed,
         DiagCode::E303_HandshakeNoFrames,
@@ -819,10 +829,47 @@ bool TestLanguageSettingsAndEnglishLocalization() {
     return true;
 }
 
+bool TestUsbDeviceFilterSafetyRules() {
+    // 1. Strict Apple iOS normal-mode PID range (0x1290..0x12AF)
+    ASSERT_TRUE(IsAppleIosProductId(0x12A8), "iPhone normal PID 0x12A8 must be accepted");
+    ASSERT_TRUE(IsAppleIosProductId(0x12AB), "iPad normal PID 0x12AB must be accepted");
+    ASSERT_TRUE(IsAppleIosProductId(0x1290) && IsAppleIosProductId(0x12AF),
+                "Boundary iOS PIDs 0x1290 and 0x12AF must be accepted");
+    ASSERT_TRUE(!IsAppleIosProductId(0x1227), "DFU mode PID 0x1227 must be rejected");
+    ASSERT_TRUE(!IsAppleIosProductId(0x1281), "Recovery mode PID 0x1281 must be rejected");
+    ASSERT_TRUE(!IsAppleIosProductId(0x1209), "Classic iPod PID 0x1209 must be rejected");
+    ASSERT_TRUE(!IsAppleIosProductId(0x12B0), "Out-of-range PID 0x12B0 must be rejected");
+
+    // 2. Strict parent USB device Hardware ID matcher (must reject child &MI_ interfaces and DFU/Recovery)
+    ASSERT_TRUE(IsAppleIosParentHardwareId("USB\\VID_05AC&PID_12A8&REV_1502"),
+                "Standard iPhone composite parent HWID must match");
+    ASSERT_TRUE(IsAppleIosParentHardwareId("usb\\vid_05ac&pid_12ab"),
+                "Lowercase iPad parent HWID must match");
+    ASSERT_TRUE(!IsAppleIosParentHardwareId("USB\\VID_05AC&PID_12A8&REV_1502&MI_00"),
+                "Composite child interface &MI_00 must NEVER match UpperFilters target");
+    ASSERT_TRUE(!IsAppleIosParentHardwareId("USB\\VID_05AC&PID_1227&REV_0000"),
+                "Apple DFU mode HWID must NEVER receive UpperFilters");
+    ASSERT_TRUE(!IsAppleIosParentHardwareId("USB\\VID_05AC&PID_1281&REV_0000"),
+                "Apple Recovery mode HWID must NEVER receive UpperFilters");
+    ASSERT_TRUE(!IsAppleIosParentHardwareId("USB\\VID_046D&PID_12A8"),
+                "Non-Apple VID must be rejected");
+
+    // 3. Conflicting Zadig/standalone function driver detector (prevents kernel filter self-stacking)
+    ASSERT_TRUE(IsConflictingUsbFunctionDriver("winusb"), "winusb must be flagged as conflicting");
+    ASSERT_TRUE(IsConflictingUsbFunctionDriver("WinUSB"), "WinUSB case-insensitive check failed");
+    ASSERT_TRUE(IsConflictingUsbFunctionDriver("libusbK"), "libusbK must be flagged as conflicting");
+    ASSERT_TRUE(IsConflictingUsbFunctionDriver("libusb0"), "libusb0 as function driver must be flagged as conflicting");
+    ASSERT_TRUE(!IsConflictingUsbFunctionDriver("usbccgp"), "Windows usbccgp parent driver must be allowed");
+    ASSERT_TRUE(!IsConflictingUsbFunctionDriver("usbaapl64"), "Apple usbaapl64 driver must be allowed");
+    ASSERT_TRUE(!IsConflictingUsbFunctionDriver(""), "Empty service name must not be flagged as conflicting");
+
+    return true;
+}
+
 }  // namespace
 
 int main() {
-    std::cout << "[TJCap for iOS] Running protocol, USB speed, updater, preview, screenshot, telemetry, diagnostics & language tests...\n";
+    std::cout << "[TJCap for iOS] Running protocol, USB speed, updater, preview, screenshot, telemetry, diagnostics, USB safety & language tests...\n";
     if (!TestExactQuickTimeHexVectors()) return EXIT_FAILURE;
     std::cout << "  [PASS] TestExactQuickTimeHexVectors\n";
     if (!TestSpsResolutionAndAvccConversion()) return EXIT_FAILURE;
@@ -843,6 +890,8 @@ int main() {
     std::cout << "  [PASS] TestFaultDiagnosticsAndRedaction\n";
     if (!TestLanguageSettingsAndEnglishLocalization()) return EXIT_FAILURE;
     std::cout << "  [PASS] TestLanguageSettingsAndEnglishLocalization\n";
+    if (!TestUsbDeviceFilterSafetyRules()) return EXIT_FAILURE;
+    std::cout << "  [PASS] TestUsbDeviceFilterSafetyRules\n";
     std::cout << "[TJCap for iOS] All tests passed successfully!\n";
     return EXIT_SUCCESS;
 }

@@ -29,6 +29,7 @@ enum class DiagCode : uint16_t {
     E202_UpperFilterMissing     = 202,
     E203_UsbOpenAccessDenied    = 203,
     E204_UsbInterfaceBusy       = 204,
+    E205_UsbDriverBlockedOrCodeError = 205,
 
     // E3xx: iOS Pairing, Trust, Handshake & USB Cable I/O
     E301_IosNotTrustedOrLocked  = 301,

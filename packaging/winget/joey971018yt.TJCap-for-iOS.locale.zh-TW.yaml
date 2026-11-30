@@ -5,8 +5,8 @@ PackageLocale: zh-TW
 Publisher: TJCap Project
 PackageName: TJCap for iOS
 License: Apache-2.0
-ShortDescription: Windows 10/11 專用 iPhone / iPad 有線 2K+ 60fps 虛擬擷取卡（免實體擷取盒、免裝 iTunes、OBS 即插即用）
+ShortDescription: Windows 10/11 專用的 iPhone / iPad 有線 USB 虛擬擷取卡
 Description: >-
-  只需一條 USB-C 或 Lightning 傳輸線即可取代實體擷取盒，將 iPhone / iPad 畫面與 48kHz 立體聲音訊以最高 2K+ 60fps 超低延遲直入 OBS Studio、Discord 與 Zoom。內建免裝 iTunes 獨立信任配對引擎、D3D11VA 硬體解碼與 1:1 原畫質截圖。
+  透過一般 USB-C 或 Lightning 傳輸線輸出最高 2K+ 60fps 畫面與 48kHz 立體聲音訊至 OBS Studio、Discord 與 Zoom。內建免裝 iTunes 配對引擎、D3D11VA 硬體解碼與原圖截圖功能。
 ManifestType: locale
 ManifestVersion: 1.6.0

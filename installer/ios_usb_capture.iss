@@ -45,13 +45,13 @@ Source: "..\release-msvc-win64\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags:
 Source: "..\release-msvc-win64\drivers\*"; DestDir: "{app}\drivers"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\TJCap for iOS"; Filename: "{app}\TJCap for iOS.exe"; IconFilename: "{app}\TJCap for iOS.exe"; Comment: "啟動 TJCap for iOS 智慧擷取控制台"
+Name: "{group}\TJCap for iOS"; Filename: "{app}\TJCap for iOS.exe"; IconFilename: "{app}\TJCap for iOS.exe"; Comment: "開啟 TJCap for iOS"
 Name: "{group}\解除安裝 TJCap for iOS"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\TJCap for iOS"; Filename: "{app}\TJCap for iOS.exe"; IconFilename: "{app}\TJCap for iOS.exe"; Tasks: desktopicon; Comment: "啟動 TJCap for iOS 智慧擷取控制台"
+Name: "{autodesktop}\TJCap for iOS"; Filename: "{app}\TJCap for iOS.exe"; IconFilename: "{app}\TJCap for iOS.exe"; Tasks: desktopicon; Comment: "開啟 TJCap for iOS"
 
 [Run]
-Filename: "{app}\ios_vcam_driver_setup.exe"; Parameters: "--install"; StatusMsg: "正在自動註冊 TJCap for iOS 虛擬擷取卡與 WHQL 簽章過濾驅動..."; Flags: runhidden waituntilterminated
-Filename: "{app}\TJCap for iOS.exe"; Description: "立即啟動「TJCap for iOS」"; Flags: nowait postinstall skipifsilent shellexec
+Filename: "{app}\ios_vcam_driver_setup.exe"; Parameters: "--install"; StatusMsg: "正在註冊 DirectShow 虛擬擷取卡與驅動服務..."; Flags: runhidden waituntilterminated
+Filename: "{app}\TJCap for iOS.exe"; Description: "啟動 TJCap for iOS"; Flags: nowait postinstall skipifsilent shellexec
 
 [UninstallRun]
 Filename: "taskkill.exe"; Parameters: "/F /IM ""TJCap for iOS.exe"" /IM ""JCast for iOS.exe"" /IM ios_vcam_gui.exe /IM ios_vcam_host.exe"; Flags: runhidden; RunOnceId: "StopRunningProcesses"

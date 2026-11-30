@@ -1,6 +1,6 @@
 {
   "version": "2.2.0",
-  "description": "Wired 2K+ 60fps iOS USB Virtual Capture Card for Windows 10/11 (No Capture Box, No iTunes, OBS Ready)",
+  "description": "Wired USB virtual capture card for iPhone and iPad on Windows 10/11",
   "homepage": "https://github.com/joey971018yt/TJCap-for-iOS",
   "license": "Apache-2.0",
   "architecture": {

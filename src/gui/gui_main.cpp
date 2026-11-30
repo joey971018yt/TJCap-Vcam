@@ -563,23 +563,17 @@ std::wstring FormatUsbSpeedBadgeWide(UsbLinkSpeed speed, AppLanguage lang) {
     const bool en = (lang == AppLanguage::EnUS);
     switch (speed) {
         case UsbLinkSpeed::SuperPlus_20Gbps:
-            return en ? L"⚡ USB 3.2 Gen2x2 (20Gbps) | Unlocked 3840p"
-                      : L"⚡ USB 3.2 Gen2x2 (20Gbps)｜已解鎖 3840p";
+            return en ? L"USB 3.2 20Gbps · Max 3840p" : L"USB 3.2 20Gbps · 上限 3840p";
         case UsbLinkSpeed::SuperPlus_10Gbps:
-            return en ? L"⚡ USB 3.2 Gen2 (10Gbps) | Unlocked 3840p"
-                      : L"⚡ USB 3.2 Gen2 (10Gbps)｜已解鎖 3840p";
+            return en ? L"USB 3.2 10Gbps · Max 3840p" : L"USB 3.2 10Gbps · 上限 3840p";
         case UsbLinkSpeed::Super_5Gbps:
-            return en ? L"⚡ USB 3.0 (5Gbps) | Unlocked 3840p"
-                      : L"⚡ USB 3.0 (5Gbps)｜已解鎖 3840p";
+            return en ? L"USB 3.0 5Gbps · Max 3840p" : L"USB 3.0 5Gbps · 上限 3840p";
         case UsbLinkSpeed::High_480Mbps:
-            return en ? L"🔌 USB 2.0 (480Mbps) | Max 2K (2560p)"
-                      : L"🔌 USB 2.0 (480Mbps)｜最高可選 2K (2560p)";
+            return en ? L"USB 2.0 480Mbps · Max 2560p" : L"USB 2.0 480Mbps · 上限 2560p";
         case UsbLinkSpeed::Full_12Mbps:
-            return en ? L"⚠️ USB 1.1 (12Mbps) | Max 720p (1280p)"
-                      : L"⚠️ USB 1.1 (12Mbps)｜最高可選 720p (1280p)";
+            return en ? L"USB 1.1 12Mbps · Max 1280p" : L"USB 1.1 12Mbps · 上限 1280p";
         case UsbLinkSpeed::Low_1_5Mbps:
-            return en ? L"⚠️ USB 1.0 (1.5Mbps) | Max 720p (1280p)"
-                      : L"⚠️ USB 1.0 (1.5Mbps)｜最高可選 720p (1280p)";
+            return en ? L"USB 1.0 1.5Mbps · Max 1280p" : L"USB 1.0 1.5Mbps · 上限 1280p";
         default:
             return L"";
     }
@@ -1086,7 +1080,7 @@ private:
         int pad = S(18);
         int inner_w = cw - pad * 2;
 
-        std::wstring hdr = std::wstring(T(L"🎉 發現新版本：", L"🎉 New Release Available: ")) +
+        std::wstring hdr = std::wstring(T(L"發現新版本：", L"New Release: ")) +
                            Utf8ToWide(info_.latest.title);
         HWND lbl_hdr = CreateWindowExW(
             0, L"STATIC", hdr.c_str(),
@@ -1097,15 +1091,15 @@ private:
         std::wstring pkg_desc;
         if (!target_asset_.browser_download_url.empty()) {
             pkg_desc = std::wstring(use_setup_exe_
-                                        ? T(L"安裝版自動升級 (", L"Installer Auto-Upgrade (")
-                                        : T(L"便攜版原地自動更新 (", L"Portable In-Place Auto-Update (")) +
+                                        ? T(L"安裝版升級 (", L"Installer Upgrade (")
+                                        : T(L"便攜版更新 (", L"Portable Update (")) +
                        Utf8ToWide(target_asset_.name) + L", " + FormatBytesMb(target_asset_.size_bytes) +
-                       (target_asset_.sha256_hex.empty() ? L")" : T(L", 含 SHA-256 驗證)", L", SHA-256 verified)"));
+                       (target_asset_.sha256_hex.empty() ? L")" : T(L", SHA-256 驗證)", L", SHA-256 verified)"));
         } else {
-            pkg_desc = T(L"請開啟 GitHub Releases 網頁下載更新檔案", L"Please open GitHub Releases to download");
+            pkg_desc = T(L"請開啟 GitHub Releases 網頁下載", L"Open GitHub Releases to download");
         }
         std::wstring sub = std::wstring(T(L"目前版本：v", L"Current: v")) + IOS_VCAM_VER_DISPLAY_WSTR +
-                           T(L"  ➔  最新版本：", L"  ->  Latest: ") +
+                           T(L"  ->  最新版本：", L"  ->  Latest: ") +
                            Utf8ToWide(info_.latest.tag_name) + L"  |  " + pkg_desc;
         lbl_sub_ = CreateWindowExW(
             0, L"STATIC", sub.c_str(),
@@ -1114,7 +1108,7 @@ private:
         SendMessageW(lbl_sub_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
 
         HWND lbl_notes = CreateWindowExW(
-            0, L"STATIC", T(L"版本更新日誌 (GitHub Release Notes)", L"Release Notes (GitHub)"),
+            0, L"STATIC", T(L"更新內容 (Release Notes)", L"Release Notes"),
             WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE,
             pad, S(76), inner_w, S(20), dlg_hwnd_, nullptr, hinst_, nullptr);
         SendMessageW(lbl_notes, WM_SETFONT, reinterpret_cast<WPARAM>(font_bold_), TRUE);
@@ -1131,8 +1125,8 @@ private:
             dlg_hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdDlgEditNotes)), hinst_, nullptr);
         SendMessageW(edit_notes_, WM_SETFONT, reinterpret_cast<WPARAM>(font_mono_), TRUE);
         std::wstring notes_w = info_.latest.body_markdown.empty()
-                                   ? T(L"（此版本未附帶詳細文字說明，請點擊「開啟 GitHub 發布頁」查看。）",
-                                       L"(No release notes provided. Click 'Open GitHub Release' to view details.)")
+                                   ? T(L"（無文字說明，請點擊「GitHub 發布頁」查看。）",
+                                       L"(No release notes provided. Click 'GitHub Release' for details.)")
                                    : NormalizeLineEndingsCrlf(info_.latest.body_markdown);
         SetWindowTextW(edit_notes_, notes_w.c_str());
 
@@ -1147,8 +1141,8 @@ private:
 
         lbl_status_ = CreateWindowExW(
             0, L"STATIC",
-            T(L"準備就緒 — 點擊下方按鈕即可自動從 GitHub 下載並完成升級。",
-              L"Ready — Click below to download, verify SHA-256, and install the update."),
+            T(L"點擊下方按鈕下載並安裝更新。",
+              L"Click below to download, verify SHA-256, and install."),
             WS_CHILD | WS_VISIBLE | SS_LEFTNOWORDWRAP | SS_ENDELLIPSIS,
             pad, prog_y + S(24), inner_w, S(20), dlg_hwnd_, nullptr, hinst_, nullptr);
         SendMessageW(lbl_status_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
@@ -1160,7 +1154,7 @@ private:
         int w_can = inner_w - gap * 2 - w_dl - w_web;
 
         btn_download_ = CreateWindowExW(
-            0, L"BUTTON", T(L"🚀 一鍵下載並自動更新", L"🚀 Download & Auto-Update"),
+            0, L"BUTTON", T(L"下載並安裝更新", L"Download & Install"),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
             pad, btn_y, w_dl, S(36),
             dlg_hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdDlgBtnDownload)), hinst_, nullptr);
@@ -1171,7 +1165,7 @@ private:
         }
 
         btn_web_ = CreateWindowExW(
-            0, L"BUTTON", T(L"🌐 開啟 GitHub 發布頁", L"🌐 Open GitHub Release"),
+            0, L"BUTTON", T(L"GitHub 發布頁", L"GitHub Release"),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
             pad + w_dl + gap, btn_y, w_web, S(36),
             dlg_hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdDlgBtnOpenWeb)), hinst_, nullptr);
@@ -1179,7 +1173,7 @@ private:
         AttachModernButton(btn_web_, ModernBtnVariant::Secondary);
 
         btn_cancel_ = CreateWindowExW(
-            0, L"BUTTON", T(L"稍後再說", L"Later"),
+            0, L"BUTTON", T(L"稍後", L"Later"),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
             pad + w_dl + gap + w_web + gap, btn_y, w_can, S(36),
             dlg_hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdDlgBtnCancel)), hinst_, nullptr);
@@ -1203,7 +1197,7 @@ private:
         EnableWindow(btn_download_, FALSE);
         SetWindowTextW(btn_cancel_, T(L"取消下載", L"Cancel"));
         SendMessageW(progress_bar_, PBM_SETPOS, 0, 0);
-        SetWindowTextW(lbl_status_, T(L"正在連線至 GitHub Releases 伺服器...", L"Connecting to GitHub Releases..."));
+        SetWindowTextW(lbl_status_, T(L"連線至 GitHub Releases...", L"Connecting to GitHub Releases..."));
 
         if (dl_thread_.joinable()) {
             dl_thread_.join();
@@ -1379,8 +1373,8 @@ private:
                     SendMessageW(progress_bar_, PBM_SETPOS, 1000, 0);
                     SetWindowTextW(
                         lbl_status_,
-                        T(L"✅ 下載與雜湊驗證完成！正在啟動自動升級程序...",
-                          L"✅ Download & SHA-256 verified! Launching updater..."));
+                        T(L"下載與 SHA-256 驗證完成，正在啟動更新程序...",
+                          L"Download & SHA-256 verified. Launching updater..."));
                     UpdateWindow(dlg_hwnd_);
 
                     if (on_stop_capture_) {
@@ -1399,12 +1393,12 @@ private:
                     }
 
                     std::wstring w_lerr = Utf8ToWide(launch_err);
-                    SetWindowTextW(lbl_status_, (L"⚠️ " + w_lerr).c_str());
+                    SetWindowTextW(lbl_status_, w_lerr.c_str());
                     EnableWindow(btn_download_, TRUE);
                     EnableWindow(btn_cancel_, TRUE);
                     SetWindowTextW(btn_cancel_, T(L"關閉", L"Close"));
                 } else {
-                    std::wstring fail_txt = L"❌ " + (err_msg.empty() ? T(L"下載失敗", L"Download failed") : err_msg);
+                    std::wstring fail_txt = err_msg.empty() ? T(L"下載失敗", L"Download failed") : err_msg;
                     SetWindowTextW(lbl_status_, fail_txt.c_str());
                     EnableWindow(btn_download_, TRUE);
                     EnableWindow(btn_cancel_, TRUE);
@@ -1543,8 +1537,8 @@ public:
         hwnd_ = CreateWindowExW(
             WS_EX_DLGMODALFRAME,
             kClassName,
-            T(L"TJCap for iOS — 🩺 智慧故障偵測與一鍵診斷報錯中心",
-              L"TJCap for iOS — 🩺 Smart Fault Diagnostics & Bug Report Center"),
+            T(L"TJCap for iOS — 系統診斷",
+              L"TJCap for iOS — Diagnostics"),
             WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
             pos_x,
             pos_y,
@@ -1625,14 +1619,14 @@ private:
             if (active_codes.empty()) {
                 SetWindowTextW(
                     lbl_headline_,
-                    T(L"✅ 9 項系統與 USB 權限安全自檢正常｜目前未偵測到錯誤碼（可隨時複製報告或前往 GitHub 回報）",
-                      L"✅ All 9 system & USB safety checks passed | No faults detected (copy or file a report anytime)"));
+                    T(L"● 9 項系統與 USB 環境檢查通過（未偵測到錯誤碼）",
+                      L"● All 9 system & USB checks passed (no error codes detected)"));
             } else {
                 const auto& pspec = LookupDiagSpec(primary_code_, lang_);
                 std::wstring head =
-                    std::wstring(T(L"⚠️ 共偵測到 ", L"⚠️ Detected ")) +
+                    std::wstring(T(L"● 偵測到 ", L"● Detected ")) +
                     std::to_wstring(active_codes.size()) +
-                    T(L" 項異常或提醒｜主要代碼：", L" issue(s) | Primary: ") +
+                    T(L" 項異常｜主要代碼：", L" issue(s) | Primary: ") +
                     Utf8ToWide(pspec.code_str) + L" (" + Utf8ToWide(pspec.title_utf8) + L")";
                 SetWindowTextW(lbl_headline_, head.c_str());
             }
@@ -1643,120 +1637,120 @@ private:
         rpt.reserve(8192);
         rpt += "======================================================================\n";
         rpt += std::string("  TJCap for iOS v" IOS_VCAM_VER_DISPLAY_STR) +
-               Tu(" — 系統環境自檢與故障診斷報錯單\n", " — System Self-Check & Fault Diagnostic Report\n");
+               Tu(" — 系統診斷報告\n", " — Diagnostic Report\n");
         rpt += "======================================================================\n\n";
 
-        rpt += Tu("【一、9 項系統環境、USB 權限與硬體全面自檢】\n",
-                  "[1. 9-Point System, USB Permissions & Hardware Environment Check]\n");
-        rpt += std::string(Tu("1. 作業系統環境  : ", "1. Operating System : ")) +
+        rpt += Tu("[1. 系統與 USB 環境檢查]\n",
+                  "[1. System & USB Environment Check]\n");
+        rpt += std::string(Tu("1. 作業系統      : ", "1. Operating System : ")) +
                (h.os_version_desc.empty() ? "Windows x64" : WideToUtf8Str(h.os_version_desc)) + "\n";
-        rpt += std::string(Tu("2. 處理器與記憶體: ", "2. CPU & Memory     : ")) +
+        rpt += std::string(Tu("2. 硬體摘要      : ", "2. Hardware         : ")) +
                WideToUtf8Str(h.hw_summary_desc) + "\n";
         if (h.missing_core_files.empty()) {
-            rpt += Tu("3. 核心檔案完整性: [PASS] 5 項核心執行檔、DLL 與簽章驅動皆完整\n",
-                      "3. Core Files       : [PASS] All 5 core binaries, DLLs & signed drivers present\n");
+            rpt += Tu("3. 核心檔案      : [PASS] 執行檔、DLL 與驅動檔案完整\n",
+                      "3. Core Files       : [PASS] All binaries, DLLs & driver files present\n");
         } else {
-            rpt += Tu("3. 核心檔案完整性: [FAIL] 缺少檔案: ", "3. Core Files       : [FAIL] Missing: ");
+            rpt += Tu("3. 核心檔案      : [FAIL] 缺少檔案: ", "3. Core Files       : [FAIL] Missing: ");
             for (size_t i = 0; i < h.missing_core_files.size(); ++i) {
                 if (i > 0) rpt += ", ";
                 rpt += WideToUtf8Str(h.missing_core_files[i]);
             }
             rpt += " (TJCAP-E101)\n";
         }
-        rpt += std::string(Tu("4. 系統 H.264 元件: ", "4. System H.264 MFT : ")) +
+        rpt += std::string(Tu("4. H.264 解碼器  : ", "4. H.264 Decoder    : ")) +
                (h.mf_h264_ok
-                    ? Tu("[PASS] Windows Media Foundation (mfplat / msmpeg2vdec) 正常\n",
-                         "[PASS] Windows Media Foundation (mfplat / msmpeg2vdec) ready\n")
-                    : Tu("[FAIL] 缺少 Media Feature Pack H.264 解碼元件 (TJCAP-E103)\n",
+                    ? Tu("[PASS] Media Foundation (mfplat / msmpeg2vdec) 正常\n",
+                         "[PASS] Media Foundation (mfplat / msmpeg2vdec) available\n")
+                    : Tu("[FAIL] 缺少 Media Feature Pack H.264 元件 (TJCAP-E103)\n",
                          "[FAIL] Missing Media Feature Pack H.264 decoder (TJCAP-E103)\n"));
         if (h.apple_service_running) {
-            rpt += Tu("5. iOS 配對引擎  : [PASS] Apple 原廠服務運作中（自動退讓共存，零通道衝突）\n",
-                      "5. iOS Trust Engine : [PASS] Apple service running (coexistence mode, zero conflict)\n");
+            rpt += Tu("5. iOS 配對引擎  : [PASS] Apple 服務執行中（共存模式）\n",
+                      "5. iOS Pairing      : [PASS] Apple service running (coexistence mode)\n");
         } else {
-            rpt += Tu("5. iOS 配對引擎  : [PASS] 免裝 iTunes 內建獨立配對引擎已待命 (usbmux + lockdownd)\n",
-                      "5. iOS Trust Engine : [PASS] Built-in iTunes-free pairing engine ready (usbmux + lockdownd)\n");
+            rpt += Tu("5. iOS 配對引擎  : [PASS] 內建免 iTunes 配對引擎待命 (usbmux + lockdownd)\n",
+                      "5. iOS Pairing      : [PASS] Standalone pairing engine ready (usbmux + lockdownd)\n");
         }
-        rpt += std::string(Tu("6. WHQL 過濾服務 : ", "6. WHQL Filter Svc  : ")) +
+        rpt += std::string(Tu("6. USB 過濾服務  : ", "6. USB Filter Svc   : ")) +
                (h.libusb_service_ok
-                    ? Tu("[PASS] libusb0 核心服務已安裝就緒\n", "[PASS] libusb0 kernel service installed & ready\n")
-                    : Tu("[WARN] libusb0 尚未安裝（點「一鍵修復驅動」自動完成）\n",
-                         "[WARN] libusb0 not installed yet (click 'Repair Driver' to install)\n"));
+                    ? Tu("[PASS] libusb0 服務已就緒\n", "[PASS] libusb0 service ready\n")
+                    : Tu("[WARN] libusb0 尚未安裝（點「修復驅動」安裝）\n",
+                         "[WARN] libusb0 not installed (click 'Repair Driver')\n"));
         if (h.dshow == DshowRegState::Ready) {
-            rpt += Tu("7. DirectShow 鏡頭: [PASS] TJCap for iOS (Video/Audio) 註冊正常\n",
-                      "7. DirectShow Cam   : [PASS] TJCap for iOS (Video/Audio) registered\n");
+            rpt += Tu("7. DirectShow 卡 : [PASS] TJCap for iOS (Video/Audio) 已註冊\n",
+                      "7. DirectShow       : [PASS] TJCap for iOS (Video/Audio) registered\n");
         } else if (h.dshow == DshowRegState::PathMismatch) {
-            rpt += Tu("7. DirectShow 鏡頭: [WARN] 資料夾路徑已變更，需重新註冊 (TJCAP-E104)\n",
-                      "7. DirectShow Cam   : [WARN] App folder moved; re-registration needed (TJCAP-E104)\n");
+            rpt += Tu("7. DirectShow 卡 : [WARN] 資料夾路徑已變更，需重新註冊 (TJCAP-E104)\n",
+                      "7. DirectShow       : [WARN] Path changed; re-registration needed (TJCAP-E104)\n");
         } else {
-            rpt += Tu("7. DirectShow 鏡頭: [WARN] 尚未註冊虛擬擷取卡 (TJCAP-E104)\n",
-                      "7. DirectShow Cam   : [WARN] Virtual capture card not registered yet (TJCAP-E104)\n");
+            rpt += Tu("7. DirectShow 卡 : [WARN] 尚未註冊虛擬擷取卡 (TJCAP-E104)\n",
+                      "7. DirectShow       : [WARN] Virtual capture card not registered (TJCAP-E104)\n");
         }
 
         switch (h.ios_usb) {
             case IosUsbState::PluggedReady:
-                rpt += std::string(Tu("8. iOS USB 裝置  : [PASS] 已連線且已掛載 UpperFilter=libusb0 (",
+                rpt += std::string(Tu("8. iOS USB 裝置  : [PASS] 已連接且已掛載 UpperFilter=libusb0 (",
                                       "8. iOS USB Device   : [PASS] Connected with UpperFilter=libusb0 (")) +
                        std::string(UsbLinkSpeedName(usb_speed_)) + ")\n";
                 break;
             case IosUsbState::PluggedNeedFilter:
-                rpt += Tu("8. iOS USB 裝置  : [WARN] 已插入手機但尚未掛載 libusb0 過濾層 (TJCAP-E202)\n",
-                          "8. iOS USB Device   : [WARN] Device plugged in but UpperFilter=libusb0 missing (TJCAP-E202)\n");
+                rpt += Tu("8. iOS USB 裝置  : [WARN] 已連接但尚未掛載 libusb0 過濾層 (TJCAP-E202)\n",
+                          "8. iOS USB Device   : [WARN] Connected without UpperFilter=libusb0 (TJCAP-E202)\n");
                 break;
             case IosUsbState::PluggedZadigConflict:
-                rpt += std::string(Tu("8. iOS USB 裝置  : [FAIL] 父複合裝置遭 ",
-                                      "8. iOS USB Device   : [FAIL] Composite parent overwritten by ")) +
+                rpt += std::string(Tu("8. iOS USB 裝置  : [FAIL] 父裝置遭 ",
+                                      "8. iOS USB Device   : [FAIL] Composite parent replaced by ")) +
                        WideToUtf8Str(h.ios_service_name) +
-                       Tu(" 覆蓋原廠驅動 (TJCAP-E201)\n", " instead of Apple driver (TJCAP-E201)\n");
+                       Tu(" 覆蓋原廠驅動 (TJCAP-E201)\n", " driver (TJCAP-E201)\n");
                 break;
             case IosUsbState::PluggedDriverProblem:
-                rpt += std::string(Tu("8. iOS USB 裝置  : [FAIL] Windows 裝置管理員回報 PnP 異常 Code ",
-                                      "8. iOS USB Device   : [FAIL] Windows Device Manager PnP Error Code ")) +
+                rpt += std::string(Tu("8. iOS USB 裝置  : [FAIL] 裝置管理員 PnP 錯誤 Code ",
+                                      "8. iOS USB Device   : [FAIL] Device Manager PnP Error Code ")) +
                        std::to_string(h.ios_pnp_problem_code) + " (TJCAP-E205)\n";
                 break;
             case IosUsbState::Unplugged:
-                rpt += Tu("8. iOS USB 裝置  : [INFO] 目前尚未插入 iPhone / iPad USB\n",
-                          "8. iOS USB Device   : [INFO] No iPhone / iPad connected via USB\n");
+                rpt += Tu("8. iOS USB 裝置  : [INFO] 未偵測到 USB 連接\n",
+                          "8. iOS USB Device   : [INFO] No device connected via USB\n");
                 break;
         }
 
         // Check #9: USB Permissions, Process Elevation & HVCI Core Isolation
-        rpt += Tu("9. USB 權限與隔離: ", "9. USB Perm & HVCI  : ");
+        rpt += Tu("9. 權限與核心隔離: ", "9. Perm & HVCI      : ");
         if (h.ios_usb == IosUsbState::PluggedDriverProblem) {
-            rpt += std::string(Tu("[FAIL] 裝置節點錯誤 Code ", "[FAIL] Device node error Code ")) +
+            rpt += std::string(Tu("[FAIL] 節點錯誤 Code ", "[FAIL] Node error Code ")) +
                    std::to_string(h.ios_pnp_problem_code) +
-                   (h.hvci_enabled ? Tu("（記憶體完整性 HVCI 已啟用，可能封鎖 libusb0.sys）\n",
-                                        " (Memory Integrity / HVCI ENABLED — may block libusb0.sys)\n")
-                                   : Tu("（建議點擊「完整移除」清除異常過濾層後重插）\n",
-                                        " (Click Uninstall to clean stale filter and replug)\n"));
+                   (h.hvci_enabled ? Tu("（HVCI 記憶體完整性已啟用）\n",
+                                        " (HVCI Memory Integrity enabled)\n")
+                                   : Tu("（建議點擊「移除驅動」後重插手機）\n",
+                                        " (Click Uninstall and replug device)\n"));
         } else if (h.hvci_enabled) {
-            rpt += Tu("[INFO] 核心隔離 (記憶體完整性 HVCI) 開啟中｜已啟用自動回滾保護防接口罷工｜權限：",
-                      "[INFO] Core Isolation (HVCI) ON | Auto-rollback guard active | Mode: ");
-            rpt += h.is_elevated ? Tu("管理員 (已開啟跨權限共享記憶體)\n", "Elevated (Cross-Privilege IPC enabled)\n")
-                                 : Tu("標準使用者 (推薦)\n", "Standard User (Recommended)\n");
+            rpt += Tu("[INFO] HVCI 開啟中｜自動回滾保護啟用｜權限：",
+                      "[INFO] HVCI ON | Auto-rollback active | Privilege: ");
+            rpt += h.is_elevated ? Tu("管理員\n", "Elevated\n")
+                                 : Tu("標準使用者\n", "Standard User\n");
         } else {
-            rpt += Tu("[PASS] 核心隔離無阻擋｜單一執行個體防衝突鎖已啟用｜權限：",
-                      "[PASS] No HVCI block | Single-instance USB lock active | Mode: ");
-            rpt += h.is_elevated ? Tu("管理員 (已開啟跨權限共享記憶體)\n", "Elevated (Cross-Privilege IPC enabled)\n")
-                                 : Tu("標準使用者 (推薦)\n", "Standard User (Recommended)\n");
+            rpt += Tu("[PASS] 無 HVCI 阻擋｜單一實例鎖定啟用｜權限：",
+                      "[PASS] HVCI off | Single-instance lock active | Privilege: ");
+            rpt += h.is_elevated ? Tu("管理員\n", "Elevated\n")
+                                 : Tu("標準使用者\n", "Standard User\n");
         }
 
-        rpt += Tu("\n【二、偵測到的錯誤碼解析與排除步驟】\n", "\n[2. Detected Error Codes & Troubleshooting Steps]\n");
+        rpt += Tu("\n[2. 錯誤碼與排除步驟]\n", "\n[2. Error Codes & Fix Steps]\n");
         if (active_codes.empty()) {
-            rpt += Tu("• 目前未偵測到異常錯誤碼。若您在 OBS 看不到畫面，請確認先點擊本程式「智慧一鍵啟動」再開啟 OBS。\n",
-                      "• No error codes detected. If OBS shows a blank screen, start capture in TJCap first, then toggle the OBS source.\n");
+            rpt += Tu("- 未偵測到錯誤碼。若 OBS 無畫面，請先於本程式點擊「開始擷取」，再重新啟用 OBS 來源。\n",
+                      "- No error codes detected. If OBS is blank, start capture here first, then toggle the OBS source.\n");
         } else {
             for (DiagCode dc : active_codes) {
                 const auto& sp = LookupDiagSpec(dc, lang_);
                 rpt += "----------------------------------------------------------------------\n";
-                rpt += std::string("▶ [") + sp.code_str + "] " + sp.title_utf8 + "\n";
-                rpt += std::string(Tu("  • 可能原因：", "  • Root Cause: ")) + sp.cause_utf8 + "\n";
-                rpt += Tu("  • 排除步驟：\n", "  • Fix Steps:\n");
+                rpt += std::string("[") + sp.code_str + "] " + sp.title_utf8 + "\n";
+                rpt += std::string(Tu("  原因：", "  Cause: ")) + sp.cause_utf8 + "\n";
+                rpt += Tu("  處理方式：\n", "  Steps:\n");
                 std::string steps = sp.fix_steps_utf8;
                 size_t pos = 0;
                 while (pos < steps.size()) {
                     size_t nl = steps.find('\n', pos);
                     std::string one = (nl == std::string::npos) ? steps.substr(pos) : steps.substr(pos, nl - pos);
-                    rpt += "      " + one + "\n";
+                    rpt += "    " + one + "\n";
                     if (nl == std::string::npos) break;
                     pos = nl + 1;
                 }
@@ -1765,22 +1759,22 @@ private:
         }
 
         if (!faults_.empty()) {
-            rpt += Tu("\n【三、近期捕捉到的執行期異常事件紀錄】\n", "\n[3. Recent Runtime Diagnostic Events]\n");
+            rpt += Tu("\n[3. 近期事件紀錄]\n", "\n[3. Recent Runtime Events]\n");
             for (const auto& ev : faults_) {
                 const auto& sp = LookupDiagSpec(ev.code, lang_);
-                rpt += "• [" + WideToUtf8Str(ev.timestamp_str) + "] " + sp.code_str + " — " +
+                rpt += "- [" + WideToUtf8Str(ev.timestamp_str) + "] " + sp.code_str + " — " +
                        WideToUtf8Str(ev.detail_wide) + "\n";
             }
         }
 
-        rpt += Tu("\n【四、即時串流健康度快照】\n", "\n[4. Live Stream Health Telemetry Snapshot]\n");
+        rpt += Tu("\n[4. 串流狀態快照]\n", "\n[4. Stream Telemetry Snapshot]\n");
         if (telem_.active && !telem_.waiting_first_frame) {
             char tbuf[256] = {0};
             std::snprintf(
                 tbuf,
                 sizeof(tbuf),
-                en ? "• Status: Streaming (%ux%u) | FPS: %.1f | Bitrate: %.1f Mbps (Peak %.1fM) | Pipeline: %.1f ms (Decode %.1f ms) | Engine: %s | Dropped: %u\n"
-                   : "• 狀態: 串流中 (%ux%u) | FPS: %.1f | 碼率: %.1f Mbps (峰值 %.1fM) | 管線延遲: %.1f ms (純解碼 %.1f ms) | 加速: %s | 掉幀: %u\n",
+                en ? "- Streaming (%ux%u) | %.1f FPS | %.1f Mbps (Peak %.1fM) | Latency %.1f ms (Decode %.1f ms) | %s | Drop %u\n"
+                   : "- 串流中 (%ux%u) | %.1f FPS | %.1f Mbps (峰值 %.1fM) | 延遲 %.1f ms (解碼 %.1f ms) | %s | 掉幀 %u\n",
                 telem_.frame_width,
                 telem_.frame_height,
                 telem_.fps,
@@ -1788,18 +1782,18 @@ private:
                 telem_.peak_bitrate_mbps,
                 telem_.pipeline_latency_ms,
                 telem_.decode_latency_ms,
-                telem_.hw_accelerated ? "D3D11VA GPU" : "CPU SW",
+                telem_.hw_accelerated ? "D3D11VA" : "CPU SW",
                 telem_.dropped_frames);
             rpt += tbuf;
         } else if (telem_.waiting_first_frame) {
-            rpt += Tu("• 狀態: 背景擷取程序已啟動，等待手機傳送首張影格中\n",
-                      "• Status: Capture host running, waiting for first video frame from iOS device\n");
+            rpt += Tu("- 狀態: 等待首張影格輸入\n",
+                      "- Status: Waiting for first video frame\n");
         } else {
-            rpt += Tu("• 狀態: 待機中（未啟動串流）\n", "• Status: Idle (not streaming)\n");
+            rpt += Tu("- 狀態: 待機\n", "- Status: Idle\n");
         }
 
-        rpt += Tu("\n【五、近期執行日誌摘要（已自動隱私脫敏：隱藏本機帳號與裝置序號）】\n",
-                  "\n[5. Recent Log Excerpt (Privacy-Redacted: Local User & Serial/UDID Masked)]\n");
+        rpt += Tu("\n[5. 執行日誌（已自動遮罩本機帳號與裝置序號）]\n",
+                  "\n[5. Recent Log (User Profile & Serial/UDID Redacted)]\n");
         std::string raw_log_u8 = WideToUtf8Str(raw_log_text_);
         if (raw_log_u8.size() > 5500) {
             size_t cut = raw_log_u8.find('\n', raw_log_u8.size() - 5500);
@@ -1829,8 +1823,8 @@ private:
         lbl_headline_ = CreateWindowExW(
             0,
             L"STATIC",
-            T(L"正在執行 9 項系統環境與 USB 權限安全深度自檢...",
-              L"Running 9-point system & USB safety self-check..."),
+            T(L"正在檢查系統與 USB 狀態...",
+              L"Checking system & USB environment..."),
             WS_CHILD | WS_VISIBLE | SS_LEFT | SS_ENDELLIPSIS,
             pad,
             S(14),
@@ -1845,8 +1839,8 @@ private:
         lbl_sub_ = CreateWindowExW(
             0,
             L"STATIC",
-            T(L"🔒 隱私保護：下方診斷報告已自動隱藏您的電腦使用者帳號與手機序號，可安心複製或匯出回報。",
-              L"🔒 Privacy Safe: Windows usernames and iPhone/iPad serial/UDIDs are automatically redacted below."),
+            T(L"下方報告已自動遮罩電腦帳號路徑與裝置序號／UUID，可直接複製提供排查。",
+              L"User paths and device serials/UUIDs are automatically masked in the report below."),
             WS_CHILD | WS_VISIBLE | SS_LEFT | SS_ENDELLIPSIS,
             pad,
             S(42),
@@ -1885,8 +1879,8 @@ private:
         lbl_feedback_ = CreateWindowExW(
             0,
             L"STATIC",
-            T(L"提示：遇到問題時可先點「🔧 一鍵修復驅動」，或點「🐞 開啟 GitHub 回報問題」一鍵提交報錯單。",
-              L"Tip: Try 'Repair Driver' first, or click 'Report on GitHub' to submit a pre-filled bug report."),
+            T(L"可先嘗試「修復驅動」，或點「GitHub 回報」複製報告並開啟回報頁面。",
+              L"Try 'Repair Driver' first, or click 'Report on GitHub' to submit an issue."),
             WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE | SS_ENDELLIPSIS,
             pad,
             status_y,
@@ -1908,28 +1902,28 @@ private:
         int x = pad;
 
         HWND b1 = CreateWindowExW(
-            0, L"BUTTON", T(L"🔧 一鍵修復驅動", L"🔧 Repair Driver"), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+            0, L"BUTTON", T(L"修復驅動", L"Repair Driver"), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
             x, btn_y, w_rep, btn_h, hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kBtnRepair)), hinst_, nullptr);
         SendMessageW(b1, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
         AttachModernButton(b1, ModernBtnVariant::AccentTint);
         x += w_rep + gap;
 
         HWND b2 = CreateWindowExW(
-            0, L"BUTTON", T(L"📋 複製脫敏報告", L"📋 Copy Report"), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+            0, L"BUTTON", T(L"複製報告", L"Copy Report"), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
             x, btn_y, w_cpy, btn_h, hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kBtnCopy)), hinst_, nullptr);
         SendMessageW(b2, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
         AttachModernButton(b2, ModernBtnVariant::Secondary);
         x += w_cpy + gap;
 
         HWND b3 = CreateWindowExW(
-            0, L"BUTTON", T(L"💾 匯出報錯檔 (.txt)", L"💾 Export (.txt)"), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+            0, L"BUTTON", T(L"匯出 .txt", L"Export .txt"), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
             x, btn_y, w_sav, btn_h, hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kBtnSaveTxt)), hinst_, nullptr);
         SendMessageW(b3, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
         AttachModernButton(b3, ModernBtnVariant::Secondary);
         x += w_sav + gap;
 
         HWND b4 = CreateWindowExW(
-            0, L"BUTTON", T(L"🐞 開啟 GitHub 回報問題", L"🐞 Report on GitHub"), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+            0, L"BUTTON", T(L"GitHub 回報", L"Report on GitHub"), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
             x, btn_y, w_gh, btn_h, hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kBtnGitHubIssue)), hinst_, nullptr);
         SendMessageW(b4, WM_SETFONT, reinterpret_cast<WPARAM>(font_bold_), TRUE);
         AttachModernButton(b4, ModernBtnVariant::Primary);
@@ -1968,8 +1962,8 @@ private:
         if (!ofs) {
             SetWindowTextW(
                 lbl_feedback_,
-                T(L"❌ 無法寫入診斷檔案，請改用「📋 複製脫敏報告」。",
-                  L"❌ Could not write report file. Please use 'Copy Report' instead."));
+                T(L"無法寫入診斷檔案，請改用「複製報告」。",
+                  L"Could not write report file. Please use 'Copy Report' instead."));
             return;
         }
         const char kBom[3] = {'\xEF', '\xBB', '\xBF'};
@@ -1977,7 +1971,7 @@ private:
         ofs.write(redacted_report_utf8_.data(), static_cast<std::streamsize>(redacted_report_utf8_.size()));
         ofs.close();
 
-        std::wstring msg = std::wstring(T(L"✅ 已儲存診斷報錯檔：", L"✅ Saved diagnostic report: ")) + out_path.wstring();
+        std::wstring msg = std::wstring(T(L"已儲存診斷檔：", L"Saved diagnostic file: ")) + out_path.wstring();
         SetWindowTextW(lbl_feedback_, msg.c_str());
         ShellExecuteW(hwnd_, L"open", diag_dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     }
@@ -2050,8 +2044,8 @@ private:
                             RebuildReportAndRefreshUi();
                             SetWindowTextW(
                                 lbl_feedback_,
-                                T(L"✅ 已完成驅動與虛擬擷取卡修復，並重新整理自檢結果！",
-                                  L"✅ Driver & virtual capture card repaired. Self-check refreshed!"));
+                                T(L"已完成驅動與虛擬擷取卡修復，並重新整理檢查結果。",
+                                  L"Driver and virtual capture card repaired. Checks refreshed."));
                         } else {
                             RebuildReportAndRefreshUi();
                         }
@@ -2061,8 +2055,8 @@ private:
                         if (CopyWideTextToClipboard(hwnd_, redacted_report_wide_)) {
                             SetWindowTextW(
                                 lbl_feedback_,
-                                T(L"✅ 已將完整脫敏診斷報告複製到剪貼簿，可直接 Ctrl+V 貼上！",
-                                  L"✅ Redacted diagnostic report copied to clipboard (ready to Ctrl+V)!"));
+                                T(L"已複製脫敏診斷報告至剪貼簿（Ctrl+V 貼上）。",
+                                  L"Redacted report copied to clipboard (Ctrl+V to paste)."));
                         }
                         return 0;
                     }
@@ -2082,8 +2076,8 @@ private:
                         OpenSafeGitHubWebUrl(hwnd_, issue_url);
                         SetWindowTextW(
                             lbl_feedback_,
-                            T(L"✅ 已複製診斷報告並開啟 GitHub Issue 頁面，請於網頁內文區塊按 Ctrl+V 貼上提交！",
-                              L"✅ Report copied & GitHub Issue opened! Press Ctrl+V in the issue box to paste."));
+                            T(L"已複製報告並開啟 GitHub Issue 頁面，請按 Ctrl+V 貼上內容。",
+                              L"Report copied & GitHub Issue opened. Press Ctrl+V in the issue body."));
                         return 0;
                     }
                     if (id == kBtnClose || id == IDCANCEL) {
@@ -2156,21 +2150,21 @@ std::wstring FormatLiveMonitorHudBadge(const StreamHealthSnapshot& s, AppLanguag
         return L"";
     }
     const bool en = (lang == AppLanguage::EnUS);
-    const wchar_t* grade_lbl = en ? L"🟢 Optimal" : L"🟢 極佳";
+    const wchar_t* grade_lbl = en ? L"● Normal" : L"● 正常";
     if (s.grade == StreamHealthGrade::StaticVfr) {
-        grade_lbl = en ? L"🔵 Static VFR" : L"🔵 靜態VFR";
+        grade_lbl = en ? L"● Static VFR" : L"● 靜態省電";
     } else if (s.grade == StreamHealthGrade::Warning) {
-        grade_lbl = en ? L"🟡 High Load" : L"🟡 負載偏高";
+        grade_lbl = en ? L"● High Load" : L"● 負載偏高";
     }
     const wchar_t* dec_lbl = s.mock_source
-                                 ? (en ? L"Mock" : L"自測")
+                                 ? (en ? L"Test" : L"測試")
                                  : (s.hw_accelerated ? L"D3D11VA" : (en ? L"CPU SW" : L"CPU軟解"));
     wchar_t buf[192] = {0};
     std::swprintf(
         buf,
         192,
-        en ? L"%ls | %.1f FPS | %.1f Mbps | Latency %.1f ms (%ls) | %u×%u"
-           : L"%ls ｜ %.1f FPS ｜ %.1f Mbps ｜ 延遲 %.1f ms (%ls) ｜ %u×%u",
+        en ? L"%ls | %.1f FPS | %.1f Mbps | %.1f ms (%ls) | %u×%u"
+           : L"%ls ｜ %.1f FPS ｜ %.1f Mbps ｜ %.1f ms (%ls) ｜ %u×%u",
         grade_lbl,
         s.fps,
         s.bitrate_mbps,
@@ -2463,8 +2457,8 @@ public:
         hwnd_ = CreateWindowExW(
             0,
             kCls,
-            T(L"TJCap Live Monitor — 獨立外接螢幕視窗 [雙擊 / F11: 全螢幕 ｜ F12: 原畫質截圖 ｜ 右鍵: 選單]",
-              L"TJCap Live Monitor — Standalone Display [DblClick / F11: Fullscreen | F12: Screenshot | Right-Click: Menu]"),
+            T(L"TJCap Live Monitor — F11: 全螢幕 ｜ Tab: 數據 HUD ｜ F12: 截圖",
+              L"TJCap Live Monitor — F11: Fullscreen | Tab: HUD | F12: Screenshot"),
             style,
             pos_x,
             pos_y,
@@ -2516,9 +2510,9 @@ private:
         if (has_live_frame_ && src_w_ > 0 && src_h_ > 0) {
             t += L" (" + std::to_wstring(src_w_) + L"×" + std::to_wstring(src_h_) + L")";
         }
-        if (topmost_) t += T(L" [📌置頂]", L" [📌On Top]");
-        t += T(L" — F11: 全螢幕 ｜ Tab/F3: 健康度HUD ｜ F12: 原畫質截圖 ｜ 右鍵: 選單",
-               L" — F11: Fullscreen | Tab/F3: Health HUD | F12: Screenshot | Right-Click: Menu");
+        if (topmost_) t += T(L" [置頂]", L" [On Top]");
+        t += T(L" — F11: 全螢幕 ｜ Tab: HUD ｜ F12: 截圖",
+               L" — F11: Fullscreen | Tab: HUD | F12: Screenshot");
         if (t != last_title_) {
             last_title_ = t;
             SetWindowTextW(hwnd_, t.c_str());
@@ -2547,8 +2541,8 @@ private:
                 fullscreen_ = true;
                 force_refresh_ = true;
                 ShowToast(
-                    T(L"⛶ 已進入無邊框全螢幕（按 Esc 退出｜按 Tab 切換健康度 HUD）",
-                      L"⛶ Borderless Fullscreen (Esc to exit | Tab to toggle Health HUD)"),
+                    T(L"無邊框全螢幕（Esc 退出｜Tab 切換 HUD）",
+                      L"Borderless Fullscreen (Esc to exit | Tab for HUD)"),
                     2000);
             }
         } else {
@@ -2582,8 +2576,8 @@ private:
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         UpdateTitleBar();
         ShowToast(
-            topmost_ ? T(L"📌 已開啟視窗永遠置頂", L"📌 Always on Top enabled")
-                     : T(L"📌 已取消視窗置頂", L"📌 Always on Top disabled"),
+            topmost_ ? T(L"視窗永遠置頂：開啟", L"Always on Top: On")
+                     : T(L"視窗永遠置頂：關閉", L"Always on Top: Off"),
             1600);
     }
 
@@ -2594,8 +2588,8 @@ private:
             hud_text_ = FormatLiveMonitorHudBadge(hud_snap_, lang_);
             if (hud_text_.empty()) {
                 ShowToast(
-                    T(L"📊 已開啟串流健康度 HUD（待投影訊號開始即顯示 FPS / Mbps / ms）",
-                      L"📊 Health HUD enabled (FPS / Mbps / ms will appear when live)"),
+                    T(L"數據 HUD 已開啟（擷取開始後顯示）",
+                      L"Telemetry HUD enabled"),
                     1800);
             } else {
                 InvalidateRect(hwnd_, nullptr, FALSE);
@@ -2603,8 +2597,8 @@ private:
         } else {
             hud_text_.clear();
             ShowToast(
-                T(L"📊 已隱藏串流健康度 HUD（按 Tab 或 F3 可重新顯示）",
-                  L"📊 Health HUD hidden (press Tab or F3 to show)"),
+                T(L"數據 HUD 已隱藏（Tab / F3 顯示）",
+                  L"Telemetry HUD hidden (Tab / F3)"),
                 1600);
         }
     }
@@ -2651,37 +2645,37 @@ private:
             menu,
             MF_STRING,
             kCmdShot,
-            T(L"📸 一鍵原畫質無損截圖 (PNG + 複製剪貼簿)\tF12 / Ctrl+S",
-              L"📸 Lossless 1:1 Screenshot (PNG + Clipboard)\tF12 / Ctrl+S"));
+            T(L"原圖截圖 (PNG + 剪貼簿)\tF12 / Ctrl+S",
+              L"Screenshot (PNG + Clipboard)\tF12 / Ctrl+S"));
         AppendMenuW(
             menu,
             MF_STRING,
             kCmdOpenDir,
-            T(L"📂 開啟截圖儲存資料夾", L"📂 Open Screenshots Folder"));
+            T(L"開啟截圖資料夾", L"Open Screenshots Folder"));
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(
             menu,
             MF_STRING | (show_hud_ ? MF_CHECKED : 0),
             kCmdToggleHud,
-            T(L"📊 顯示即時串流健康度 HUD (FPS / Mbps / 延遲 ms)\tTab / F3",
-              L"📊 Show Stream Health HUD (FPS / Mbps / Latency)\tTab / F3"));
+            T(L"顯示串流數據 HUD\tTab / F3",
+              L"Show Telemetry HUD\tTab / F3"));
         AppendMenuW(
             menu,
             MF_STRING | (fullscreen_ ? MF_CHECKED : 0),
             kCmdFullscreen,
-            T(L"⛶ 無邊框全螢幕模式\tF11 / 雙擊", L"⛶ Borderless Fullscreen\tF11 / DblClick"));
+            T(L"無邊框全螢幕\tF11 / 雙擊", L"Borderless Fullscreen\tF11 / DblClick"));
         AppendMenuW(
             menu,
             MF_STRING | (topmost_ ? MF_CHECKED : 0),
             kCmdTopmost,
-            T(L"📌 視窗永遠置頂 (Always on Top)\tCtrl+T", L"📌 Always on Top\tCtrl+T"));
+            T(L"視窗永遠置頂\tCtrl+T", L"Always on Top\tCtrl+T"));
         AppendMenuW(
             menu,
             MF_STRING | ((has_live_frame_ && src_w_ > 0) ? 0 : MF_GRAYED),
             kCmdFitAspect,
-            T(L"📐 依手機原生比例自動貼合視窗大小", L"📐 Fit Window to Device Aspect Ratio"));
+            T(L"依來源比例調整視窗", L"Fit Window to Source Aspect"));
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(menu, MF_STRING, kCmdClose, T(L"關閉獨立預覽視窗", L"Close Live Monitor"));
+        AppendMenuW(menu, MF_STRING, kCmdClose, T(L"關閉視窗", L"Close Window"));
 
         if (screen_x == -1 && screen_y == -1) {
             POINT pt{40, 40};
@@ -2812,9 +2806,9 @@ private:
                     false,
                     badge,
                     is_toast,
-                    T(L"📺 等待 iPhone / iPad 投影訊號中...", L"📺 Waiting for iPhone / iPad Video Signal..."),
-                    T(L"於主控制台點擊「🚀 智慧一鍵啟動」後即顯示高畫質畫面（F11 全螢幕｜Tab 健康度 HUD｜F12 原畫質截圖）",
-                      L"Click 'Smart Start' in the main window to begin (F11 Fullscreen | Tab Health HUD | F12 Screenshot)"),
+                    T(L"等待視訊輸入...", L"Waiting for video signal..."),
+                    T(L"請於主視窗點擊「開始擷取」（F11 全螢幕｜Tab 數據 HUD｜F12 截圖）",
+                      L"Click 'Start Capture' in the main window (F11 Fullscreen | Tab HUD | F12 Screenshot)"),
                     font_bold_,
                     font_normal_);
                 EndPaint(hwnd_, &ps);
@@ -2991,8 +2985,7 @@ public:
         hwnd_ = CreateWindowExW(
             0,
             wc.lpszClassName,
-            T(L"TJCap for iOS v" IOS_VCAM_VER_DISPLAY_WSTR L" — 智慧擷取控制台 (故障偵測報錯 × 健康度儀表板 × 即時預覽)",
-              L"TJCap for iOS v" IOS_VCAM_VER_DISPLAY_WSTR L" — Smart Capture Console (Diagnostics × Health Telemetry × Live Preview)"),
+            L"TJCap for iOS v" IOS_VCAM_VER_DISPLAY_WSTR,
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN,
             pos_x, pos_y, win_w, win_h,
             nullptr, nullptr, hInst, this);
@@ -3071,7 +3064,7 @@ private:
             combo_language_,
             CB_ADDSTRING,
             0,
-            reinterpret_cast<LPARAM>(T(L"🌐 自動 (跟隨系統)", L"🌐 Auto (System)")));
+            reinterpret_cast<LPARAM>(T(L"自動 (系統預設)", L"Auto (System)")));
         SendMessageW(combo_language_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"繁體中文"));
         SendMessageW(combo_language_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"English"));
         int sel = 0;
@@ -3091,15 +3084,15 @@ private:
             CB_ADDSTRING,
             0,
             reinterpret_cast<LPARAM>(T(
-                L"乾淨直播狀態列（推薦：時間固定 9:41、滿格電量與訊號）",
-                L"Clean Streaming Status Bar (Recommended: 9:41, Full Battery & Signal)")));
+                L"精簡狀態列（時間固定 9:41、滿格電量與訊號）",
+                L"Clean Status Bar (9:41, Full Battery & Signal)")));
         SendMessageW(
             combo_status_bar_,
             CB_ADDSTRING,
             0,
             reinterpret_cast<LPARAM>(T(
-                L"保留手機真實狀態列（顯示真實時間、電量與通知圖示）",
-                L"Keep Native Device Status Bar (Real Time, Battery & Notifications)")));
+                L"原始狀態列（顯示手機真實時間、電量與通知）",
+                L"Native Status Bar (Real Time, Battery & Icons)")));
         SendMessageW(combo_status_bar_, CB_SETCURSEL, static_cast<WPARAM>(prev_sel), 0);
         InvalidateRect(combo_status_bar_, nullptr, FALSE);
     }
@@ -3138,7 +3131,7 @@ private:
         lbl_res_ = CreateWindowExW(
             0,
             L"STATIC",
-            T(L"最大解析度與比例上限", L"Max Resolution & Aspect"),
+            T(L"解析度與比例上限", L"Resolution & Aspect"),
             WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE,
             margin + card_pad, row0_y, lbl_w, Scale(28, dpi), hwnd_, nullptr, hinst_, nullptr);
         SendMessageW(lbl_res_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
@@ -3156,7 +3149,7 @@ private:
         lbl_bar_ = CreateWindowExW(
             0,
             L"STATIC",
-            T(L"手機頂部狀態列樣式", L"iOS Status Bar Style"),
+            T(L"頂部狀態列樣式", L"Status Bar Style"),
             WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE,
             margin + card_pad, row1_y, lbl_w, Scale(28, dpi), hwnd_, nullptr, hinst_, nullptr);
         SendMessageW(lbl_bar_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
@@ -3174,7 +3167,7 @@ private:
         lbl_aud_ = CreateWindowExW(
             0,
             L"STATIC",
-            T(L"電腦端音訊監聽／轉發", L"PC Audio Monitoring"),
+            T(L"音訊監聽與轉發", L"Audio Output"),
             WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE,
             margin + card_pad, row2_y, lbl_w, Scale(28, dpi), hwnd_, nullptr, hinst_, nullptr);
         SendMessageW(lbl_aud_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
@@ -3197,8 +3190,8 @@ private:
         chk_hw_decode_ = CreateWindowExW(
             0,
             L"BUTTON",
-            T(L"GPU 硬體超低延遲解碼 (D3D11VA，建議開啟)",
-              L"GPU Hardware Decode (D3D11VA, recommended)"),
+            T(L"GPU 硬體解碼 (D3D11VA)",
+              L"GPU Hardware Decode (D3D11VA)"),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
             margin + card_pad, row3_y, chk_w, Scale(26, dpi),
             hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdChkHwDecode)), hinst_, nullptr);
@@ -3211,7 +3204,7 @@ private:
         lbl_lang_ = CreateWindowExW(
             0,
             L"STATIC",
-            L"🌐 語言 / Language",
+            L"語言 / Language",
             WS_CHILD | WS_VISIBLE | SS_RIGHT | SS_CENTERIMAGE,
             lang_lbl_x, row3_y, lang_lbl_w, Scale(26, dpi),
             hwnd_, nullptr, hinst_, nullptr);
@@ -3234,8 +3227,8 @@ private:
         btn_smart_start_ = CreateWindowExW(
             0,
             L"BUTTON",
-            T(L"🚀 智慧一鍵啟動（自動檢查安裝驅動 ➔ 開始 2K+ 原生投影）",
-              L"🚀 Smart Start (Auto-Verify Drivers -> Begin 2K+ Native Capture)"),
+            T(L"▶ 開始擷取",
+              L"▶ Start Capture"),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
             margin + card_pad, main_btn_y, inner_w, Scale(42, dpi),
             hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdBtnSmartStart)), hinst_, nullptr);
@@ -3254,7 +3247,7 @@ private:
 
         int cur_x = margin + card_pad;
         btn_mock_ = CreateWindowExW(
-            0, L"BUTTON", T(L"🧪 免手機自測", L"🧪 Mock Test"),
+            0, L"BUTTON", T(L"測試畫面", L"Test Signal"),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
             cur_x, sub_btn_y, w_mock, Scale(34, dpi),
             hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdBtnMockTest)), hinst_, nullptr);
@@ -3263,7 +3256,7 @@ private:
         cur_x += w_mock + gap;
 
         btn_repair_ = CreateWindowExW(
-            0, L"BUTTON", T(L"🔧 安裝／修復驅動", L"🔧 Repair Driver"),
+            0, L"BUTTON", T(L"修復驅動", L"Repair Driver"),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
             cur_x, sub_btn_y, w_rep, Scale(34, dpi),
             hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdBtnRepairDriver)), hinst_, nullptr);
@@ -3272,7 +3265,7 @@ private:
         cur_x += w_rep + gap;
 
         btn_diagnostics_ = CreateWindowExW(
-            0, L"BUTTON", T(L"🩺 診斷報錯", L"🩺 Diagnostics"),
+            0, L"BUTTON", T(L"系統診斷", L"Diagnostics"),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
             cur_x, sub_btn_y, w_diag, Scale(34, dpi),
             hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdBtnDiagnostics)), hinst_, nullptr);
@@ -3281,7 +3274,7 @@ private:
         cur_x += w_diag + gap;
 
         btn_obs_guide_ = CreateWindowExW(
-            0, L"BUTTON", T(L"📋 OBS 教學", L"📋 OBS Guide"),
+            0, L"BUTTON", T(L"OBS 設定", L"OBS Setup"),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
             cur_x, sub_btn_y, w_obs, Scale(34, dpi),
             hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdBtnCopyObsGuide)), hinst_, nullptr);
@@ -3290,7 +3283,7 @@ private:
         cur_x += w_obs + gap;
 
         btn_update_ = CreateWindowExW(
-            0, L"BUTTON", T(L"🔄 檢查更新", L"🔄 Updates"),
+            0, L"BUTTON", T(L"檢查更新", L"Check Update"),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
             cur_x, sub_btn_y, w_upd, Scale(34, dpi),
             hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdBtnCheckUpdate)), hinst_, nullptr);
@@ -3299,7 +3292,7 @@ private:
         cur_x += w_upd + gap;
 
         btn_uninstall_ = CreateWindowExW(
-            0, L"BUTTON", T(L"🗑 完整移除", L"🗑 Uninstall"),
+            0, L"BUTTON", T(L"移除驅動", L"Uninstall"),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
             cur_x, sub_btn_y, w_uninst, Scale(34, dpi),
             hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdBtnUninstall)), hinst_, nullptr);
@@ -3319,7 +3312,7 @@ private:
         lbl_log_ = CreateWindowExW(
             0,
             L"STATIC",
-            T(L"📜 即時狀態、解析度比例與碼率監控日誌", L"📜 Live Status, Resolution & Bitrate Log"),
+            T(L"執行日誌", L"Event Log"),
             WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE,
             margin + Scale(2, dpi), log_lbl_y, left_w - Scale(2, dpi), Scale(24, dpi), hwnd_, nullptr, hinst_, nullptr);
         SendMessageW(lbl_log_, WM_SETFONT, reinterpret_cast<WPARAM>(font_bold_), TRUE);
@@ -3343,8 +3336,8 @@ private:
         chk_inline_preview_ = CreateWindowExW(
             0,
             L"BUTTON",
-            T(L"內建即時預覽（雙擊放大｜F12 原畫質截圖）",
-              L"Built-in Preview (DblClick Popout | F12 Shot)"),
+            T(L"內建預覽（雙擊獨立視窗｜F12 截圖）",
+              L"Live Preview (DblClick Popout | F12 Shot)"),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
             right_x, log_lbl_y, right_w, Scale(24, dpi),
             hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdChkInlinePreview)), hinst_, nullptr);
@@ -3369,7 +3362,7 @@ private:
         int px = right_x;
 
         btn_popout_monitor_ = CreateWindowExW(
-            0, L"BUTTON", T(L"🖥 獨立大視窗", L"🖥 Popout View"),
+            0, L"BUTTON", T(L"獨立視窗", L"Popout"),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
             px, preview_btn_y, w_pop, preview_btn_h,
             hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdBtnPopoutMonitor)), hinst_, nullptr);
@@ -3378,7 +3371,7 @@ private:
         px += w_pop + p_gap;
 
         btn_screenshot_ = CreateWindowExW(
-            0, L"BUTTON", T(L"📸 原畫質截圖", L"📸 Screenshot"),
+            0, L"BUTTON", T(L"原圖截圖", L"Screenshot"),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
             px, preview_btn_y, w_shot, preview_btn_h,
             hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdBtnScreenshot)), hinst_, nullptr);
@@ -3387,7 +3380,7 @@ private:
         px += w_shot + p_gap;
 
         btn_open_shots_ = CreateWindowExW(
-            0, L"BUTTON", T(L"📂 圖庫", L"📂 Folder"),
+            0, L"BUTTON", T(L"資料夾", L"Folder"),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
             px, preview_btn_y, w_dir, preview_btn_h,
             hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdBtnOpenScreenshots)), hinst_, nullptr);
@@ -3405,10 +3398,8 @@ private:
             [this]() { OpenScreenshotsFolder(); });
 
         AppendLogLine(T(
-            L"[歡迎] 歡迎使用 TJCap for iOS v" IOS_VCAM_VER_DISPLAY_WSTR
-            L"！已啟用暗色專業介面、USB 防衝突單實例鎖定與驅動自動回滾保護。",
-            L"[Welcome] Welcome to TJCap for iOS v" IOS_VCAM_VER_DISPLAY_WSTR
-            L"! Dark Studio UI, single-instance USB lock & driver auto-rollback guard are active."));
+            L"[就緒] TJCap for iOS v" IOS_VCAM_VER_DISPLAY_WSTR L" 已啟動。",
+            L"[Ready] TJCap for iOS v" IOS_VCAM_VER_DISPLAY_WSTR L" initialized."));
         RefreshHealthAndUi(true);
         TickTelemetryDashboard(true);
         SetTimer(hwnd_, kTimerRefreshId, 2000, nullptr);
@@ -3420,50 +3411,45 @@ private:
     void ApplyLanguageToUi() {
         if (!hwnd_) return;
 
-        SetWindowTextW(
-            hwnd_,
-            T(L"TJCap for iOS v" IOS_VCAM_VER_DISPLAY_WSTR L" — 智慧擷取控制台 (故障偵測報錯 × 健康度儀表板 × 即時預覽)",
-              L"TJCap for iOS v" IOS_VCAM_VER_DISPLAY_WSTR L" — Smart Capture Console (Diagnostics × Health Telemetry × Live Preview)"));
+        SetWindowTextW(hwnd_, L"TJCap for iOS v" IOS_VCAM_VER_DISPLAY_WSTR);
 
-        if (lbl_res_) SetWindowTextW(lbl_res_, T(L"最大解析度與比例上限", L"Max Resolution & Aspect"));
-        if (lbl_bar_) SetWindowTextW(lbl_bar_, T(L"手機頂部狀態列樣式", L"iOS Status Bar Style"));
-        if (lbl_aud_) SetWindowTextW(lbl_aud_, T(L"電腦端音訊監聽／轉發", L"PC Audio Monitoring"));
+        if (lbl_res_) SetWindowTextW(lbl_res_, T(L"解析度與比例上限", L"Resolution & Aspect"));
+        if (lbl_bar_) SetWindowTextW(lbl_bar_, T(L"頂部狀態列樣式", L"Status Bar Style"));
+        if (lbl_aud_) SetWindowTextW(lbl_aud_, T(L"音訊監聽與轉發", L"Audio Output"));
         if (chk_hw_decode_) {
             SetWindowTextW(
                 chk_hw_decode_,
-                T(L"GPU 硬體超低延遲解碼 (D3D11VA，建議開啟)",
-                  L"GPU Hardware Decode (D3D11VA, recommended)"));
+                T(L"GPU 硬體解碼 (D3D11VA)",
+                  L"GPU Hardware Decode (D3D11VA)"));
             InvalidateRect(chk_hw_decode_, nullptr, FALSE);
         }
-        if (btn_repair_) SetWindowTextW(btn_repair_, T(L"🔧 安裝／修復驅動", L"🔧 Repair Driver"));
-        if (btn_obs_guide_) SetWindowTextW(btn_obs_guide_, T(L"📋 OBS 教學", L"📋 OBS Guide"));
-        if (btn_uninstall_) SetWindowTextW(btn_uninstall_, T(L"🗑 完整移除", L"🗑 Uninstall"));
+        if (btn_repair_) SetWindowTextW(btn_repair_, T(L"修復驅動", L"Repair Driver"));
+        if (btn_obs_guide_) SetWindowTextW(btn_obs_guide_, T(L"OBS 設定", L"OBS Setup"));
+        if (btn_uninstall_) SetWindowTextW(btn_uninstall_, T(L"移除驅動", L"Uninstall"));
         if (lbl_log_) {
-            SetWindowTextW(
-                lbl_log_,
-                T(L"📜 即時狀態、解析度比例與碼率監控日誌", L"📜 Live Status, Resolution & Bitrate Log"));
+            SetWindowTextW(lbl_log_, T(L"執行日誌", L"Event Log"));
         }
         if (chk_inline_preview_) {
             SetWindowTextW(
                 chk_inline_preview_,
-                T(L"內建即時預覽（雙擊放大｜F12 原畫質截圖）",
-                  L"Built-in Preview (DblClick Popout | F12 Shot)"));
+                T(L"內建預覽（雙擊獨立視窗｜F12 截圖）",
+                  L"Live Preview (DblClick Popout | F12 Shot)"));
             InvalidateRect(chk_inline_preview_, nullptr, FALSE);
         }
-        if (btn_popout_monitor_) SetWindowTextW(btn_popout_monitor_, T(L"🖥 獨立大視窗", L"🖥 Popout View"));
-        if (btn_screenshot_) SetWindowTextW(btn_screenshot_, T(L"📸 原畫質截圖", L"📸 Screenshot"));
-        if (btn_open_shots_) SetWindowTextW(btn_open_shots_, T(L"📂 圖庫", L"📂 Folder"));
+        if (btn_popout_monitor_) SetWindowTextW(btn_popout_monitor_, T(L"獨立視窗", L"Popout"));
+        if (btn_screenshot_) SetWindowTextW(btn_screenshot_, T(L"原圖截圖", L"Screenshot"));
+        if (btn_open_shots_) SetWindowTextW(btn_open_shots_, T(L"資料夾", L"Folder"));
 
         if (btn_update_) {
             if (checking_update_.load(std::memory_order_acquire)) {
-                SetWindowTextW(btn_update_, T(L"⏳ 檢查中...", L"⏳ Checking..."));
+                SetWindowTextW(btn_update_, T(L"檢查中...", L"Checking..."));
             } else if (cached_update_.update_available) {
                 std::wstring up_lbl =
-                    std::wstring(T(L"⬆️ 升級 ", L"⬆️ Update ")) + Utf8ToWide(cached_update_.latest.tag_name);
+                    std::wstring(T(L"升級 ", L"Update ")) + Utf8ToWide(cached_update_.latest.tag_name);
                 SetWindowTextW(btn_update_, up_lbl.c_str());
                 SetModernButtonVariant(btn_update_, ModernBtnVariant::AccentTint);
             } else {
-                SetWindowTextW(btn_update_, T(L"🔄 檢查更新", L"🔄 Updates"));
+                SetWindowTextW(btn_update_, T(L"檢查更新", L"Check Update"));
                 SetModernButtonVariant(btn_update_, ModernBtnVariant::Secondary);
             }
         }
@@ -3499,43 +3485,43 @@ private:
             next_opts.push_back({
                 3840U,
                 L"native",
-                T(L"🌟 原生極限無上限（最高 3840p 自適應比例 — USB 3.x 高速接口已解鎖）",
-                  L"🌟 Native Uncapped (Up to 3840p Adaptive Aspect — USB 3.x Unlocked)"),
+                T(L"原生比例 · 上限 3840p (USB 3.x)",
+                  L"Native Aspect · Up to 3840p (USB 3.x)"),
                 L" --res native --max-dim 3840",
             });
             next_opts.push_back({
                 2560U,
                 L"native",
-                T(L"💎 2K 高畫質上限（最高 2560p 自適應比例）",
-                  L"💎 2K High Quality Cap (Up to 2560p Adaptive Aspect)"),
+                T(L"原生比例 · 上限 2560p (2K)",
+                  L"Native Aspect · Up to 2560p (2K)"),
                 L" --res native --max-dim 2560",
             });
             next_opts.push_back({
                 1920U,
                 L"native",
-                T(L"✨ 1080p 標準上限（最高 1920p 自適應比例、低負載）",
-                  L"✨ 1080p Standard Cap (Up to 1920p Adaptive Aspect, Low Load)"),
+                T(L"原生比例 · 上限 1920p (1080p)",
+                  L"Native Aspect · Up to 1920p (1080p)"),
                 L" --res native --max-dim 1920",
             });
             next_opts.push_back({
                 1280U,
                 L"native",
-                T(L"⚡ 720p 流暢上限（最高 1280p 自適應比例）",
-                  L"⚡ 720p Smooth Cap (Up to 1280p Adaptive Aspect)"),
+                T(L"原生比例 · 上限 1280p (720p)",
+                  L"Native Aspect · Up to 1280p (720p)"),
                 L" --res native --max-dim 1280",
             });
             next_opts.push_back({
                 2560U,
                 L"1440p",
-                T(L"🖥 固定 2K 16:9 畫布 (2560×1440，直橫屏旋轉自動補黑邊)",
-                  L"🖥 Fixed 2K 16:9 Canvas (2560×1440, Auto Letterbox on Rotation)"),
+                T(L"固定畫布 2560×1440 (16:9)",
+                  L"Fixed Canvas 2560×1440 (16:9)"),
                 L" --res 1440p --max-dim 2560",
             });
             next_opts.push_back({
                 1920U,
                 L"1080p",
-                T(L"🖥 固定 1080p 16:9 畫布 (1920×1080，傳統直播相容模式)",
-                  L"🖥 Fixed 1080p 16:9 Canvas (1920×1080, Classic Stream Compatibility)"),
+                T(L"固定畫布 1920×1080 (16:9)",
+                  L"Fixed Canvas 1920×1080 (16:9)"),
                 L" --res 1080p --max-dim 1920",
             });
         } else if (max_cap >= 2560U) {
@@ -3543,73 +3529,73 @@ private:
                 next_opts.push_back({
                     2560U,
                     L"native",
-                    T(L"💎 2K 高畫質上限（最高 2560p 自適應比例 — USB 2.0 接口最高上限）",
-                      L"💎 2K High Quality Cap (Up to 2560p Adaptive — USB 2.0 Max Tier)"),
+                    T(L"原生比例 · 上限 2560p (2K, USB 2.0 上限)",
+                      L"Native Aspect · Up to 2560p (2K, USB 2.0 Max)"),
                     L" --res native --max-dim 2560",
                 });
                 next_opts.push_back({
                     1920U,
                     L"native",
-                    T(L"✨ 1080p 標準上限（最高 1920p 自適應比例 — USB 2.0 穩定推薦）",
-                      L"✨ 1080p Standard Cap (Up to 1920p Adaptive — Recommended for USB 2.0)"),
+                    T(L"原生比例 · 上限 1920p (1080p, USB 2.0 建議)",
+                      L"Native Aspect · Up to 1920p (1080p, Recommended)"),
                     L" --res native --max-dim 1920",
                 });
             } else {
                 next_opts.push_back({
                     2560U,
                     L"native",
-                    T(L"💎 2K 高畫質上限（最高 2560p 自適應 — 插入 USB 3.x 接口將解鎖 3840p）",
-                      L"💎 2K High Quality Cap (Up to 2560p Adaptive — Plug USB 3.x to Unlock 3840p)"),
+                    T(L"原生比例 · 上限 2560p (2K)",
+                      L"Native Aspect · Up to 2560p (2K)"),
                     L" --res native --max-dim 2560",
                 });
                 next_opts.push_back({
                     1920U,
                     L"native",
-                    T(L"✨ 1080p 標準上限（最高 1920p 自適應比例、低負載）",
-                      L"✨ 1080p Standard Cap (Up to 1920p Adaptive Aspect, Low Load)"),
+                    T(L"原生比例 · 上限 1920p (1080p)",
+                      L"Native Aspect · Up to 1920p (1080p)"),
                     L" --res native --max-dim 1920",
                 });
             }
             next_opts.push_back({
                 1280U,
                 L"native",
-                T(L"⚡ 720p 流暢上限（最高 1280p 自適應比例）",
-                  L"⚡ 720p Smooth Cap (Up to 1280p Adaptive Aspect)"),
+                T(L"原生比例 · 上限 1280p (720p)",
+                  L"Native Aspect · Up to 1280p (720p)"),
                 L" --res native --max-dim 1280",
             });
             next_opts.push_back({
                 2560U,
                 L"1440p",
-                T(L"🖥 固定 2K 16:9 畫布 (2560×1440，直橫屏旋轉自動補黑邊)",
-                  L"🖥 Fixed 2K 16:9 Canvas (2560×1440, Auto Letterbox on Rotation)"),
+                T(L"固定畫布 2560×1440 (16:9)",
+                  L"Fixed Canvas 2560×1440 (16:9)"),
                 L" --res 1440p --max-dim 2560",
             });
             next_opts.push_back({
                 1920U,
                 L"1080p",
-                T(L"🖥 固定 1080p 16:9 畫布 (1920×1080，傳統直播相容模式)",
-                  L"🖥 Fixed 1080p 16:9 Canvas (1920×1080, Classic Stream Compatibility)"),
+                T(L"固定畫布 1920×1080 (16:9)",
+                  L"Fixed Canvas 1920×1080 (16:9)"),
                 L" --res 1080p --max-dim 1920",
             });
         } else {
             next_opts.push_back({
                 1280U,
                 L"native",
-                T(L"⚡ 720p 流暢上限（最高 1280p 自適應比例 — USB 1.1 接口最高上限）",
-                  L"⚡ 720p Smooth Cap (Up to 1280p Adaptive — USB 1.1 Max Tier)"),
+                T(L"原生比例 · 上限 1280p (720p, USB 1.1 上限)",
+                  L"Native Aspect · Up to 1280p (720p, USB 1.1 Max)"),
                 L" --res native --max-dim 1280",
             });
             next_opts.push_back({
                 960U,
                 L"native",
-                T(L"📱 540p 省頻寬上限（最高 960p 自適應比例）",
-                  L"📱 540p Low-Bandwidth Cap (Up to 960p Adaptive Aspect)"),
+                T(L"原生比例 · 上限 960p (540p)",
+                  L"Native Aspect · Up to 960p (540p)"),
                 L" --res native --max-dim 960",
             });
             next_opts.push_back({
                 1280U,
                 L"720p",
-                T(L"🖥 固定 720p 16:9 畫布 (1280×720)", L"🖥 Fixed 720p 16:9 Canvas (1280×720)"),
+                T(L"固定畫布 1280×720 (16:9)", L"Fixed Canvas 1280×720 (16:9)"),
                 L" --res 720p --max-dim 1280",
             });
         }
@@ -3650,8 +3636,8 @@ private:
             CB_ADDSTRING,
             0,
             reinterpret_cast<LPARAM>(T(
-                L"自動偵測 VB-Audio Virtual Cable（預設，供 Discord/Zoom 收音）",
-                L"Auto-Detect VB-Audio Virtual Cable (Default for Discord / Zoom)")));
+                L"自動偵測 VB-Audio Virtual Cable（供 Discord / Zoom 收音）",
+                L"Auto-Detect VB-Audio Virtual Cable (Discord / Zoom)")));
         audio_endpoint_matches_.push_back(L"__AUTO__");
 
         SendMessageW(
@@ -3659,14 +3645,14 @@ private:
             CB_ADDSTRING,
             0,
             reinterpret_cast<LPARAM>(T(
-                L"僅輸出至 OBS「TJCap for iOS (Audio)」（不在電腦喇叭播放）",
-                L"OBS 'TJCap for iOS (Audio)' Only (Mute PC Speakers)")));
+                L"僅輸出至 OBS「TJCap for iOS (Audio)」（電腦靜音）",
+                L"OBS 'TJCap for iOS (Audio)' Only (Mute PC)")));
         audio_endpoint_matches_.push_back(L"__NONE__");
 
         auto eps = WasapiAudioRouter::EnumerateRenderEndpoints();
         for (const auto& ep : eps) {
             std::wstring wname = Utf8ToWide(ep.friendly_name_utf8);
-            std::wstring label = std::wstring(T(L"🎧 同步播放／轉發至：", L"🎧 Monitor / Route to: ")) + wname;
+            std::wstring label = std::wstring(T(L"監聽輸出：", L"Monitor: ")) + wname;
             SendMessageW(combo_audio_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
             audio_endpoint_matches_.push_back(wname);
         }
@@ -3735,11 +3721,9 @@ private:
                     PopulateResolutionOptionsForSpeed(new_spd, false);
                     uint32_t cap = MaxSelectableDimForUsbSpeed(new_spd);
                     AppendLogLine(
-                        std::wstring(T(L"[USB 速率辨識] 已偵測到連接埠速率：", L"[USB Speed] Detected link speed: ")) +
+                        std::wstring(T(L"[USB] 連接速率：", L"[USB] Link speed: ")) +
                         Utf8ToWide(UsbLinkSpeedName(new_spd)) +
-                        T(L" ➔ 已開放最高 ", L" -> Unlocked up to ") + std::to_wstring(cap) +
-                        T(L"p 解析度選項（開始傳輸後將全程鎖定所選解析度，不會中途自動變動）。",
-                          L"p options (locked during streaming; never auto-changes mid-stream)."));
+                        T(L"，已開放最高 ", L", max selectable ") + std::to_wstring(cap) + L"p.");
                 }
             }
         }
@@ -3748,15 +3732,15 @@ private:
         if (running) {
             SetModernButtonVariant(btn_smart_start_, ModernBtnVariant::DangerSolid);
             if (running_mock_) {
-                SetWindowTextW(btn_smart_start_, T(L"■ 停止自測訊號", L"■ Stop Mock Test Signal"));
-                SetWindowTextW(btn_mock_, T(L"■ 停止自測", L"■ Stop Mock"));
+                SetWindowTextW(btn_smart_start_, T(L"■ 停止測試畫面", L"■ Stop Test Signal"));
+                SetWindowTextW(btn_mock_, T(L"■ 停止測試", L"■ Stop Test"));
                 SetModernButtonVariant(btn_mock_, ModernBtnVariant::DangerSolid);
             } else {
                 SetWindowTextW(
                     btn_smart_start_,
-                    T(L"■ 停止 iPhone 投影擷取（安全切回一般充電/傳輸模式）",
-                      L"■ Stop iPhone Capture (Safely Restore Normal USB Mode)"));
-                SetWindowTextW(btn_mock_, T(L"🧪 免手機自測", L"🧪 Mock Test"));
+                    T(L"■ 停止擷取",
+                      L"■ Stop Capture"));
+                SetWindowTextW(btn_mock_, T(L"測試畫面", L"Test Signal"));
                 SetModernButtonVariant(btn_mock_, ModernBtnVariant::Secondary);
                 EnableWindow(btn_mock_, FALSE);
             }
@@ -3775,15 +3759,15 @@ private:
             if (needs_setup) {
                 SetWindowTextW(
                     btn_smart_start_,
-                    T(L"🚀 智慧一鍵啟動（自動安裝驅動與 TJCap 虛擬擷取卡 ➔ 開始投影）",
-                      L"🚀 Smart Start (Auto-Install Driver & Virtual Capture Card -> Begin Capture)"));
+                    T(L"▶ 安裝驅動並開始擷取",
+                      L"▶ Install Driver & Start"));
             } else {
                 SetWindowTextW(
                     btn_smart_start_,
-                    T(L"▶ 開始 iPhone / iPad 有線投影擷取（鎖定所選解析度 @ 60fps）",
-                      L"▶ Start Wired iPhone / iPad Capture (Locked Resolution @ 60fps)"));
+                    T(L"▶ 開始擷取",
+                      L"▶ Start Capture"));
             }
-            SetWindowTextW(btn_mock_, T(L"🧪 免手機自測", L"🧪 Mock Test"));
+            SetWindowTextW(btn_mock_, T(L"測試畫面", L"Test Signal"));
             EnableWindow(btn_mock_, TRUE);
             EnableWindow(combo_res_mode_, TRUE);
             EnableWindow(combo_status_bar_, TRUE);
@@ -3821,7 +3805,7 @@ private:
         COLORREF card_border = RGB(40, 56, 84);
         COLORREF accent_color = RGB(96, 165, 250);
         COLORREF pill_bg = RGB(20, 44, 80);
-        std::wstring status_chip = T(L"● 待命中", L"● STANDBY");
+        std::wstring status_chip = T(L"● 待機", L"● STANDBY");
         std::wstring headline;
 
         if (running) {
@@ -3829,30 +3813,30 @@ private:
             card_border = RGB(26, 98, 72);
             accent_color = RGB(74, 222, 128);
             pill_bg = RGB(16, 68, 48);
-            status_chip = running_mock_ ? T(L"● 自測中", L"● MOCK LIVE") : T(L"● 投影中", L"● LIVE");
+            status_chip = running_mock_ ? T(L"● 測試中", L"● TEST") : T(L"● 擷取中", L"● LIVE");
             headline = running_mock_
-                           ? T(L"TJCap 自測動態彩條與 48kHz 測試音輸出中（請開啟 OBS 預覽）",
-                               L"TJCap Mock Test Active — Animated Color Bars + 48kHz Tone")
-                           : T(L"TJCap 有線投影執行中（已鎖定所選解析度 @ 60fps + 48kHz 音訊）",
-                               L"TJCap Wired Capture Active (Locked Resolution @ 60fps + 48kHz Audio)");
+                           ? T(L"測試訊號輸出中（彩條 + 48kHz 測試音）",
+                               L"Test Pattern Active (Color Bars + 48kHz Tone)")
+                           : T(L"有線擷取執行中（60fps 視訊 + 48kHz 音訊）",
+                               L"Wired Capture Active (60fps Video + 48kHz Audio)");
         } else if (health_.ios_usb == IosUsbState::PluggedZadigConflict) {
             card_fill = RGB(38, 19, 23);
             card_border = RGB(132, 42, 52);
             accent_color = RGB(248, 113, 113);
             pill_bg = RGB(84, 24, 30);
             status_chip = T(L"● 驅動衝突", L"● CONFLICT");
-            headline = T(L"父複合裝置遭 Zadig 覆蓋（請於裝置管理員還原 Apple 原廠複合驅動）",
-                         L"Apple USB Composite Driver Overwritten by Zadig (Restore in Device Manager)");
+            headline = T(L"父裝置驅動遭 Zadig 覆蓋，請至裝置管理員還原預設複合驅動",
+                         L"Parent USB Composite driver replaced by Zadig — restore in Device Manager");
         } else if (health_.ios_usb == IosUsbState::PluggedDriverProblem) {
             card_fill = RGB(38, 19, 23);
             card_border = RGB(132, 42, 52);
             accent_color = RGB(248, 113, 113);
             pill_bg = RGB(84, 24, 30);
-            status_chip = T(L"● 裝置異常", L"● USB ERROR");
-            headline = std::wstring(T(L"iPhone USB 節點回報錯誤 Code ", L"iPhone USB Node Reported PnP Error Code ")) +
+            status_chip = T(L"● 裝置錯誤", L"● USB ERROR");
+            headline = std::wstring(T(L"USB 節點回報錯誤 Code ", L"USB Node Error Code ")) +
                        std::to_wstring(health_.ios_pnp_problem_code) +
-                       T(L"（點擊「🩺 診斷報錯」檢視 HVCI 核心隔離排除步驟）",
-                         L" (Click 'Diagnostics' for HVCI / Driver Fix Steps)");
+                       T(L"（請開啟「系統診斷」查看排除步驟）",
+                         L" (Open 'Diagnostics' for fix steps)");
         } else if (health_.dshow != DshowRegState::Ready || !health_.libusb_service_ok ||
                    health_.ios_usb == IosUsbState::PluggedNeedFilter) {
             card_fill = RGB(34, 27, 17);
@@ -3860,19 +3844,19 @@ private:
             accent_color = RGB(251, 191, 36);
             pill_bg = RGB(74, 52, 16);
             status_chip = T(L"● 待設定", L"● SETUP");
-            headline = T(L"準備開始：點擊下方「🚀 智慧一鍵啟動」自動掛載安全過濾層與虛擬擷取卡",
-                         L"Ready to Setup: Click 'Smart Start' below to attach driver & start capture");
+            headline = T(L"點擊下方「安裝驅動並開始擷取」完成驅動與虛擬擷取卡設定",
+                         L"Click 'Install Driver & Start' below to configure drivers and begin");
         } else if (health_.ios_usb == IosUsbState::PluggedReady) {
             card_fill = RGB(15, 32, 28);
             card_border = RGB(28, 92, 70);
             accent_color = RGB(52, 211, 153);
             pill_bg = RGB(16, 62, 46);
             status_chip = T(L"● 已就緒", L"● READY");
-            headline = T(L"iPhone 與安全過濾驅動皆已就緒！確認解析度上限後即可一鍵投影",
-                         L"iOS Device & Drivers Ready! Pick your resolution and click Start Capture");
+            headline = T(L"裝置與驅動已就緒，確認解析度後點擊「開始擷取」",
+                         L"Device & drivers ready — select resolution and click 'Start Capture'");
         } else {
-            headline = T(L"TJCap for iOS 已就緒 — 插上已點「信任」的 iPhone / iPad 自動辨識 USB 速率",
-                         L"TJCap for iOS Ready — Plug in a Trusted iPhone / iPad to Auto-Detect USB Speed");
+            headline = T(L"請透過 USB 連接解鎖的 iPhone 或 iPad（免預裝 iTunes）",
+                         L"Connect an unlocked iPhone or iPad via USB (no iTunes required)");
         }
 
         DrawRoundedRectGdi(mem_dc, local_rc, Scale(10, dpi), card_fill, card_border, 1);
@@ -3929,30 +3913,29 @@ private:
 
         std::wstring dshow_txt;
         if (health_.dshow == DshowRegState::Ready) {
-            dshow_txt = T(L"• DirectShow 虛擬擷取卡 (TJCap for iOS)：✅ 已安裝就緒",
-                          L"• DirectShow Virtual Capture Card (TJCap for iOS): ✅ Installed & Ready");
+            dshow_txt = T(L"• DirectShow 擷取卡：已註冊 (TJCap for iOS Video / Audio)",
+                          L"• DirectShow Filter: Registered (TJCap for iOS Video / Audio)");
         } else if (health_.dshow == DshowRegState::PathMismatch) {
-            dshow_txt = T(L"• DirectShow 虛擬擷取卡 (TJCap for iOS)：⚠️ 資料夾已移動（點一鍵啟動自動更新）",
-                          L"• DirectShow Virtual Capture Card (TJCap for iOS): ⚠️ Folder Moved (Auto-fixes on Start)");
+            dshow_txt = T(L"• DirectShow 擷取卡：路徑已變更（啟動時自動更新）",
+                          L"• DirectShow Filter: Path Changed (Auto-updates on Start)");
         } else {
-            dshow_txt = T(L"• DirectShow 虛擬擷取卡 (TJCap for iOS)：⏳ 尚未註冊（點一鍵啟動自動完成）",
-                          L"• DirectShow Virtual Capture Card (TJCap for iOS): ⏳ Not Registered (Auto-fixes on Start)");
+            dshow_txt = T(L"• DirectShow 擷取卡：尚未註冊（啟動時自動註冊）",
+                          L"• DirectShow Filter: Not Registered (Auto-registers on Start)");
         }
 
         std::wstring usb_drv_txt = health_.libusb_service_ok
-                                       ? T(L"• WHQL 安全過濾驅動 (libusb0)：✅ 已就緒",
-                                           L"• WHQL Safe Filter Driver (libusb0): ✅ Ready")
-                                       : T(L"• WHQL 安全過濾驅動 (libusb0)：⏳ 待安裝",
-                                           L"• WHQL Safe Filter Driver (libusb0): ⏳ Pending Setup");
+                                       ? T(L"• USB 過濾驅動 (libusb0)：已就緒",
+                                           L"• USB Filter Driver (libusb0): Ready")
+                                       : T(L"• USB 過濾驅動 (libusb0)：待安裝",
+                                           L"• USB Filter Driver (libusb0): Pending");
         if (health_.hvci_enabled) {
-            usb_drv_txt += T(L"  ｜  🛡 核心隔離 (HVCI) 開啟", L"  |  🛡 HVCI Active");
+            usb_drv_txt += T(L"  ｜  HVCI 核心隔離開啟", L"  |  HVCI Active");
         }
         if (cached_update_.update_available) {
-            usb_drv_txt += std::wstring(T(L"  ｜  🎉 新版 ", L"  |  🎉 Update ")) +
-                           Utf8ToWide(cached_update_.latest.tag_name) +
-                           T(L" 可升級", L" Ready");
+            usb_drv_txt += std::wstring(T(L"  ｜  可更新至 ", L"  |  Update ")) +
+                           Utf8ToWide(cached_update_.latest.tag_name);
         } else {
-            usb_drv_txt += std::wstring(T(L"  ｜  版本 v", L"  |  v")) + IOS_VCAM_VER_DISPLAY_WSTR;
+            usb_drv_txt += std::wstring(T(L"  ｜  v", L"  |  v")) + IOS_VCAM_VER_DISPLAY_WSTR;
         }
 
         std::wstring speed_badge = FormatUsbSpeedBadgeWide(detected_usb_speed_, lang_);
@@ -3961,28 +3944,27 @@ private:
         std::wstring phone_txt;
         switch (health_.ios_usb) {
             case IosUsbState::PluggedReady:
-                phone_txt = std::wstring(T(L"• iPhone / iPad USB：✅ 已連線", L"• iPhone / iPad USB: ✅ Connected")) +
+                phone_txt = std::wstring(T(L"• iOS USB 裝置：已連接", L"• iOS USB Device: Connected")) +
                             speed_suffix;
                 break;
             case IosUsbState::PluggedNeedFilter:
-                phone_txt = std::wstring(T(L"• iPhone / iPad USB：📱 已偵測（點啟動自動掛載安全過濾層）",
-                                           L"• iPhone / iPad USB: 📱 Detected (Click Start to attach safe filter)")) +
+                phone_txt = std::wstring(T(L"• iOS USB 裝置：已偵測（待掛載過濾層）",
+                                           L"• iOS USB Device: Detected (Filter Pending)")) +
                             speed_suffix;
                 break;
             case IosUsbState::PluggedZadigConflict:
-                phone_txt = std::wstring(T(L"• iPhone / iPad USB：❌ 偵測到 ", L"• iPhone / iPad USB: ❌ Conflict with ")) +
+                phone_txt = std::wstring(T(L"• iOS USB 裝置：與 ", L"• iOS USB Device: Conflict with ")) +
                             health_.ios_service_name +
-                            T(L" 覆蓋原廠驅動（已阻止堆疊衝突）", L" driver (stack conflict blocked)");
+                            T(L" 驅動衝突", L" driver");
                 break;
             case IosUsbState::PluggedDriverProblem:
-                phone_txt = std::wstring(T(L"• iPhone / iPad USB：❌ 裝置管理員錯誤 Code ",
-                                           L"• iPhone / iPad USB: ❌ Device Manager Error Code ")) +
-                            std::to_wstring(health_.ios_pnp_problem_code) +
-                            T(L"（請開啟診斷中心排除）", L" (open Diagnostics for fix)");
+                phone_txt = std::wstring(T(L"• iOS USB 裝置：裝置管理員錯誤 Code ",
+                                           L"• iOS USB Device: PnP Error Code ")) +
+                            std::to_wstring(health_.ios_pnp_problem_code);
                 break;
             case IosUsbState::Unplugged:
-                phone_txt = T(L"• iPhone / iPad USB：🔌 尚未插入 USB（插入後自動辨識 USB 3.x / 2.0 速率並解鎖上限）",
-                              L"• iPhone / iPad USB: 🔌 Not Connected (Auto-detects USB 3.x / 2.0 speed on plug-in)");
+                phone_txt = T(L"• iOS USB 裝置：未連接",
+                              L"• iOS USB Device: Disconnected");
                 break;
         }
 
@@ -4061,16 +4043,16 @@ private:
             driver_setup_in_progress_ = false;
             RefreshHealthAndUi(true);
             if (exit_code == 0) {
-                AppendLogLine(T(L"[成功] 驅動過濾層與 TJCap for iOS 虛擬擷取卡設定完成！",
-                                L"[Success] Driver filter and TJCap for iOS virtual capture card configured!"));
+                AppendLogLine(T(L"[完成] 驅動過濾層與虛擬擷取卡已設定完成。",
+                                L"[Done] Driver filter and virtual capture card configured."));
                 return true;
             }
             if (exit_code == 2) {
                 RecordDiagnosticFault(
                     DiagCode::E205_UsbDriverBlockedOrCodeError,
                     DiagSeverity::Critical,
-                    T(L"掛載 libusb0 過濾驅動後偵測到裝置節點啟動異常（常見於 Windows 核心隔離 HVCI 封鎖），已自動回滾還原以確保 USB 接口不罷工！",
-                      L"USB device node failed to start after attaching libusb0 (often blocked by Windows Core Isolation / HVCI). Auto-rolled back so your USB port stays working!"),
+                    T(L"掛載 libusb0 後裝置節點啟動異常（常見於 Windows 核心隔離 HVCI 封鎖），已自動回滾過濾層。",
+                      L"USB node failed to start after attaching libusb0 (often blocked by HVCI). Filter auto-rolled back."),
                     true);
                 return false;
             }
@@ -4078,15 +4060,14 @@ private:
                 RecordDiagnosticFault(
                     DiagCode::E201_ZadigDriverConflict,
                     DiagSeverity::Critical,
-                    T(L"偵測到父複合裝置遭 Zadig (WinUSB / libusbK / libusb0) 覆蓋，已自動跳過過濾層掛載以避免驅動堆疊衝突。",
-                      L"Detected Zadig function driver (WinUSB / libusbK / libusb0) on parent device; skipped UpperFilter attachment to prevent driver stack conflict."),
+                    T(L"父裝置已被 Zadig (WinUSB / libusbK / libusb0) 覆蓋，已略過掛載以避免驅動堆疊衝突。",
+                      L"Parent device uses Zadig (WinUSB / libusbK / libusb0); skipped UpperFilter to avoid conflict."),
                     true);
                 return false;
             }
             AppendLogLine(
-                std::wstring(T(L"[提醒] 設定程式回傳代碼 ", L"[Notice] Driver setup returned exit code ")) +
-                std::to_wstring(exit_code) +
-                T(L"，請確認檔案完整或重試。", L". Please verify files and retry."));
+                std::wstring(T(L"[警告] 設定程式回傳代碼 ", L"[Warning] Driver setup exited with code ")) +
+                std::to_wstring(exit_code) + L".");
             return false;
         }
         driver_setup_in_progress_ = false;
@@ -4108,10 +4089,10 @@ private:
     void UpdateDiagnosticsButtonBadge() {
         if (btn_diagnostics_) {
             if (recent_faults_.empty()) {
-                SetWindowTextW(btn_diagnostics_, T(L"🩺 診斷報錯", L"🩺 Diagnostics"));
+                SetWindowTextW(btn_diagnostics_, T(L"系統診斷", L"Diagnostics"));
                 SetModernButtonVariant(btn_diagnostics_, ModernBtnVariant::Secondary);
             } else {
-                std::wstring lbl = std::wstring(T(L"⚠️ 診斷報錯 (", L"⚠️ Issues (")) +
+                std::wstring lbl = std::wstring(T(L"系統診斷 (", L"Issues (")) +
                                    std::to_wstring(recent_faults_.size()) + L")";
                 SetWindowTextW(btn_diagnostics_, lbl.c_str());
                 SetModernButtonVariant(btn_diagnostics_, ModernBtnVariant::WarningTint);
@@ -4186,10 +4167,10 @@ private:
 
             const auto& spec = LookupDiagSpec(code, lang_);
             AppendLogLine(
-                std::wstring(T(L"[異常偵測 ", L"[Fault Detected ")) + Utf8ToWide(spec.code_str) + L"] " +
+                std::wstring(T(L"[診斷 ", L"[Fault ")) + Utf8ToWide(spec.code_str) + L"] " +
                 Utf8ToWide(spec.title_utf8) + L" — " + detail +
-                T(L"（點「🩺 診斷報錯」檢視排除步驟或一鍵回報）",
-                  L" (Click 'Diagnostics' for fix steps & bug reporting)"));
+                T(L"（開啟「系統診斷」查看處理步驟）",
+                  L" (Open 'Diagnostics' for steps)"));
         }
 
         UpdateDiagnosticsButtonBadge();
@@ -4213,8 +4194,7 @@ private:
             RecordDiagnosticFault(
                 DiagCode::E101_MissingCoreFiles,
                 DiagSeverity::Critical,
-                std::wstring(T(L"程式目錄缺少必要元件：", L"Missing required app files: ")) + missing_list +
-                    T(L"，請重新完整解壓縮或執行安裝程式。", L". Please extract the full archive or reinstall."),
+                std::wstring(T(L"缺少必要檔案：", L"Missing required files: ")) + missing_list + L".",
                 true);
             return;
         }
@@ -4223,8 +4203,8 @@ private:
             RecordDiagnosticFault(
                 DiagCode::E103_MissingMediaFoundation,
                 DiagSeverity::Critical,
-                T(L"系統缺少 mfplat.dll 或 msmpeg2vdec.dll（Windows N / KN 版本請先安裝媒體功能套件）。",
-                  L"Missing mfplat.dll or msmpeg2vdec.dll (Windows N/KN editions require Media Feature Pack)."),
+                T(L"缺少 mfplat.dll 或 msmpeg2vdec.dll（Windows N / KN 版需安裝 Media Feature Pack）。",
+                  L"Missing mfplat.dll or msmpeg2vdec.dll (install Media Feature Pack on Windows N/KN)."),
                 true);
             return;
         }
@@ -4233,9 +4213,9 @@ private:
             RecordDiagnosticFault(
                 DiagCode::E201_ZadigDriverConflict,
                 DiagSeverity::Critical,
-                std::wstring(T(L"偵測到父複合裝置遭 ", L"Composite USB parent overwritten by ")) +
+                std::wstring(T(L"父裝置驅動已被 ", L"Composite parent replaced by ")) +
                     health_.ios_service_name +
-                    T(L" 覆蓋原廠驅動，無法啟用 Apple 影音通道。", L"; Apple media channel cannot activate."),
+                    T(L" 取代，無法開啟 Apple 媒體通道。", L"; Apple media channel unavailable."),
                 true);
             return;
         }
@@ -4244,19 +4224,16 @@ private:
             RecordDiagnosticFault(
                 DiagCode::E205_UsbDriverBlockedOrCodeError,
                 DiagSeverity::Critical,
-                std::wstring(T(L"偵測到 iPhone USB 裝置節點回報 Windows 錯誤 Code ",
-                               L"iPhone USB device node reports Windows PnP error Code ")) +
-                    std::to_wstring(health_.ios_pnp_problem_code) +
-                    T(L"，請先於診斷中心檢視排除步驟或執行移除後重插。",
-                      L". Open Diagnostics for HVCI / driver recovery steps."),
+                std::wstring(T(L"USB 節點回報錯誤 Code ", L"USB node PnP error Code ")) +
+                    std::to_wstring(health_.ios_pnp_problem_code) + L".",
                 true);
             return;
         }
 
         if (!mock_mode && !health_.apple_service_running) {
             AppendLogLine(T(
-                L"[免 iTunes 模式] 未偵測到執行中的 Apple 背景服務，將自動使用內建獨立信任配對引擎（若手機跳出「信任這部電腦」請點選信任）。",
-                L"[iTunes-Free Mode] No active Apple background service detected — built-in standalone trust pairing engine will run automatically."));
+                L"[配對] 使用內建免 iTunes 配對引擎（首次連接請在手機點選「信任」）。",
+                L"[Pairing] Using standalone pairing engine (tap 'Trust' on device if prompted)."));
         }
 
         std::filesystem::path host_exe = base_dir_ / L"ios_vcam_host.exe";
@@ -4273,8 +4250,8 @@ private:
             }
             if (health_.ios_usb == IosUsbState::Unplugged) {
                 AppendLogLine(T(
-                    L"[提示] 目前尚未插入 iPhone，已進入等待連線模式；插上手機並點「信任」後若為首次插入，再點一次「安裝／修復驅動」即可掛載過濾層。",
-                    L"[Tip] No iPhone detected yet — waiting for USB connection. After plugging in and tapping 'Trust', click 'Repair Driver' once if first time."));
+                    L"[提示] 尚未連接裝置，等待 USB 插入中（若為首次連接該裝置，插入後請點一次「修復驅動」）。",
+                    L"[Info] Waiting for USB connection (click 'Repair Driver' once if connecting a new device)."));
             } else {
                 RefreshHealthAndUi(false);
             }
@@ -4301,7 +4278,7 @@ private:
         std::wstring cmd = L"\"" + host_exe.wstring() + L"\" --stop-event " + event_name;
 
         LRESULT res_idx = SendMessageW(combo_res_mode_, CB_GETCURSEL, 0, 0);
-        std::wstring chosen_res_label = T(L"預設自適應上限", L"Default Adaptive Cap");
+        std::wstring chosen_res_label = T(L"預設上限", L"Default Cap");
         if (res_idx >= 0 && static_cast<size_t>(res_idx) < res_options_.size()) {
             cmd += res_options_[static_cast<size_t>(res_idx)].cli_args;
             chosen_res_label = res_options_[static_cast<size_t>(res_idx)].label;
@@ -4365,8 +4342,8 @@ private:
             RecordDiagnosticFault(
                 DiagCode::E503_HostUnexpectedExit,
                 DiagSeverity::Critical,
-                std::wstring(T(L"無法啟動背景擷取引擎 ios_vcam_host.exe（Windows 錯誤碼 ",
-                               L"Failed to launch capture engine ios_vcam_host.exe (Win32 error ")) +
+                std::wstring(T(L"無法啟動 ios_vcam_host.exe（錯誤碼 ",
+                               L"Failed to launch ios_vcam_host.exe (error ")) +
                     std::to_wstring(err) + L").",
                 true);
             return;
@@ -4387,11 +4364,11 @@ private:
 
         AppendLogLine(
             mock_mode
-                ? T(L"=== 已啟動 TJCap 免手機自測模式（彩條 + 48kHz 測試音） ===",
-                    L"=== Started TJCap Mock Test Mode (Color Bars + 48kHz Tone) ===")
-                : (std::wstring(T(L"=== 已啟動 TJCap 有線投影｜本次鎖定選項：",
-                                  L"=== Started TJCap Wired Capture | Locked Option: ")) +
-                   chosen_res_label + L" ==="));
+                ? T(L"[啟動] 測試畫面模式（彩條 + 48kHz 測試音）",
+                    L"[Start] Test pattern mode (Color Bars + 48kHz Tone)")
+                : (std::wstring(T(L"[啟動] 有線擷取（解析度：",
+                                  L"[Start] Wired capture (Resolution: ")) +
+                   chosen_res_label + L")"));
 
         if (log_reader_thread_.joinable()) {
             log_reader_thread_.join();
@@ -4480,28 +4457,28 @@ private:
 
     void ShowAndCopyObsGuide() {
         const wchar_t* guide = T(
-            L"【TJCap for iOS — OBS Studio 滿版自適應比例設定步驟】\r\n\r\n"
-            L"1. 先在本控制台插上手機（自動辨識 USB 速率並開放最大解析度選項），選好解析度後點擊「智慧一鍵啟動」。\r\n"
-            L"   💡 若只想把電腦當 iPhone/iPad 外接大螢幕，直接點右下角「🖥 獨立大視窗」（按 F11 全螢幕、F12 原畫質截圖），完全不必開 OBS！\r\n"
-            L"2. 開啟 OBS Studio，新增「視訊擷取裝置」➔ 選擇：TJCap for iOS (Video)\r\n"
-            L"3.「解析度/FPS 類型」保持「裝置預設值」：OBS 會自動抓到您鎖定的 iPhone/iPad 原生比例（滿版零黑邊）！\r\n"
-            L"   （若您先開了 OBS 才連手機，只要在 OBS 來源點一下「停用 ➔ 啟用」就會自動刷新成原生比例）\r\n"
-            L"4. 往下捲動到底部勾選「使用自訂音訊裝置」➔ 選擇：TJCap for iOS (Audio)\r\n\r\n"
-            L"（裝置名稱已複製到剪貼簿：TJCap for iOS (Video)）",
-            L"[TJCap for iOS — OBS Studio Native Aspect Ratio Setup Guide]\r\n\r\n"
-            L"1. Plug in your iPhone/iPad here (USB speed & resolution tiers auto-detect), pick a max resolution, and click 'Smart Start'.\r\n"
-            L"   💡 Tip: To use your PC purely as a low-latency external monitor, click '🖥 Popout View' (F11 Fullscreen, F12 Screenshot) — no OBS needed!\r\n"
-            L"2. In OBS Studio, add a 'Video Capture Device' -> select: TJCap for iOS (Video)\r\n"
-            L"3. Leave 'Resolution/FPS Type' on 'Device Default' so OBS automatically adapts to your device's exact native aspect ratio (zero black bars).\r\n"
-            L"   (If OBS was opened before plugging in, click Deactivate -> Activate once to refresh.)\r\n"
-            L"4. Scroll down and check 'Use custom audio device' -> select: TJCap for iOS (Audio)\r\n\r\n"
-            L"(Device name copied to clipboard: TJCap for iOS (Video))");
+            L"OBS Studio 設定步驟：\r\n\r\n"
+            L"1. 於本程式連接裝置並點擊「開始擷取」。\r\n"
+            L"   （若僅需外接螢幕顯示，點右下角「獨立視窗」按 F11 即可，無須開啟 OBS）\r\n"
+            L"2. 在 OBS 新增「視訊擷取裝置」-> 選擇 TJCap for iOS (Video)。\r\n"
+            L"3.「解析度/FPS 類型」維持「裝置預設值」，即會自動套用裝置原始比例。\r\n"
+            L"   （若先開啟 OBS 才啟動擷取，在來源按一次「停用 -> 啟用」即可更新比例）\r\n"
+            L"4. 捲動至底部勾選「使用自訂音訊裝置」-> 選擇 TJCap for iOS (Audio)。\r\n\r\n"
+            L"已複製裝置名稱至剪貼簿：TJCap for iOS (Video)",
+            L"OBS Studio Setup:\r\n\r\n"
+            L"1. Connect your device here and click 'Start Capture'.\r\n"
+            L"   (For standalone viewing without OBS, click 'Popout' and press F11.)\r\n"
+            L"2. In OBS, add a 'Video Capture Device' -> select TJCap for iOS (Video).\r\n"
+            L"3. Keep 'Resolution/FPS Type' on 'Device Default' for native aspect ratio.\r\n"
+            L"   (If OBS was opened beforehand, click Deactivate -> Activate once.)\r\n"
+            L"4. Check 'Use custom audio device' at the bottom -> select TJCap for iOS (Audio).\r\n\r\n"
+            L"Copied to clipboard: TJCap for iOS (Video)");
 
         CopyWideTextToClipboard(hwnd_, L"TJCap for iOS (Video)");
         MessageBoxW(
             hwnd_,
             guide,
-            T(L"TJCap for iOS — OBS 設定教學", L"TJCap for iOS — OBS Setup Guide"),
+            T(L"TJCap for iOS — OBS 設定", L"TJCap for iOS — OBS Setup"),
             MB_ICONINFORMATION | MB_OK);
     }
 
@@ -4525,8 +4502,8 @@ private:
                 }
             });
         if (dlg.RunModal()) {
-            AppendLogLine(T(L"[軟體更新] 已啟動自動更新程序，正在關閉目前視窗以完成替換...",
-                            L"[Updater] Update launcher started — closing window to apply update..."));
+            AppendLogLine(T(L"[更新] 已啟動更新程序，正在關閉視窗...",
+                            L"[Update] Updater launched — closing window..."));
             PostMessageW(hwnd_, WM_CLOSE, 0, 0);
         }
     }
@@ -4536,10 +4513,10 @@ private:
             return;
         }
         if (manual_trigger) {
-            SetWindowTextW(btn_update_, T(L"⏳ 檢查中...", L"⏳ Checking..."));
+            SetWindowTextW(btn_update_, T(L"檢查中...", L"Checking..."));
             EnableWindow(btn_update_, FALSE);
-            AppendLogLine(T(L"[更新檢查] 正在連線至 GitHub Releases API 檢查最新版本...",
-                            L"[Updater] Checking GitHub Releases API for latest version..."));
+            AppendLogLine(T(L"[更新] 正在檢查 GitHub Releases 最新版本...",
+                            L"[Update] Checking GitHub Releases..."));
         }
 
         if (update_check_thread_.joinable()) {
@@ -4574,20 +4551,20 @@ private:
 
         if (!res.ok) {
             std::wstring restore_lbl = cached_update_.update_available
-                                           ? (std::wstring(T(L"⬆️ 升級 ", L"⬆️ Update ")) +
+                                           ? (std::wstring(T(L"升級 ", L"Update ")) +
                                               Utf8ToWide(cached_update_.latest.tag_name))
-                                           : std::wstring(T(L"🔄 檢查更新", L"🔄 Updates"));
+                                           : std::wstring(T(L"檢查更新", L"Check Update"));
             SetWindowTextW(btn_update_, restore_lbl.c_str());
 
             if (manual_trigger) {
                 std::wstring werr = Utf8ToWide(res.error_message);
-                AppendLogLine(std::wstring(T(L"[更新檢查失敗] ", L"[Update Check Failed] ")) + werr);
+                AppendLogLine(std::wstring(T(L"[更新失敗] ", L"[Update Error] ")) + werr);
                 std::wstring prompt =
-                    std::wstring(T(L"無法從 GitHub Releases API 取得版本資訊：\r\n",
-                                   L"Failed to query GitHub Releases API:\r\n")) +
+                    std::wstring(T(L"無法取得 GitHub Releases 版本資訊：\r\n",
+                                   L"Failed to query GitHub Releases:\r\n")) +
                     werr +
-                    T(L"\r\n\r\n是否直接以瀏覽器開啟 GitHub Releases 發布頁面查看？",
-                      L"\r\n\r\nOpen the GitHub Releases page in your browser instead?");
+                    T(L"\r\n\r\n是否開啟 GitHub Releases 網頁查看？",
+                      L"\r\n\r\nOpen GitHub Releases in your browser instead?");
                 if (MessageBoxW(
                         hwnd_,
                         prompt.c_str(),
@@ -4607,31 +4584,29 @@ private:
 
         cached_update_ = res;
         if (!res.update_available) {
-            SetWindowTextW(btn_update_, T(L"🔄 檢查更新", L"🔄 Updates"));
+            SetWindowTextW(btn_update_, T(L"檢查更新", L"Check Update"));
             SetModernButtonVariant(btn_update_, ModernBtnVariant::Secondary);
             InvalidateRect(hwnd_, &banner_rect_, FALSE);
             AppendLogLine(
-                std::wstring(T(L"[更新檢查] 目前已是最新版本 (v", L"[Updater] You are up to date (v")) +
-                IOS_VCAM_VER_DISPLAY_WSTR +
-                T(L"，GitHub 最新發布：", L", GitHub latest: ") +
-                Utf8ToWide(res.latest.tag_name) + L").");
+                std::wstring(T(L"[更新] 目前已是最新版本 (v", L"[Update] Up to date (v")) +
+                IOS_VCAM_VER_DISPLAY_WSTR + L").");
 
             if (manual_trigger) {
                 std::wstring msg =
-                    std::wstring(T(L"您目前使用的 TJCap for iOS v", L"TJCap for iOS v")) +
+                    std::wstring(T(L"目前版本 v", L"Current version v")) +
                     IOS_VCAM_VER_DISPLAY_WSTR +
-                    T(L" 已是最新版本！\r\n\r\n• GitHub 最新版本：", L" is already the latest version!\r\n\r\n• Latest on GitHub: ") +
+                    T(L" 已是最新版本。\r\n\r\n• GitHub 最新版本：", L" is up to date.\r\n\r\n• Latest on GitHub: ") +
                     Utf8ToWide(res.latest.tag_name) + L"\r\n" +
                     (res.latest.published_at.empty()
                          ? L""
                          : (std::wstring(T(L"• 發布時間：", L"• Published: ")) +
                             Utf8ToWide(res.latest.published_at) + L"\r\n")) +
-                    T(L"\r\n是否開啟 GitHub Releases 網頁查看完整歷史更新日誌？",
-                      L"\r\nOpen GitHub Releases in your browser to view the full changelog?");
+                    T(L"\r\n是否開啟 GitHub Releases 網頁查看更新紀錄？",
+                      L"\r\nOpen GitHub Releases in your browser?");
                 if (MessageBoxW(
                         hwnd_,
                         msg.c_str(),
-                        T(L"已是最新版本", L"Up to Date"),
+                        T(L"檢查更新", L"Up to Date"),
                         MB_ICONINFORMATION | MB_YESNO) == IDYES) {
                     OpenSafeGitHubWebUrl(hwnd_, res.latest.html_url);
                 }
@@ -4639,16 +4614,16 @@ private:
             return;
         }
 
-        std::wstring up_lbl = std::wstring(T(L"⬆️ 升級 ", L"⬆️ Update ")) + Utf8ToWide(res.latest.tag_name);
+        std::wstring up_lbl = std::wstring(T(L"升級 ", L"Update ")) + Utf8ToWide(res.latest.tag_name);
         SetWindowTextW(btn_update_, up_lbl.c_str());
         SetModernButtonVariant(btn_update_, ModernBtnVariant::AccentTint);
         InvalidateRect(hwnd_, &banner_rect_, FALSE);
         AppendLogLine(
-            std::wstring(T(L"[發現新版本] 🎉 GitHub 已發布 TJCap for iOS ",
-                           L"[Update Available] 🎉 TJCap for iOS ")) +
+            std::wstring(T(L"[更新] 發現新版本 ",
+                           L"[Update] New release ")) +
             Utf8ToWide(res.latest.tag_name) +
-            T(L"！點擊「", L" is available! Click '") + up_lbl +
-            T(L"」即可檢視更新日誌並一鍵自動升級。", L"' to view release notes and auto-upgrade."));
+            T(L"，點擊「", L" available — click '") + up_lbl +
+            T(L"」可下載升級。", L"' to install."));
 
         if (manual_trigger && !host_running_.load(std::memory_order_acquire)) {
             OpenUpdateDialog(cached_update_);
@@ -4783,8 +4758,8 @@ private:
             };
             DrawTextW(
                 hdc,
-                T(L"⚙ 擷取畫質上限（依 USB 速率自動開放選項）、音訊與語言設定",
-                  L"⚙ Capture Resolution Ceiling (Auto-Gated by USB Speed), Audio & Language"),
+                T(L"擷取、音訊與介面設定",
+                  L"Capture, Audio & Interface"),
                 -1,
                 &hdr_rc,
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -4853,11 +4828,11 @@ private:
         // --- Card 0: Real-time FPS + Shaded Sparkline ---
         COLORREF fps_col = StudioTheme::kTextMuted;
         std::wstring fps_val = L"--.- fps";
-        std::wstring fps_sub = T(L"目標 60fps 低抖動輸出", L"Target 60fps low-jitter");
+        std::wstring fps_sub = T(L"目標 60fps 輸出", L"Target 60fps output");
         if (s.waiting_first_frame) {
             fps_col = RGB(251, 191, 36);
             fps_val = T(L"等待中...", L"Waiting...");
-            fps_sub = T(L"等待手機傳送首張影格", L"Waiting for first frame");
+            fps_sub = T(L"等待首張影格輸入", L"Waiting for first frame");
         } else if (streaming) {
             wchar_t vbuf[48] = {0};
             std::swprintf(vbuf, 48, L"%.1f fps", s.fps);
@@ -4886,7 +4861,7 @@ private:
             SelectObject(mem_dc, font_small_);
             SetTextColor(mem_dc, StudioTheme::kTextSecondary);
             RECT hdr_rc{crc.left + pad_x, Scale(8, dpi), crc.right - Scale(64, dpi), Scale(25, dpi)};
-            DrawTextW(mem_dc, T(L"🎞 即時幀率", L"🎞 Live FPS"), -1, &hdr_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            DrawTextW(mem_dc, T(L"即時幀率", L"Frame Rate"), -1, &hdr_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
             RECT spk_rc{crc.right - Scale(60, dpi), Scale(8, dpi), crc.right - Scale(10, dpi), Scale(25, dpi)};
             DrawSparklineGdi(mem_dc, spk_rc, fps_history_, 65.0, fps_col);
@@ -4905,10 +4880,10 @@ private:
         // --- Card 1: Real-time Bitrate Mbps + Shaded Sparkline ---
         COLORREF mbps_col = streaming ? RGB(56, 189, 248) : StudioTheme::kTextMuted;
         std::wstring mbps_val = L"--.- Mbps";
-        std::wstring mbps_sub = T(L"USB 動態高畫質 H.264", L"Dynamic USB H.264 stream");
+        std::wstring mbps_sub = T(L"USB H.264 串流", L"USB H.264 stream");
         if (s.waiting_first_frame) {
             mbps_val = L"0.0 Mbps";
-            mbps_sub = T(L"握手協調串流通道中", L"Negotiating USB stream");
+            mbps_sub = T(L"通道交握中", L"Negotiating stream");
         } else if (streaming) {
             wchar_t vbuf[48] = {0};
             std::swprintf(vbuf, 48, L"%.1f Mbps", s.bitrate_mbps);
@@ -4929,7 +4904,7 @@ private:
             SelectObject(mem_dc, font_small_);
             SetTextColor(mem_dc, StudioTheme::kTextSecondary);
             RECT hdr_rc{crc.left + pad_x, Scale(8, dpi), crc.right - Scale(64, dpi), Scale(25, dpi)};
-            DrawTextW(mem_dc, T(L"📡 傳輸碼率", L"📡 Bitrate"), -1, &hdr_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            DrawTextW(mem_dc, T(L"傳輸碼率", L"Bitrate"), -1, &hdr_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
             RECT spk_rc{crc.right - Scale(60, dpi), Scale(8, dpi), crc.right - Scale(10, dpi), Scale(25, dpi)};
             double spk_max = std::max(12.0, s.peak_bitrate_mbps * 1.15);
@@ -4966,7 +4941,7 @@ private:
             std::swprintf(
                 sbuf,
                 96,
-                en ? L"Dec %.1fms | 60fps %d%%" : L"純解碼 %.1fms ｜ 60幀 %d%%",
+                en ? L"Dec %.1fms | 60fps %d%%" : L"解碼 %.1fms ｜ 60幀 %d%%",
                 s.decode_latency_ms,
                 budget_pct);
             lat_sub = sbuf;
@@ -4977,11 +4952,11 @@ private:
             SelectObject(mem_dc, font_small_);
             SetTextColor(mem_dc, StudioTheme::kTextSecondary);
             RECT hdr_rc{crc.left + pad_x, Scale(8, dpi), crc.right - Scale(66, dpi), Scale(25, dpi)};
-            DrawTextW(mem_dc, T(L"⚡ 解碼延遲", L"⚡ Latency"), -1, &hdr_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            DrawTextW(mem_dc, T(L"管線延遲", L"Latency"), -1, &hdr_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
             if (streaming) {
                 const wchar_t* eng_txt = s.mock_source
-                                             ? T(L"自測", L"Mock")
+                                             ? T(L"測試", L"Test")
                                              : (s.hw_accelerated ? L"D3D11VA" : T(L"CPU軟解", L"CPU SW"));
                 COLORREF pill_bg = s.mock_source
                                        ? RGB(14, 54, 78)
@@ -5008,29 +4983,29 @@ private:
 
         // --- Card 3: Overall Stream Health Grade, Fault Alert & Click-to-Diagnose ---
         COLORREF grd_col = StudioTheme::kTextSecondary;
-        std::wstring grd_val = T(L"⚪ 待機未啟動", L"⚪ Idle / Standby");
-        std::wstring grd_sub = T(L"點擊開啟 9 項環境與權限自檢", L"Click for 9-point self-check");
+        std::wstring grd_val = T(L"● 待機", L"● Idle");
+        std::wstring grd_sub = T(L"點擊開啟環境檢查", L"Click for diagnostics");
         switch (s.grade) {
             case StreamHealthGrade::Excellent:
                 grd_col = RGB(74, 222, 128);
                 grd_val = s.mock_source
-                              ? T(L"🟢 極佳 (自測)", L"🟢 Optimal (Mock)")
-                              : T(L"🟢 極佳 · 低延遲", L"🟢 Optimal · Low Lag");
+                              ? T(L"● 正常 (測試)", L"● Normal (Test)")
+                              : T(L"● 正常 · 低延遲", L"● Normal · Low Lag");
                 break;
             case StreamHealthGrade::StaticVfr:
                 grd_col = RGB(96, 165, 250);
-                grd_val = T(L"🔵 靜態省電 VFR", L"🔵 Static Idle VFR");
+                grd_val = T(L"● 靜態省電 VFR", L"● Static VFR");
                 break;
             case StreamHealthGrade::Warning:
                 grd_col = RGB(251, 191, 36);
                 grd_val = (s.pipeline_latency_ms > 14.0 || s.decode_latency_ms > 12.0)
-                              ? T(L"🟡 解碼負載偏高", L"🟡 High Decode Load")
-                              : T(L"🟡 幀率/頻寬受限", L"🟡 FPS / BW Limited");
+                              ? T(L"● 解碼負載偏高", L"● High Decode Load")
+                              : T(L"● 幀率/頻寬受限", L"● FPS / BW Limited");
                 break;
             case StreamHealthGrade::WaitingStream:
                 grd_col = RGB(251, 191, 36);
-                grd_val = T(L"⏳ 等待手機訊號", L"⏳ Waiting for iOS");
-                grd_sub = T(L"請解鎖手機並點信任電腦", L"Unlock & tap Trust on phone");
+                grd_val = T(L"● 等待訊號", L"● Waiting Signal");
+                grd_sub = T(L"請解鎖手機並點選信任", L"Unlock & tap Trust on phone");
                 break;
             case StreamHealthGrade::Idle:
             default:
@@ -5068,10 +5043,10 @@ private:
                               ? RGB(248, 113, 113)
                               : RGB(251, 191, 36);
                 grd_val = std::wstring((latest_f.severity >= DiagSeverity::Error)
-                                           ? T(L"❌ 錯誤 ", L"❌ Error ")
-                                           : T(L"⚠️ 異常 ", L"⚠️ Alert ")) +
+                                           ? T(L"● 錯誤 ", L"● Error ")
+                                           : T(L"● 提示 ", L"● Notice ")) +
                           Utf8ToWide(fspec.code_str);
-                grd_sub = T(L"點擊開啟診斷中心查看解法", L"Click to view fix & report");
+                grd_sub = T(L"點擊查看處理方式", L"Click to view fix");
             }
         }
 
@@ -5083,7 +5058,7 @@ private:
             RECT hdr_rc{crc.left + pad_x, Scale(8, dpi), crc.right - pad_x, Scale(25, dpi)};
             DrawTextW(
                 mem_dc,
-                T(L"🩺 健康度診斷 (點擊自檢)", L"🩺 Health (Click Diag)"),
+                T(L"串流狀態 (點擊診斷)", L"Status (Click Diag)"),
                 -1,
                 &hdr_rc,
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -5140,13 +5115,13 @@ private:
         }
 
         std::wstring idle_title = inline_preview_enabled_
-                                      ? T(L"🎬 低負載即時預覽待命中", L"🎬 Low-Load Live Preview Standby")
-                                      : T(L"⏸ 已暫停內建預覽（0% 額外負載）", L"⏸ Inline Preview Paused (0% Extra Load)");
+                                      ? T(L"預覽待命中", L"Preview Standby")
+                                      : T(L"已暫停內建預覽", L"Preview Paused");
         std::wstring idle_sub = inline_preview_enabled_
-                                    ? T(L"啟動投影後自動顯示（雙擊畫面開啟大視窗）",
-                                        L"Auto-starts with capture (Double-click to pop out)")
-                                    : T(L"OBS 虛擬擷取卡與「📸 原畫質截圖」仍正常運作",
-                                        L"OBS virtual camera & F12 Snapshot remain active");
+                                    ? T(L"啟動擷取後顯示（雙擊開啟獨立視窗）",
+                                        L"Starts with capture (Double-click to pop out)")
+                                    : T(L"OBS 擷取卡與 F12 原圖截圖仍維持運作",
+                                        L"OBS output & F12 Screenshot remain active");
 
         DrawPreviewCanvasGdi(
             hdc,
@@ -5174,13 +5149,13 @@ private:
         uint32_t w = 0, h = 0;
         if (!preview_shm_.CaptureLatestFullResBGRA32(full_bgra, w, h)) {
             AppendLogLine(T(
-                L"[截圖提示] 目前尚無擷取畫面，請先點擊「🚀 智慧一鍵啟動」或「🧪 免手機自測」後再截圖。",
-                L"[Screenshot] No active video frame yet. Click 'Smart Start' or 'Mock Test' first."));
+                L"[截圖] 尚無擷取畫面，請先啟動擷取。",
+                L"[Screenshot] No active video frame yet."));
             if (live_monitor_ && source_hwnd == live_monitor_->Hwnd()) {
                 live_monitor_->ShowToast(
-                    T(L"⚠️ 尚無投影訊號可截圖，請先啟動投影", L"⚠️ No live signal to capture yet"), 2200);
+                    T(L"尚無視訊訊號可截圖", L"No active video signal"), 2200);
             } else {
-                ShowInlineToast(T(L"⚠️ 尚無投影訊號可截圖", L"⚠️ No live signal yet"), 2200);
+                ShowInlineToast(T(L"尚無視訊訊號可截圖", L"No active video signal"), 2200);
             }
             return;
         }
@@ -5195,26 +5170,26 @@ private:
 
         if (png_ok) {
             std::wstring toast =
-                std::wstring(T(L"📸 已截圖 ", L"📸 Captured ")) + std::to_wstring(w) + L"×" + std::to_wstring(h) +
-                (clip_ok ? T(L" (PNG + 已複製剪貼簿)", L" (PNG + Clipboard)")
-                         : T(L" (已存 PNG)", L" (PNG Saved)"));
+                std::wstring(T(L"已截圖 ", L"Saved ")) + std::to_wstring(w) + L"×" + std::to_wstring(h) +
+                (clip_ok ? T(L" (PNG + 剪貼簿)", L" (PNG + Clipboard)")
+                         : T(L" (PNG)", L" (PNG)"));
             ShowInlineToast(toast, 2500);
             if (live_monitor_ && live_monitor_->IsOpen()) {
                 live_monitor_->ShowToast(toast, 2500);
             }
             AppendLogLine(
-                std::wstring(T(L"[原畫質截圖] 📸 已儲存 1:1 無損 PNG (",
-                               L"[Screenshot] 📸 Saved 1:1 lossless PNG (")) +
+                std::wstring(T(L"[截圖] 已儲存 PNG (",
+                               L"[Screenshot] Saved PNG (")) +
                 std::to_wstring(w) + L"×" + std::to_wstring(h) + L")" +
-                (clip_ok ? T(L" 並複製至剪貼簿 (可直接 Ctrl+V 貼上)", L" & copied to clipboard (Ctrl+V ready)") : L"") +
+                (clip_ok ? T(L" 並複製至剪貼簿", L" & copied to clipboard") : L"") +
                 L": " + png_path.wstring());
         } else {
             AppendLogLine(
-                std::wstring(T(L"[截圖失敗] 無法寫入 PNG 檔案：", L"[Screenshot Failed] Unable to save PNG: ")) +
+                std::wstring(T(L"[截圖失敗] 無法寫入 PNG：", L"[Screenshot Error] Failed to write PNG: ")) +
                 Utf8ToWide(err));
-            ShowInlineToast(T(L"❌ 截圖儲存失敗", L"❌ Screenshot save failed"), 2500);
+            ShowInlineToast(T(L"截圖儲存失敗", L"Screenshot failed"), 2500);
             if (live_monitor_ && live_monitor_->IsOpen()) {
-                live_monitor_->ShowToast(T(L"❌ 截圖儲存失敗", L"❌ Screenshot save failed"), 2500);
+                live_monitor_->ShowToast(T(L"截圖儲存失敗", L"Screenshot failed"), 2500);
             }
         }
     }
@@ -5428,8 +5403,8 @@ private:
                         lang_ = ResolveEffectiveLanguage(lang_pref_, static_cast<uint16_t>(GetUserDefaultUILanguage()));
                         ApplyLanguageToUi();
                         AppendLogLine(T(
-                            L"[語言設定] 🌐 已切換介面語言為「繁體中文」（設定已自動儲存）。",
-                            L"[Language] 🌐 Interface language switched to English (preference saved)."));
+                            L"[語言] 已切換為繁體中文。",
+                            L"[Language] Switched to English."));
                         return 0;
                     }
                 }
@@ -5463,10 +5438,10 @@ private:
                     }
                     if (id == kIdBtnSmartStart) {
                         if (host_running_.load(std::memory_order_acquire)) {
-                            AppendLogLine(T(L"[操作] 正在停止投影擷取並恢復標準 USB 模式...",
-                                            L"[Action] Stopping capture and restoring normal USB mode..."));
+                            AppendLogLine(T(L"[操作] 正在停止擷取並還原 USB 組態...",
+                                            L"[Action] Stopping capture and restoring USB mode..."));
                             StopHostProcess();
-                            AppendLogLine(T(L"[完成] 已停止投影擷取。", L"[Done] Capture stopped."));
+                            AppendLogLine(T(L"[完成] 已停止擷取。", L"[Done] Capture stopped."));
                         } else {
                             StartHostProcess(false);
                         }
@@ -5475,7 +5450,7 @@ private:
                     if (id == kIdBtnMockTest) {
                         if (host_running_.load(std::memory_order_acquire)) {
                             StopHostProcess();
-                            AppendLogLine(T(L"[完成] 已停止自測訊號。", L"[Done] Mock test signal stopped."));
+                            AppendLogLine(T(L"[完成] 已停止測試畫面。", L"[Done] Test pattern stopped."));
                         } else {
                             StartHostProcess(true);
                         }
@@ -5504,16 +5479,16 @@ private:
                     if (id == kIdBtnUninstall) {
                         if (MessageBoxW(
                                 hwnd_,
-                                T(L"確定要移除 Apple USB 過濾層並反註冊 TJCap for iOS 虛擬擷取卡嗎？",
-                                  L"Remove the Apple USB filter driver and unregister the TJCap for iOS virtual capture card?"),
-                                T(L"確認解除安裝", L"Confirm Uninstall"),
+                                T(L"確定要移除 USB 過濾層並反註冊 TJCap for iOS 虛擬擷取卡嗎？",
+                                  L"Remove the USB filter driver and unregister the TJCap for iOS virtual capture card?"),
+                                T(L"確認移除", L"Confirm Uninstall"),
                                 MB_ICONQUESTION | MB_YESNO) == IDYES) {
                             if (host_running_.load(std::memory_order_acquire)) {
                                 StopHostProcess();
                             }
                             if (RunDriverSetupElevated(L"--uninstall")) {
-                                AppendLogLine(T(L"[完成] 已完整移除驅動過濾層與虛擬擷取卡註冊。",
-                                                L"[Done] Driver filter and virtual capture card removed cleanly."));
+                                AppendLogLine(T(L"[完成] 已移除驅動過濾層與虛擬擷取卡註冊。",
+                                                L"[Done] Driver filter and virtual capture card removed."));
                             }
                         }
                         return 0;

@@ -1,0 +1,28 @@
+{
+  "version": "2.2.0",
+  "description": "Wired 2K+ 60fps iOS USB Virtual Capture Card for Windows 10/11 (No Capture Box, No iTunes, OBS Ready)",
+  "homepage": "https://github.com/joey971018yt/TJCap-for-iOS",
+  "license": "Apache-2.0",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/joey971018yt/TJCap-for-iOS/releases/download/v2.2.0/TJCap-for-iOS-Portable-v2.2.0.zip",
+      "hash": "f0e617a4677746e32c74b29f63d5606ba7e72723dec6cc055f5a86b9f229c20d",
+      "extract_dir": "TJCap-for-iOS"
+    }
+  },
+  "shortcuts": [
+    [
+      "TJCap for iOS.exe",
+      "TJCap for iOS"
+    ]
+  ],
+  "checkver": "github",
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/joey971018yt/TJCap-for-iOS/releases/download/v$version/TJCap-for-iOS-Portable-v$version.zip",
+        "extract_dir": "TJCap-for-iOS"
+      }
+    }
+  }
+}

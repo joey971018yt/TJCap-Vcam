@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+PackageIdentifier: joey971018yt.TJCap-for-iOS
+PackageVersion: 2.2.0
+PackageLocale: en-US
+Publisher: TJCap Project
+PublisherUrl: https://github.com/joey971018yt
+PublisherSupportUrl: https://github.com/joey971018yt/TJCap-for-iOS/issues
+PackageName: TJCap for iOS
+PackageUrl: https://github.com/joey971018yt/TJCap-for-iOS
+License: Apache-2.0
+LicenseUrl: https://github.com/joey971018yt/TJCap-for-iOS/blob/main/LICENSE
+ShortDescription: Wired 2K+ 60fps iOS USB Virtual Capture Card for Windows 10/11 (No Capture Box, No iTunes, OBS Ready).
+Description: >-
+  Turn any USB-C or Lightning cable into an ultra-low-latency 2K+ 60fps iPhone/iPad virtual capture card on Windows 10 & 11.
+  Features a built-in iTunes-free standalone trust pairing engine, D3D11VA hardware H.264 decoding, DirectShow video + 48kHz stereo audio filters for OBS Studio / Discord / Zoom, fullscreen live monitor, and 1:1 lossless screenshots.
+Moniker: tjcap-for-ios
+Tags:
+  - ios
+  - iphone
+  - ipad
+  - capture-card
+  - virtual-camera
+  - screen-mirroring
+  - obs-studio
+  - streaming
+  - directshow
+  - quicktime
+ReleaseNotesUrl: https://github.com/joey971018yt/TJCap-for-iOS/releases/tag/v2.2.0
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

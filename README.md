@@ -1,24 +1,44 @@
 <p align="center">
-  <img src="assets/app_icon.png" width="112" alt="TJCap for iOS App Icon" />
+  <img src="assets/hero_banner.png" width="820" alt="TJCap for iOS — Wired 2K+ 60fps USB Virtual Capture Card for Windows" />
 </p>
 
 <h1 align="center">TJCap for iOS v2.2.0</h1>
 
 <p align="center">
+  <b>繁體中文</b> ｜ <a href="README_EN.md"><b>English Documentation</b></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/joey971018yt/TJCap-for-iOS/releases/latest"><img src="https://img.shields.io/github/v/release/joey971018yt/TJCap-for-iOS?color=2563eb&label=Latest%20Release&logo=github" alt="Latest Release" /></a>
+  <a href="https://github.com/joey971018yt/TJCap-for-iOS/releases"><img src="https://img.shields.io/github/downloads/joey971018yt/TJCap-for-iOS/total?color=10b981&label=Downloads&logo=windows" alt="Total Downloads" /></a>
+  <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20(x64)-0078D4?logo=windows" alt="Windows 10/11 x64" />
+  <img src="https://img.shields.io/badge/C%2B%2B-20%20Native-00599C?logo=cplusplus" alt="C++20 Native" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache-2.0" /></a>
 </p>
 
 <p align="center">
-  <b>Windows 10 / 11 專用 — iPhone / iPad 有線 USB 速率智慧辨識 × 2K+ 原生自適應虛擬擷取卡 App（免裝 iTunes 即插即用 · 深色工作站 UI · USB 防罷工自動回滾 · 繁中 / English 雙語）</b><br/>
-  免實體擷取卡 · <b>免預裝 iTunes / Apple 裝置</b> · 免越獄 · 免裝手機端 App · 免開測試模式 · GPU 異常自動軟解自癒 · 內建 GitHub 一鍵自動更新<br/>
+  <b>一條 USB 傳輸線取代實體擷取盒 — Windows 10 / 11 專用 iPhone / iPad 有線 2K+ 60fps 超低延遲虛擬擷取卡</b><br/>
+  免實體擷取卡 · <b>免預裝 iTunes / Apple 裝置</b> · 免越獄 · 免裝手機 App · D3D11VA 硬體解碼與自動軟解自癒 · 原生直入 OBS / Discord / Zoom<br/>
   <sub>（原 <code>JCast for iOS</code>，自 <code>v2.0.0</code> 起正式更名為 <b>TJCap for iOS</b>）</sub>
 </p>
 
 ---
 
-## 一、下載與安裝（免裝 iTunes！內建自動更新，安裝一次日後即可於 App 內一鍵升級）
+## 🌟 為什麼選擇 TJCap for iOS？（與傳統方案對比）
 
-請直接前往本專案右側的 **[Releases（發布頁面）](../../releases/latest)** 下載：
+| 比較項目 | **TJCap for iOS (開源免費)** | 無線 AirPlay 投屏軟體 | HDMI 實體擷取盒 + 轉接頭 |
+| :--- | :--- | :--- | :--- |
+| **硬體與軟體成本** | **\$0 免費開源 (Apache-2.0)** | 多數需付費訂閱／有浮水印 | 需花費 NT\$1,500 ～ NT\$5,000+ |
+| **畫面延遲與流暢度** | **⚡ 有線 USB 直連 · 60fps (~1.6ms 解碼)** | 易受 Wi-Fi 干擾掉幀、音畫不同步 | 低延遲，但轉接頭發熱且線材繁雜 |
+| **最高畫質與比例** | **💎 最高 2.8K / 3840p 原生比例滿版無黑邊** | 常強制壓縮 1080p 且帶黑邊 | 多鎖定 1080p 16:9（iPad 有大黑邊） |
+| **前置安裝需求** | **🔌 免裝 iTunes、免裝手機端 App** | 需同網域 Wi-Fi / Bonjour | 需購買 Apple Lightning/USB-C 轉 HDMI |
+| **OBS / Discord 整合** | **🎥 原生 DirectShow 雙路視訊 + 48kHz 音訊卡** | 需用「視窗擷取」易露桌面通知 | DirectShow / UVC 擷取 |
+
+---
+
+## 一、下載與安裝（免裝 iTunes！內建自動更新，日後於 App 內一鍵升級）
+
+請直接前往本專案右側的 **[Releases（發布頁面）](https://github.com/joey971018yt/TJCap-for-iOS/releases/latest)** 下載：
 
 1. **📦 正式安裝版 App（最推薦）：`TJCap-for-iOS-Setup-v2.2.0.exe`**
    - 雙擊執行安裝精靈，自動在**桌面**與**開始選單**建立帶有專屬圖示的 **「TJCap for iOS」** App，並自動註冊 DirectShow 虛擬擷取卡與微軟 WHQL 簽章驅動服務（舊版安裝用戶可於 App 內直接一鍵升級並保留設定）。
@@ -63,23 +83,14 @@
 * **`v2.2.0` (2026-11-30)**：新增 **🔌 免裝 iTunes / Apple Devices 內建獨立信任配對引擎**！採用純 Windows 原生 `BCrypt` X.509v3 憑證簽發＋內建 `usbmux` (v1/v2) 與 `lockdownd` 握手核心，全新電腦免裝任何 Apple 軟體即可喚起手機「信任這部電腦」並永久記憶配對；同時具備雙模式自動退讓保護，與已裝 iTunes 的電腦 100% 零衝突共存。
 * **`v2.1.0` (2026-11-29)**：全面升級 **🎨 Midnight Dark Studio 深色工作站 UI**（Win10/11 原生深色標題列與圓角、自繪圓角按鈕／切換開關／深色下拉選單、漸層遙測卡片與暗色彈窗），並完成 **🛡️ 7 項 USB 接口權限與衝突防罷工加固**（攔截 Zadig 驅動自我堆疊、HVCI／Code 39 掛載異常自動回滾 `TJCAP-E205`、嚴格限定一般模式 iOS PID、修正 USB 釋放順序與可中斷連線、單一實例防搶佔、跨權限共享記憶體修正與 9 項系統診斷）。
 * **`v2.0.0` (2026-11-27)**：正式更名為 **「TJCap for iOS」**！全面升級主程式 (`TJCap for iOS.exe`)、安裝包／便攜包、GitHub 專案 (`joey971018yt/TJCap-for-iOS`)、DirectShow 虛擬擷取卡 (`TJCap for iOS (Video)` / `(Audio)`，保留相同 COM `CLSID`)、診斷代碼 (`TJCAP-E101`～`E503`)、截圖資料夾 (`TJCap Screenshots`) 與設定無縫遷移。
-* **`v1.9.0` (2026-11-27)**：新增 **🌐 介面語言設定選項（自動跟隨系統 / 繁體中文 / English）**，支援免重啟即時無縫切換主控制台、健康度儀表板、獨立大視窗 HUD／選單、18 組故障診斷報錯與自動更新視窗，並自動記憶使用者語系偏好。
-* **`v1.8.0` (2026-11-27)**：新增 **🩺 智慧故障偵測與一鍵診斷報錯中心**（涵蓋 `E101`～`E503` 全鏈路錯誤碼解析、8 項環境自檢、**GPU `D3D11VA` 異常自動無縫降級 CPU 軟解自癒**、背景異常結束代碼翻譯，以及**自動隱私脫敏報告複製／匯出／一鍵 GitHub Issue 回報**）。
-* **`v1.7.0` (2026-11-27)**：新增 **📊 四欄式即時串流健康度儀表板（即時 `FPS` 折線圖 / 傳輸碼率 `Mbps` / 微秒級解碼延遲 `ms` / 智慧 VFR 與負載診斷）** 及獨立全螢幕視窗 **`Tab` / `F3` 即時健康度 HUD**。
+* **`v1.9.0` (2026-11-27)**：新增 **🌐 介面語言設定選項（自動跟隨系統 / 繁體中文 / English）**，支援免重啟即時無縫切換主控制台、健康度儀表板、獨立大視窗 HUD／選單、故障診斷報錯與自動更新視窗。
+* **`v1.8.0` (2026-11-27)**：新增 **🩺 智慧故障偵測與一鍵診斷報錯中心**（全鏈路錯誤碼解析、**GPU `D3D11VA` 異常自動無縫降級 CPU 軟解自癒**、**自動隱私脫敏報告複製／匯出／一鍵 GitHub Issue 回報**）。
+* **`v1.7.0` (2026-11-27)**：新增 **📊 四欄式即時串流健康度儀表板（即時 `FPS` 折線圖 / 傳輸碼率 `Mbps` / 微秒級解碼延遲 `ms`）** 及獨立全螢幕視窗 **`Tab` / `F3` 即時健康度 HUD**。
 * **`v1.6.0` (2026-11-26)**：新增 **🎬 內建極低負載即時預覽視窗**、**🖥 獨立可縮放／無邊框全螢幕外接螢幕視窗 (`F11`)** 與 **📸 一鍵 1:1 原畫質 2K+ 無損 PNG 截圖＋自動複製剪貼簿 (`F12`)**。
-* **`v1.5.1` (2026-11-26)**：**Windows 系統安全性全面加固**（防範 DLL 劫持 `CWE-427`、更新器網域白名單與路徑純化、啟用硬體級 `CFG` / `CET Shadow Stack` / 高熵 `ASLR` / `DEP`，並附帶第三方開源授權聲明 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）。
-* **`v1.5.0` (2026-11-26)**：串接 **GitHub Releases API** 內建**一鍵軟體自動更新功能**（支援背景版本檢查、Release Notes 預覽、即時進度條、`SHA-256` 雜湊安全校驗，以及安裝版／便攜版雙模式自動升級）。
-* **`v1.4.0` (2026-11-26)**：更名為 `JCast for iOS` 並新增 **USB 接口速率自動辨識**以分級開放**可選最大傳輸解析度選項**（傳輸期間嚴格鎖定所選解析度，不中途自動變動）。
-* **`v1.3.0` (2026-11-26)**：封裝為正式獨立 **Windows App**（內嵌專屬高解析度多尺寸 App 圖示與版本資訊，發布一鍵安裝檔 `Setup.exe` 與綠色便攜版 `Portable.zip`）。
-* **`v1.2.0` (2026-11-26)**：新增 **2K+ 裝置原生解析度與真實比例自適應**（滿版無黑邊）、控制台畫質比例切換，以及即時 `Mbps` 碼率監控。
-* **`v1.1.0` (2026-11-26)**：新增 **Windows 原生一鍵智慧圖形化控制台**、電腦耳機零延遲音訊監聽選單，並改用微軟官方 Visual Studio (`MSVC`) 原生編譯消除防毒誤報。
-* **`v1.0.0` (2026-11-26)**：初版發布，實作 Apple QuickTime / Valeria (`SubClass 0x2A`) 有線鏡像協定、免測試模式安全 `libusb0` UpperFilter 掛載器、`D3D11VA` 硬體解碼與雙路 DirectShow 視訊＋音訊虛擬擷取卡。
 
 ---
 
-## 五、開源授權 (License)
+## 五、開源授權與致謝 (License & Star)
 
-本專案原始碼採用 **[Apache License 2.0](LICENSE)** 開源授權條款發布（詳見 [LICENSE](LICENSE) 與 [NOTICE](NOTICE)）：
-
-- 您可以自由使用、修改、散布與進行商業應用，只需保留原版權聲明與授權條款，並在修改處標明變更即可；同時包含明確的專利授權與免責聲明。
-- 隨附獨立載入之第三方元件（`libusb-1.0.dll`、`libusb0.sys` / `libusb0.dll`）各依其原開源授權條款獨立授權，請參閱 **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**。
+- 本專案原始碼採用 **[Apache License 2.0](LICENSE)** 開源授權條款發布（詳見 [LICENSE](LICENSE)、[NOTICE](NOTICE) 與 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）。
+- ⭐ **如果 TJCap for iOS 幫您省下了一張擷取卡的費用，歡迎在右上角點一顆 Star 支持專案持續進化，並分享給有需要的實況主與朋友！**

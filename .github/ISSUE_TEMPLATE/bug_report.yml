@@ -1,0 +1,31 @@
+---
+name: 🐞 故障回報 (Bug Report)
+about: 回報連線、USB 驅動、畫面或音訊異常（建議附上診斷中心一鍵複製之脫敏報告）
+title: "[診斷回報] TJCap for iOS — "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感謝您協助改進 **TJCap for iOS**！請在 App 內點擊 **`🩺 診斷報錯` ➔ `📋 複製脫敏報告`**（已自動隱藏您的電腦帳號與手機序號），並貼在下方欄位。
+  - type: input
+    id: device_env
+    attributes:
+      label: 📱 手機型號、iOS 版本與線材類型 (Device, iOS & Cable)
+      placeholder: "例如：iPhone 16 Pro Max (iOS 18.2) / 原廠 USB-C 3.2 線插主機板後方"
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: 📝 問題發生步驟說明 (What happened?)
+      placeholder: "請簡述您操作到哪一步時遇到什麼現象..."
+    validations:
+      required: true
+  - type: textarea
+    id: diag_report
+    attributes:
+      label: 🩺 系統診斷脫敏報告 (Paste Redacted Diagnostic Report Here)
+      description: "請直接按 Ctrl + V 貼上從 App 內複製的診斷報告"
+      render: text
+---

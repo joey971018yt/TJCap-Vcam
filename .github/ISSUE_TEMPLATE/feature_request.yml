@@ -1,0 +1,19 @@
+---
+name: 💡 功能建議 (Feature Request)
+about: 許願新功能、串流選項或介面改進建議
+title: "[功能建議] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: ✨ 您希望新增什麼功能或改進？ (Proposed Feature)
+      placeholder: "例如：支援快捷鍵靜音、OBS 場景連動、特定解析度預設..."
+    validations:
+      required: true
+  - type: textarea
+    id: use_case
+    attributes:
+      label: 🎯 使用情境說明 (Use Case)
+      placeholder: "這個功能在您的直播、錄影或日常使用中會如何幫助您？"
+---

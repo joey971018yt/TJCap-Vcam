@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ios_usb_vcam VERSION 2.2.1 LANGUAGES CXX)
+project(ios_usb_vcam VERSION 2.2.2 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -36,7 +36,9 @@ add_library(ios_vcam_core STATIC
 target_include_directories(ios_vcam_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
-if(UNIX AND NOT APPLE)
+if(WIN32)
+    target_link_libraries(ios_vcam_core PUBLIC bcrypt crypt32 ncrypt secur32 advapi32 shell32)
+elseif(UNIX AND NOT APPLE)
     target_link_libraries(ios_vcam_core PUBLIC pthread rt)
 endif()
 

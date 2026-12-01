@@ -4,6 +4,7 @@
 #include "ios_vcam/diagnostics.h"
 #include "ios_vcam/dshow_guids.h"
 #include "ios_vcam/image_convert.h"
+#include "ios_vcam/ios_standalone_pair.h"
 #include "ios_vcam/screenshot_util.h"
 #include "ios_vcam/shared_ipc.h"
 #include "ios_vcam/usb_ios_transport.h"
@@ -792,6 +793,8 @@ SystemHealth ProbeSystemHealth(const std::filesystem::path& base_dir) {
         RegCloseKey(hKey);
     }
 
+    h.apple_service_running = IsAppleMobileDeviceServiceRunning();
+
     SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, GENERIC_READ);
     if (scm) {
         SC_HANDLE svc = OpenServiceW(scm, L"libusb0", SERVICE_QUERY_CONFIG);
@@ -802,6 +805,7 @@ SystemHealth ProbeSystemHealth(const std::filesystem::path& base_dir) {
 
         const wchar_t* kAppleServices[] = {
             L"Apple Mobile Device Service",
+            L"AppleMobileDeviceService",
             L"usbaapl64",
             L"AppleKmdfFilter",
             L"AppleLowerFilter",
@@ -810,14 +814,13 @@ SystemHealth ProbeSystemHealth(const std::filesystem::path& base_dir) {
             SC_HANDLE asvc = OpenServiceW(scm, asvc_name, SERVICE_QUERY_STATUS);
             if (asvc) {
                 h.apple_service_installed = true;
-                SERVICE_STATUS ss{};
-                if (QueryServiceStatus(asvc, &ss) && ss.dwCurrentState == SERVICE_RUNNING) {
-                    h.apple_service_running = true;
-                }
                 CloseServiceHandle(asvc);
             }
         }
         CloseServiceHandle(scm);
+    }
+    if (h.apple_service_running) {
+        h.apple_service_installed = true;
     }
 
     HDEVINFO dev_info = SetupDiGetClassDevsW(nullptr, L"USB", nullptr, DIGCF_ALLCLASSES | DIGCF_PRESENT);

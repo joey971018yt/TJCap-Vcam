@@ -35,6 +35,10 @@ struct IosPairRecord {
                !root_certificate_pem.empty();
     }
 
+    bool HasHostPrivateKey() const {
+        return !host_private_key_pem.empty();
+    }
+
     // Builds the public-only dictionary sent inside lockdownd Request="Pair" -> PairRecord
     LockdownPlistDict ToRequestPlistDict() const;
 
@@ -52,6 +56,10 @@ bool ParseRsaPublicKeyFromPem(
 
 std::vector<uint8_t> EncodePkcs1RsaPublicKeyDer(const RsaPublicKeyComponents& pub);
 std::vector<uint8_t> WrapDerAsPem(std::span<const uint8_t> der, std::string_view label);
+
+// Normalizes 24-hex-character modern iOS USB serial descriptors (e.g. "00008110001A2B3C4D5E6F70")
+// into standard Apple UDID format ("00008110-001A2B3C4D5E6F70"), matching usbmuxd usb.c.
+std::string NormalizeUsbSerialToUdid(std::string_view raw_serial);
 
 // Builds a signed X.509v3 DER certificate using a caller-supplied SHA-256 PKCS#1 v1.5 signing callback.
 using RsaSha256SignCallback = std::function<bool(std::span<const uint8_t> tbs_der, std::vector<uint8_t>& out_sig)>;

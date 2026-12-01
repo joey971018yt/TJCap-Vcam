@@ -1,11 +1,11 @@
 {
-  "version": "2.2.0",
+  "version": "2.2.2",
   "description": "Wired USB virtual capture card for iPhone and iPad on Windows 10/11",
   "homepage": "https://github.com/joey971018yt/TJCap-for-iOS",
   "license": "Apache-2.0",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/joey971018yt/TJCap-for-iOS/releases/download/v2.2.0/TJCap-for-iOS-Portable-v2.2.0.zip",
+      "url": "https://github.com/joey971018yt/TJCap-for-iOS/releases/download/v2.2.2/TJCap-for-iOS-Portable-v2.2.2.zip",
       "hash": "92efd05fad385f17edd1fd1db64ca5326f204c9c52e022e453e83a4826337648",
       "extract_dir": "TJCap-for-iOS"
     }

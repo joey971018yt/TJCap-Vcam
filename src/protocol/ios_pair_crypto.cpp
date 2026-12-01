@@ -335,7 +335,7 @@ std::string GenerateRandomUuidUpper() {
     return std::string(buf);
 }
 
-std::string SanitizeUdidFilename(std::string_view udid) {
+std::string SanitizeRawUdidChars(std::string_view udid) {
     std::string clean;
     clean.reserve(udid.size());
     for (char c : udid) {
@@ -345,6 +345,31 @@ std::string SanitizeUdidFilename(std::string_view udid) {
         }
     }
     return clean;
+}
+
+}  // namespace
+
+std::string NormalizeUsbSerialToUdid(std::string_view raw_serial) {
+    std::string clean = SanitizeRawUdidChars(raw_serial);
+    if (clean.size() == 24U) {
+        bool all_hex = true;
+        for (char c : clean) {
+            if (!std::isxdigit(static_cast<unsigned char>(c))) {
+                all_hex = false;
+                break;
+            }
+        }
+        if (all_hex) {
+            return clean.substr(0, 8) + "-" + clean.substr(8);
+        }
+    }
+    return clean;
+}
+
+namespace {
+
+std::string SanitizeUdidFilename(std::string_view udid) {
+    return NormalizeUsbSerialToUdid(udid);
 }
 
 #ifdef _WIN32
@@ -847,6 +872,7 @@ std::string LoadOrCreatePersistentSystemBuid() {
 
 std::optional<IosPairRecord> LoadCachedPairRecordForUdid(std::string_view udid) {
     std::string clean_udid = SanitizeUdidFilename(udid);
+    std::string raw_clean = SanitizeRawUdidChars(udid);
     if (clean_udid.empty()) return std::nullopt;
 
     auto try_load_file = [](const std::filesystem::path& p) -> std::optional<IosPairRecord> {
@@ -857,23 +883,37 @@ std::optional<IosPairRecord> LoadCachedPairRecordForUdid(std::string_view udid) 
         std::string xml((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
         auto dict = ParseLockdownXmlPlist(xml);
         if (!dict) return std::nullopt;
-        return IosPairRecord::FromPlistDict(*dict);
+        auto rec = IosPairRecord::FromPlistDict(*dict);
+        if (rec && !rec->HasHostPrivateKey()) {
+            return std::nullopt;
+        }
+        return rec;
     };
 
     // 1. Check TJCap's own user-scoped pairing store first
-    if (auto rec = try_load_file(GetStandalonePairingDir() / (clean_udid + ".plist"))) {
+    std::filesystem::path standalone_dir = GetStandalonePairingDir();
+    if (auto rec = try_load_file(standalone_dir / (clean_udid + ".plist"))) {
         return rec;
+    }
+    if (!raw_clean.empty() && raw_clean != clean_udid) {
+        if (auto rec = try_load_file(standalone_dir / (raw_clean + ".plist"))) {
+            return rec;
+        }
     }
 
 #ifdef _WIN32
     // 2. Read-only fallback: check %ALLUSERSPROFILE%\Apple\Lockdown\<UDID>.plist if the user ever paired earlier
     PWSTR prog_data = nullptr;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_ProgramData, 0, nullptr, &prog_data)) && prog_data) {
-        std::filesystem::path apple_rec =
-            std::filesystem::path(prog_data) / L"Apple" / L"Lockdown" / (clean_udid + ".plist");
+        std::filesystem::path lockdown_dir = std::filesystem::path(prog_data) / L"Apple" / L"Lockdown";
         CoTaskMemFree(prog_data);
-        if (auto rec = try_load_file(apple_rec)) {
+        if (auto rec = try_load_file(lockdown_dir / (clean_udid + ".plist"))) {
             return rec;
+        }
+        if (!raw_clean.empty() && raw_clean != clean_udid) {
+            if (auto rec = try_load_file(lockdown_dir / (raw_clean + ".plist"))) {
+                return rec;
+            }
         }
     }
 #endif
@@ -904,9 +944,14 @@ bool SaveCachedPairRecordForUdid(std::string_view udid, const IosPairRecord& rec
 
 void DeleteCachedPairRecordForUdid(std::string_view udid) {
     std::string clean_udid = SanitizeUdidFilename(udid);
+    std::string raw_clean = SanitizeRawUdidChars(udid);
     if (clean_udid.empty()) return;
     std::error_code ec;
-    std::filesystem::remove(GetStandalonePairingDir() / (clean_udid + ".plist"), ec);
+    std::filesystem::path dir = GetStandalonePairingDir();
+    std::filesystem::remove(dir / (clean_udid + ".plist"), ec);
+    if (!raw_clean.empty() && raw_clean != clean_udid) {
+        std::filesystem::remove(dir / (raw_clean + ".plist"), ec);
+    }
 }
 
 }  // namespace ios_vcam

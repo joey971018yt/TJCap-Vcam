@@ -536,7 +536,8 @@ DiagCode ClassifyUsbOrTransportError(std::string_view raw_err) {
     }
     if (low.find("userdeniedpairing") != std::string::npos || low.find("don't trust") != std::string::npos ||
         low.find("passwordprotected") != std::string::npos || low.find("trust this computer") != std::string::npos ||
-        low.find("lockdownd") != std::string::npos) {
+        low.find("lockdownd") != std::string::npos || low.find("usbmux") != std::string::npos ||
+        low.find("standalone pairing") != std::string::npos) {
         return DiagCode::E301_IosNotTrustedOrLocked;
     }
     if (low.find("subclass 0x2a") != std::string::npos || low.find("re-enumeration") != std::string::npos) {

@@ -1,4 +1,5 @@
 #include "ios_vcam/app_updater.h"
+#include "ios_vcam/app_resource.h"
 
 #include <algorithm>
 #include <cctype>
@@ -696,7 +697,7 @@ bool DownloadReleaseAssetHttps(
         path_query.append(uc.lpszExtraInfo, uc.dwExtraInfoLength);
     }
 
-    WinHttpHandleGuard session(OpenConfiguredWinHttpSession(L"TJCap-for-iOS-Updater/2.2.1"));
+    WinHttpHandleGuard session(OpenConfiguredWinHttpSession(L"TJCap-for-iOS-Updater/" IOS_VCAM_VER_DISPLAY_WSTR));
     if (!session) {
         if (out_error) *out_error = "無法初始化 WinHTTP 下載工作階段。";
         return false;

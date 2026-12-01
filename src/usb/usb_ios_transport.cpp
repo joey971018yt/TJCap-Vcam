@@ -289,12 +289,29 @@ struct QtInterfaceMatch {
     uint8_t bulk_in_ep = 0;
     uint8_t bulk_out_ep = 0;
 
+    // USBMux interface coexisting inside the QuickTime Valeria configuration (e.g. Config 5)
+    bool found_qt_usbmux = false;
+    int qt_usbmux_interface_number = -1;
+    uint8_t qt_usbmux_in_ep = 0;
+    uint8_t qt_usbmux_out_ep = 0;
+    uint16_t qt_usbmux_out_max_pkt = 512;
+
+    // Standard initial USBMux-only configuration (e.g. Config 4)
     bool found_usbmux = false;
     int usbmux_config_value = 1;
     int usbmux_interface_number = -1;
     uint8_t usbmux_in_ep = 0;
     uint8_t usbmux_out_ep = 0;
+    uint16_t usbmux_out_max_pkt = 512;
 };
+
+uint16_t SanitizeBulkMaxPacket(uint16_t raw_mps) {
+    uint16_t mps = static_cast<uint16_t>(raw_mps & 0x07FFU);
+    if (mps == 64U || mps == 512U || mps == 1024U) {
+        return mps;
+    }
+    return 512U;
+}
 
 QtInterfaceMatch InspectDeviceConfigs(LibUsbApi& api, libusb_device* dev, const libusb_device_descriptor& desc) {
     QtInterfaceMatch m;
@@ -304,9 +321,10 @@ QtInterfaceMatch InspectDeviceConfigs(LibUsbApi& api, libusb_device* dev, const 
             continue;
         }
         bool has_qt_in_cfg = false;
-        bool has_mux_only = false;
+        bool has_mux_in_cfg = false;
         int mux_intf = -1;
         uint8_t mux_in = 0, mux_out = 0;
+        uint16_t mux_out_mps = 512;
 
         for (uint8_t i = 0; i < cfg->bNumInterfaces; ++i) {
             const auto& iface = cfg->interface[i];
@@ -316,6 +334,7 @@ QtInterfaceMatch InspectDeviceConfigs(LibUsbApi& api, libusb_device* dev, const 
                     alt.bInterfaceSubClass == kSubClassUsbMux &&
                     (alt.bInterfaceProtocol == kProtocolUsbMux || mux_intf < 0)) {
                     uint8_t ep_in = 0, ep_out = 0;
+                    uint16_t ep_out_mps = 512;
                     for (uint8_t e = 0; e < alt.bNumEndpoints; ++e) {
                         const auto& ep = alt.endpoint[e];
                         if ((ep.bmAttributes & kEndpointTransferMask) == kEndpointTransferBulk) {
@@ -323,14 +342,16 @@ QtInterfaceMatch InspectDeviceConfigs(LibUsbApi& api, libusb_device* dev, const 
                                 ep_in = ep.bEndpointAddress;
                             } else {
                                 ep_out = ep.bEndpointAddress;
+                                ep_out_mps = SanitizeBulkMaxPacket(ep.wMaxPacketSize);
                             }
                         }
                     }
-                    has_mux_only = true;
+                    has_mux_in_cfg = true;
                     if (ep_in != 0 && ep_out != 0) {
                         mux_intf = alt.bInterfaceNumber;
                         mux_in = ep_in;
                         mux_out = ep_out;
+                        mux_out_mps = ep_out_mps;
                     }
                 }
                 if (alt.bInterfaceClass == kUsbClassVendorSpec && alt.bInterfaceSubClass == kSubClassQuickTimeAv) {
@@ -356,13 +377,21 @@ QtInterfaceMatch InspectDeviceConfigs(LibUsbApi& api, libusb_device* dev, const 
                 }
             }
         }
-        if (has_mux_only && !has_qt_in_cfg) {
+        if (has_qt_in_cfg && mux_intf >= 0 && mux_in != 0 && mux_out != 0) {
+            m.found_qt_usbmux = true;
+            m.qt_usbmux_interface_number = mux_intf;
+            m.qt_usbmux_in_ep = mux_in;
+            m.qt_usbmux_out_ep = mux_out;
+            m.qt_usbmux_out_max_pkt = mux_out_mps;
+        }
+        if (has_mux_in_cfg && !has_qt_in_cfg) {
             m.usbmux_config_value = cfg->bConfigurationValue;
             if (mux_intf >= 0 && mux_in != 0 && mux_out != 0) {
                 m.found_usbmux = true;
                 m.usbmux_interface_number = mux_intf;
                 m.usbmux_in_ep = mux_in;
                 m.usbmux_out_ep = mux_out;
+                m.usbmux_out_max_pkt = mux_out_mps;
             }
         }
         api.free_config_descriptor(cfg);
@@ -384,43 +413,48 @@ bool SleepCancellableMs(uint32_t total_ms, const std::atomic<bool>* stop_flag) {
     return !(stop_flag && stop_flag->load(std::memory_order_acquire));
 }
 
-// Ephemeral standalone pairing helper:
-// ONLY invoked when Apple Mobile Device Service is NOT running! Claims usbmux (0xFE/0x02) briefly,
-// verifies or establishes Trust PairRecord, and ALWAYS releases the interface before returning.
+// Ephemeral standalone pairing helper (libusb-1.0 backend):
+// ONLY invoked when Apple Mobile Device Service / Apple Devices daemon is NOT running!
+// Claims usbmux (0xFE/0x02) briefly, verifies or establishes Trust PairRecord (+ TLS session),
+// and ALWAYS releases the interface before returning.
 StandalonePairOutcome RunEphemeralStandaloneUsbPairing(
     LibUsbApi& api,
     libusb_device_handle* h,
-    const QtInterfaceMatch& match,
+    int target_config_value,
+    int mux_interface_number,
+    uint8_t mux_in_ep,
+    uint8_t mux_out_ep,
+    uint16_t mux_out_max_pkt,
+    bool ensure_config,
     std::string_view serial_udid,
     const std::atomic<bool>* stop_flag,
     const std::function<void(std::string_view)>& on_log,
     std::string* out_error) {
-    if (!match.found_usbmux || match.usbmux_interface_number < 0) {
-        if (out_error) *out_error = "iOS device did not expose a standard usbmux (0xFE/0x02) configuration.";
+    if (mux_interface_number < 0 || mux_in_ep == 0 || mux_out_ep == 0) {
+        if (out_error) *out_error = "iOS device did not expose a standard usbmux (0xFE/0x02) interface.";
         return StandalonePairOutcome::UsbOrProtocolError;
     }
 
-    int cur_cfg = -1;
-    if (api.get_configuration(h, &cur_cfg) != 0 || cur_cfg != match.usbmux_config_value) {
-        int set_rc = api.set_configuration(h, match.usbmux_config_value);
-        if (set_rc != 0) {
-            // If another driver momentarily holds it, yield gracefully without forcing a reset!
-            if (set_rc == kLibUsbErrBusy || set_rc == kLibUsbErrAccess) {
-                return StandalonePairOutcome::SkippedAppleService;
+    if (ensure_config) {
+        int cur_cfg = -1;
+        if (api.get_configuration(h, &cur_cfg) != 0 || cur_cfg != target_config_value) {
+            int set_rc = api.set_configuration(h, target_config_value);
+            if (set_rc != 0) {
+                if (set_rc == kLibUsbErrBusy || set_rc == kLibUsbErrAccess) {
+                    return StandalonePairOutcome::SkippedAppleService;
+                }
+                if (out_error) {
+                    const char* sname = api.strerror ? api.strerror(set_rc) : "set_configuration error";
+                    *out_error = "Standalone pairing set_configuration(" +
+                                 std::to_string(target_config_value) + ") failed (" + sname + ").";
+                }
+                return StandalonePairOutcome::UsbOrProtocolError;
             }
-            if (out_error) {
-                const char* sname = api.strerror ? api.strerror(set_rc) : "set_configuration error";
-                *out_error = "Standalone pairing set_configuration(" +
-                             std::to_string(match.usbmux_config_value) + ") failed (" + sname + ").";
-            }
-            return StandalonePairOutcome::UsbOrProtocolError;
         }
     }
 
-    int claim_rc = api.claim_interface(h, match.usbmux_interface_number);
+    int claim_rc = api.claim_interface(h, mux_interface_number);
     if (claim_rc != 0) {
-        // SAFETY GUARD: If any external tool or newly-started Apple daemon claimed usbmux, yield immediately
-        // instead of fighting over the interface!
         if (claim_rc == kLibUsbErrBusy || claim_rc == kLibUsbErrAccess) {
             if (on_log) {
                 on_log("[Pair] usbmux interface is already managed by an active host service; yielding cleanly.");
@@ -430,16 +464,17 @@ StandalonePairOutcome RunEphemeralStandaloneUsbPairing(
         if (out_error) {
             const char* sname = api.strerror ? api.strerror(claim_rc) : "claim error";
             *out_error = "Standalone pairing claim_interface(" +
-                         std::to_string(match.usbmux_interface_number) + ") failed (" + sname + ").";
+                         std::to_string(mux_interface_number) + ") failed (" + sname + ").";
         }
         return StandalonePairOutcome::UsbOrProtocolError;
     }
 
-    api.clear_halt(h, match.usbmux_in_ep);
-    api.clear_halt(h, match.usbmux_out_ep);
+    api.clear_halt(h, mux_in_ep);
+    api.clear_halt(h, mux_out_ep);
 
+    const uint16_t zlp_mod = SanitizeBulkMaxPacket(mux_out_max_pkt);
     UsbmuxRawIoCallbacks callbacks;
-    callbacks.bulk_write = [&api, h, ep_out = match.usbmux_out_ep](std::span<const uint8_t> pkt) -> bool {
+    callbacks.bulk_write = [&api, h, ep_out = mux_out_ep, zlp_mod](std::span<const uint8_t> pkt) -> bool {
         size_t off = 0;
         while (off < pkt.size()) {
             int xfer = 0;
@@ -464,8 +499,8 @@ StandalonePairOutcome RunEphemeralStandaloneUsbPairing(
             }
             off += static_cast<size_t>(xfer);
         }
-        // Per Apple usbmux USB framing: send Zero-Length Packet (ZLP) if total transfer is an exact multiple of 512
-        if (!pkt.empty() && (pkt.size() % 512U) == 0U) {
+        // Per Apple usbmux USB framing: send Zero-Length Packet (ZLP) when transfer is an exact multiple of wMaxPacketSize
+        if (!pkt.empty() && (pkt.size() % zlp_mod) == 0U) {
             unsigned char zlp = 0;
             int dummy_xfer = 0;
             api.bulk_transfer(h, ep_out, &zlp, 0, &dummy_xfer, 250);
@@ -473,7 +508,7 @@ StandalonePairOutcome RunEphemeralStandaloneUsbPairing(
         return true;
     };
 
-    callbacks.bulk_read = [&api, h, ep_in = match.usbmux_in_ep](
+    callbacks.bulk_read = [&api, h, ep_in = mux_in_ep](
                               uint8_t* buf, size_t max_len, uint32_t timeout_ms) -> int {
         int xfer = 0;
         int rc = api.bulk_transfer(h, ep_in, buf, static_cast<int>(max_len), &xfer, timeout_ms);
@@ -499,8 +534,7 @@ StandalonePairOutcome RunEphemeralStandaloneUsbPairing(
         }
     }
 
-    // ALWAYS release usbmux interface before switching configuration to QuickTime!
-    api.release_interface(h, match.usbmux_interface_number);
+    api.release_interface(h, mux_interface_number);
     return outcome;
 }
 
@@ -515,9 +549,10 @@ QtInterfaceMatch InspectDeviceConfigs0(const LibUsb0Device* dev) {
             continue;
         }
         bool has_qt_in_cfg = false;
-        bool has_mux_only = false;
+        bool has_mux_in_cfg = false;
         int mux_intf = -1;
         uint8_t mux_in = 0, mux_out = 0;
+        uint16_t mux_out_mps = 512;
 
         for (uint8_t i = 0; i < cfg.bNumInterfaces; ++i) {
             const auto& iface = cfg.interface[i];
@@ -530,6 +565,7 @@ QtInterfaceMatch InspectDeviceConfigs0(const LibUsb0Device* dev) {
                     alt.bInterfaceSubClass == kSubClassUsbMux &&
                     (alt.bInterfaceProtocol == kProtocolUsbMux || mux_intf < 0)) {
                     uint8_t ep_in = 0, ep_out = 0;
+                    uint16_t ep_out_mps = 512;
                     if (alt.endpoint) {
                         for (uint8_t e = 0; e < alt.bNumEndpoints; ++e) {
                             const auto& ep = alt.endpoint[e];
@@ -538,15 +574,17 @@ QtInterfaceMatch InspectDeviceConfigs0(const LibUsb0Device* dev) {
                                     ep_in = ep.bEndpointAddress;
                                 } else {
                                     ep_out = ep.bEndpointAddress;
+                                    ep_out_mps = SanitizeBulkMaxPacket(ep.wMaxPacketSize);
                                 }
                             }
                         }
                     }
-                    has_mux_only = true;
+                    has_mux_in_cfg = true;
                     if (ep_in != 0 && ep_out != 0) {
                         mux_intf = alt.bInterfaceNumber;
                         mux_in = ep_in;
                         mux_out = ep_out;
+                        mux_out_mps = ep_out_mps;
                     }
                 }
                 if (alt.bInterfaceClass == kUsbClassVendorSpec && alt.bInterfaceSubClass == kSubClassQuickTimeAv) {
@@ -574,65 +612,65 @@ QtInterfaceMatch InspectDeviceConfigs0(const LibUsb0Device* dev) {
                 }
             }
         }
-        if (has_mux_only && !has_qt_in_cfg) {
+        if (has_qt_in_cfg && mux_intf >= 0 && mux_in != 0 && mux_out != 0) {
+            m.found_qt_usbmux = true;
+            m.qt_usbmux_interface_number = mux_intf;
+            m.qt_usbmux_in_ep = mux_in;
+            m.qt_usbmux_out_ep = mux_out;
+            m.qt_usbmux_out_max_pkt = mux_out_mps;
+        }
+        if (has_mux_in_cfg && !has_qt_in_cfg) {
             m.usbmux_config_value = cfg.bConfigurationValue;
             if (mux_intf >= 0 && mux_in != 0 && mux_out != 0) {
                 m.found_usbmux = true;
                 m.usbmux_interface_number = mux_intf;
                 m.usbmux_in_ep = mux_in;
                 m.usbmux_out_ep = mux_out;
+                m.usbmux_out_max_pkt = mux_out_mps;
             }
         }
     }
     return m;
 }
 
-bool GetActiveConfig0(const LibUsb0Api& api0, LibUsb0DevHandle* h, int* out_cfg) {
-    if (!api0.control_msg || !h || !out_cfg) {
-        return false;
-    }
-    unsigned char cfg_val = 0;
-    int rc = api0.control_msg(h, 0x80, 0x08, 0, 0, reinterpret_cast<char*>(&cfg_val), 1, 1000);
-    if (rc == 1) {
-        *out_cfg = static_cast<int>(cfg_val);
-        return true;
-    }
-    return false;
-}
-
 StandalonePairOutcome RunEphemeralStandaloneUsbPairing0(
     LibUsb0Api& api0,
     LibUsb0DevHandle* h,
-    const QtInterfaceMatch& match,
+    int target_config_value,
+    int mux_interface_number,
+    uint8_t mux_in_ep,
+    uint8_t mux_out_ep,
+    uint16_t mux_out_max_pkt,
+    bool ensure_config,
     std::string_view serial_udid,
     const std::atomic<bool>* stop_flag,
     const std::function<void(std::string_view)>& on_log,
     std::string* out_error) {
-    if (!match.found_usbmux || match.usbmux_interface_number < 0) {
-        if (out_error) *out_error = "iOS device did not expose a standard usbmux (0xFE/0x02) configuration.";
+    if (mux_interface_number < 0 || mux_in_ep == 0 || mux_out_ep == 0) {
+        if (out_error) *out_error = "iOS device did not expose a standard usbmux (0xFE/0x02) interface.";
         return StandalonePairOutcome::UsbOrProtocolError;
     }
 
-    int cur_cfg = -1;
-    if (!GetActiveConfig0(api0, h, &cur_cfg) || cur_cfg != match.usbmux_config_value) {
-        int set_rc = api0.set_configuration(h, match.usbmux_config_value);
+    if (ensure_config) {
+        // libusb0.dll internally skips sending URB_FUNCTION_SELECT_CONFIGURATION when h->config already
+        // equals target_config_value, while ensuring h->config > 0 for usb_claim_interface!
+        int set_rc = api0.set_configuration(h, target_config_value);
         if (set_rc < 0) {
             if (set_rc == kLibUsb0ErrBusy || set_rc == kLibUsb0ErrAccess) {
                 return StandalonePairOutcome::SkippedAppleService;
             }
             if (out_error) {
                 *out_error = "Standalone pairing set_configuration(" +
-                             std::to_string(match.usbmux_config_value) + ") failed (" + SafeLibUsb0Error(api0) + ").";
+                             std::to_string(target_config_value) + ") failed (" + SafeLibUsb0Error(api0) + ").";
             }
             return StandalonePairOutcome::UsbOrProtocolError;
         }
     }
 
-    int claim_rc = api0.claim_interface(h, match.usbmux_interface_number);
+    int claim_rc = api0.claim_interface(h, mux_interface_number);
     if (claim_rc == kLibUsb0ErrInval) {
-        // libusb0 requires dev->config > 0 internally; ensure configuration is set and retry claim once.
-        if (api0.set_configuration(h, match.usbmux_config_value) >= 0) {
-            claim_rc = api0.claim_interface(h, match.usbmux_interface_number);
+        if (api0.set_configuration(h, target_config_value) >= 0) {
+            claim_rc = api0.claim_interface(h, mux_interface_number);
         }
     }
     if (claim_rc < 0) {
@@ -644,16 +682,17 @@ StandalonePairOutcome RunEphemeralStandaloneUsbPairing0(
         }
         if (out_error) {
             *out_error = "Standalone pairing claim_interface(" +
-                         std::to_string(match.usbmux_interface_number) + ") failed (" + SafeLibUsb0Error(api0) + ").";
+                         std::to_string(mux_interface_number) + ") failed (" + SafeLibUsb0Error(api0) + ").";
         }
         return StandalonePairOutcome::UsbOrProtocolError;
     }
 
-    api0.clear_halt(h, match.usbmux_in_ep);
-    api0.clear_halt(h, match.usbmux_out_ep);
+    api0.clear_halt(h, mux_in_ep);
+    api0.clear_halt(h, mux_out_ep);
 
+    const uint16_t zlp_mod = SanitizeBulkMaxPacket(mux_out_max_pkt);
     UsbmuxRawIoCallbacks callbacks;
-    callbacks.bulk_write = [&api0, h, ep_out = match.usbmux_out_ep](std::span<const uint8_t> pkt) -> bool {
+    callbacks.bulk_write = [&api0, h, ep_out = mux_out_ep, zlp_mod](std::span<const uint8_t> pkt) -> bool {
         size_t off = 0;
         while (off < pkt.size()) {
             size_t rem = pkt.size() - off;
@@ -677,14 +716,14 @@ StandalonePairOutcome RunEphemeralStandaloneUsbPairing0(
             }
             off += static_cast<size_t>(rc);
         }
-        if (!pkt.empty() && (pkt.size() % 512U) == 0U) {
+        if (!pkt.empty() && (pkt.size() % zlp_mod) == 0U) {
             char zlp = 0;
             api0.bulk_write(h, ep_out, &zlp, 0, 250);
         }
         return true;
     };
 
-    callbacks.bulk_read = [&api0, h, ep_in = match.usbmux_in_ep](
+    callbacks.bulk_read = [&api0, h, ep_in = mux_in_ep](
                               uint8_t* buf, size_t max_len, uint32_t timeout_ms) -> int {
         int chunk = static_cast<int>(max_len > 65536U ? 65536U : max_len);
         int rc = api0.bulk_read(h, ep_in, reinterpret_cast<char*>(buf), chunk, static_cast<int>(timeout_ms));
@@ -710,7 +749,7 @@ StandalonePairOutcome RunEphemeralStandaloneUsbPairing0(
         }
     }
 
-    api0.release_interface(h, match.usbmux_interface_number);
+    api0.release_interface(h, mux_interface_number);
     return outcome;
 }
 
@@ -998,10 +1037,14 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
 
     const bool apple_service_running = IsAppleMobileDeviceServiceRunning();
     bool completed_standalone_pair = false;
+    bool verified_valeria_trust = false;
+    int standalone_pair_failures = 0;
+    int valeria_trust_failures = 0;
     bool sent_hidden_config_request = false;
     bool logged_libusb0_backend = false;
+    bool logged_standalone_engine = false;
 
-    for (int attempt = 0; attempt < 25; ++attempt) {
+    for (int attempt = 0; attempt < 30; ++attempt) {
         if (stop_flag && stop_flag->load(std::memory_order_acquire)) {
             if (out_error) {
                 *out_error = "Cancelled by stop request.";
@@ -1046,9 +1089,14 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                         impl_->api0.get_string_simple(h, desc.iSerialNumber, serial_buf, sizeof(serial_buf) - 1) > 0) {
                         serial_str = serial_buf;
                     }
-                    if (!cfg.preferred_udid.empty() && serial_str.find(cfg.preferred_udid) == std::string::npos) {
-                        impl_->api0.close(h);
-                        continue;
+                    std::string serial_udid = NormalizeUsbSerialToUdid(serial_str);
+                    if (!cfg.preferred_udid.empty()) {
+                        std::string pref_norm = NormalizeUsbSerialToUdid(cfg.preferred_udid);
+                        if (serial_str.find(cfg.preferred_udid) == std::string::npos &&
+                            serial_udid.find(pref_norm) == std::string::npos) {
+                            impl_->api0.close(h);
+                            continue;
+                        }
                     }
 
                     char prod_buf[128] = {0};
@@ -1066,16 +1114,22 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                     auto match = InspectDeviceConfigs0(dev);
                     if (!match.found_qt) {
                         if (!apple_service_running && !completed_standalone_pair && match.found_usbmux) {
-                            if (cfg.on_status_log) {
+                            if (!logged_standalone_engine && cfg.on_status_log) {
                                 cfg.on_status_log(
                                     "[Pair] Apple Mobile Device Service not detected — activating built-in iTunes-free trust engine...");
+                                logged_standalone_engine = true;
                             }
                             std::string pair_err;
                             StandalonePairOutcome pair_res = RunEphemeralStandaloneUsbPairing0(
                                 impl_->api0,
                                 h,
-                                match,
-                                serial_str,
+                                match.usbmux_config_value,
+                                match.usbmux_interface_number,
+                                match.usbmux_in_ep,
+                                match.usbmux_out_ep,
+                                match.usbmux_out_max_pkt,
+                                true,
+                                serial_udid,
                                 stop_flag,
                                 cfg.on_status_log,
                                 &pair_err);
@@ -1095,9 +1149,23 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                             if (pair_res == StandalonePairOutcome::PairedAndVerified ||
                                 pair_res == StandalonePairOutcome::SkippedAppleService) {
                                 completed_standalone_pair = true;
-                            } else if (!pair_err.empty() && cfg.on_status_log) {
-                                cfg.on_status_log("[Pair] Warning: " + pair_err);
-                                completed_standalone_pair = true;
+                            } else {
+                                // Never switch an untrusted device into QuickTime mode — retry cleanly or report E301!
+                                ++standalone_pair_failures;
+                                impl_->api0.close(h);
+                                if (standalone_pair_failures >= 3) {
+                                    if (out_error) {
+                                        *out_error = "Standalone iOS lockdownd pairing failed: " +
+                                                     (pair_err.empty() ? std::string("protocol error") : pair_err);
+                                    }
+                                    fatal_perm_error = true;
+                                    break;
+                                }
+                                if (!pair_err.empty() && cfg.on_status_log) {
+                                    cfg.on_status_log("[Pair] Retrying lockdownd trust handshake (" + pair_err + ")...");
+                                }
+                                handled_by_libusb0 = true;
+                                break;
                             }
                         }
 
@@ -1121,18 +1189,75 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                         break;  // Wait briefly for USB descriptor re-enumeration before rescanning
                     }
 
-                    int current_cfg = -1;
-                    if (!GetActiveConfig0(impl_->api0, h, &current_cfg) || current_cfg != match.qt_config_value) {
-                        int set_rc = impl_->api0.set_configuration(h, match.qt_config_value);
-                        if (set_rc < 0) {
-                            if (out_error) {
-                                *out_error = "libusb0 set_configuration(" + std::to_string(match.qt_config_value) +
-                                             ") failed (code " + std::to_string(set_rc) + ": " +
-                                             SafeLibUsb0Error(impl_->api0) +
-                                             "). Check that libusb0 UpperFilter is installed on the composite parent.";
-                            }
+                    int set_rc = impl_->api0.set_configuration(h, match.qt_config_value);
+                    if (set_rc < 0) {
+                        if (out_error) {
+                            *out_error = "libusb0 set_configuration(" + std::to_string(match.qt_config_value) +
+                                         ") failed (code " + std::to_string(set_rc) + ": " +
+                                         SafeLibUsb0Error(impl_->api0) +
+                                         "). Check that libusb0 UpperFilter is installed on the composite parent.";
+                        }
+                        impl_->api0.close(h);
+                        continue;
+                    }
+
+                    // After USB re-enumeration into Valeria mode (or if device was already in Valeria mode),
+                    // run lockdownd StartSession (+ TLS) on Config 5's usbmux interface so iOS sets
+                    // TrustedHostAttached = true for this Valeria USB attachment!
+                    if (!apple_service_running && !verified_valeria_trust && match.found_qt_usbmux) {
+                        if (!logged_standalone_engine && cfg.on_status_log) {
+                            cfg.on_status_log(
+                                "[Pair] Apple Mobile Device Service not detected — activating built-in iTunes-free trust engine...");
+                            logged_standalone_engine = true;
+                        }
+                        std::string vpair_err;
+                        StandalonePairOutcome vpair_res = RunEphemeralStandaloneUsbPairing0(
+                            impl_->api0,
+                            h,
+                            match.qt_config_value,
+                            match.qt_usbmux_interface_number,
+                            match.qt_usbmux_in_ep,
+                            match.qt_usbmux_out_ep,
+                            match.qt_usbmux_out_max_pkt,
+                            false,
+                            serial_udid,
+                            stop_flag,
+                            completed_standalone_pair ? StandalonePairLogFn{} : cfg.on_status_log,
+                            &vpair_err);
+                        if (vpair_res == StandalonePairOutcome::Cancelled) {
                             impl_->api0.close(h);
-                            continue;
+                            if (out_error) *out_error = "Cancelled by stop request.";
+                            fatal_perm_error = true;
+                            break;
+                        }
+                        if (vpair_res == StandalonePairOutcome::UserDeniedTrust ||
+                            vpair_res == StandalonePairOutcome::DeviceLockedOrTimeout) {
+                            impl_->api0.close(h);
+                            if (out_error) *out_error = vpair_err;
+                            fatal_perm_error = true;
+                            break;
+                        }
+                        if (vpair_res == StandalonePairOutcome::PairedAndVerified ||
+                            vpair_res == StandalonePairOutcome::SkippedAppleService) {
+                            verified_valeria_trust = true;
+                            completed_standalone_pair = true;
+                        } else {
+                            ++valeria_trust_failures;
+                            if (valeria_trust_failures < 2) {
+                                impl_->api0.close(h);
+                                handled_by_libusb0 = true;
+                                break;  // Give Valeria lockdownd 300ms to finish booting after re-enumeration
+                            }
+                            if (!completed_standalone_pair) {
+                                impl_->api0.close(h);
+                                if (out_error) {
+                                    *out_error = "Standalone iOS lockdownd pairing failed: " +
+                                                 (vpair_err.empty() ? std::string("protocol error") : vpair_err);
+                                }
+                                fatal_perm_error = true;
+                                break;
+                            }
+                            verified_valeria_trust = true;
                         }
                     }
 
@@ -1177,7 +1302,7 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                         prod_str.c_str(),
                         UsbLinkSpeedName(dev_speed),
                         desc.idProduct,
-                        serial_str.empty() ? "N/A" : serial_str.c_str());
+                        serial_udid.empty() ? "N/A" : serial_udid.c_str());
                     device_desc_ = info;
                     return true;
                 }
@@ -1238,9 +1363,14 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                             h, desc.iSerialNumber, serial_buf, sizeof(serial_buf) - 1) > 0) {
                         serial_str = reinterpret_cast<const char*>(serial_buf);
                     }
-                    if (!cfg.preferred_udid.empty() && serial_str.find(cfg.preferred_udid) == std::string::npos) {
-                        impl_->api.close(h);
-                        continue;
+                    std::string serial_udid = NormalizeUsbSerialToUdid(serial_str);
+                    if (!cfg.preferred_udid.empty()) {
+                        std::string pref_norm = NormalizeUsbSerialToUdid(cfg.preferred_udid);
+                        if (serial_str.find(cfg.preferred_udid) == std::string::npos &&
+                            serial_udid.find(pref_norm) == std::string::npos) {
+                            impl_->api.close(h);
+                            continue;
+                        }
                     }
 
                     unsigned char prod_buf[128] = {0};
@@ -1254,16 +1384,22 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                     auto match = InspectDeviceConfigs(impl_->api, dev, desc);
                     if (!match.found_qt) {
                         if (!apple_service_running && !completed_standalone_pair && match.found_usbmux) {
-                            if (cfg.on_status_log) {
+                            if (!logged_standalone_engine && cfg.on_status_log) {
                                 cfg.on_status_log(
                                     "[Pair] Apple Mobile Device Service not detected — activating built-in iTunes-free trust engine...");
+                                logged_standalone_engine = true;
                             }
                             std::string pair_err;
                             StandalonePairOutcome pair_res = RunEphemeralStandaloneUsbPairing(
                                 impl_->api,
                                 h,
-                                match,
-                                serial_str,
+                                match.usbmux_config_value,
+                                match.usbmux_interface_number,
+                                match.usbmux_in_ep,
+                                match.usbmux_out_ep,
+                                match.usbmux_out_max_pkt,
+                                true,
+                                serial_udid,
                                 stop_flag,
                                 cfg.on_status_log,
                                 &pair_err);
@@ -1283,9 +1419,21 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                             if (pair_res == StandalonePairOutcome::PairedAndVerified ||
                                 pair_res == StandalonePairOutcome::SkippedAppleService) {
                                 completed_standalone_pair = true;
-                            } else if (!pair_err.empty() && cfg.on_status_log) {
-                                cfg.on_status_log("[Pair] Warning: " + pair_err);
-                                completed_standalone_pair = true;
+                            } else {
+                                ++standalone_pair_failures;
+                                impl_->api.close(h);
+                                if (standalone_pair_failures >= 3) {
+                                    if (out_error) {
+                                        *out_error = "Standalone iOS lockdownd pairing failed: " +
+                                                     (pair_err.empty() ? std::string("protocol error") : pair_err);
+                                    }
+                                    fatal_perm_error = true;
+                                    break;
+                                }
+                                if (!pair_err.empty() && cfg.on_status_log) {
+                                    cfg.on_status_log("[Pair] Retrying lockdownd trust handshake (" + pair_err + ")...");
+                                }
+                                break;
                             }
                         }
 
@@ -1327,6 +1475,62 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                         }
                     }
 
+                    if (!apple_service_running && !verified_valeria_trust && match.found_qt_usbmux) {
+                        if (!logged_standalone_engine && cfg.on_status_log) {
+                            cfg.on_status_log(
+                                "[Pair] Apple Mobile Device Service not detected — activating built-in iTunes-free trust engine...");
+                            logged_standalone_engine = true;
+                        }
+                        std::string vpair_err;
+                        StandalonePairOutcome vpair_res = RunEphemeralStandaloneUsbPairing(
+                            impl_->api,
+                            h,
+                            match.qt_config_value,
+                            match.qt_usbmux_interface_number,
+                            match.qt_usbmux_in_ep,
+                            match.qt_usbmux_out_ep,
+                            match.qt_usbmux_out_max_pkt,
+                            false,
+                            serial_udid,
+                            stop_flag,
+                            completed_standalone_pair ? StandalonePairLogFn{} : cfg.on_status_log,
+                            &vpair_err);
+                        if (vpair_res == StandalonePairOutcome::Cancelled) {
+                            impl_->api.close(h);
+                            if (out_error) *out_error = "Cancelled by stop request.";
+                            fatal_perm_error = true;
+                            break;
+                        }
+                        if (vpair_res == StandalonePairOutcome::UserDeniedTrust ||
+                            vpair_res == StandalonePairOutcome::DeviceLockedOrTimeout) {
+                            impl_->api.close(h);
+                            if (out_error) *out_error = vpair_err;
+                            fatal_perm_error = true;
+                            break;
+                        }
+                        if (vpair_res == StandalonePairOutcome::PairedAndVerified ||
+                            vpair_res == StandalonePairOutcome::SkippedAppleService) {
+                            verified_valeria_trust = true;
+                            completed_standalone_pair = true;
+                        } else {
+                            ++valeria_trust_failures;
+                            if (valeria_trust_failures < 2) {
+                                impl_->api.close(h);
+                                break;
+                            }
+                            if (!completed_standalone_pair) {
+                                impl_->api.close(h);
+                                if (out_error) {
+                                    *out_error = "Standalone iOS lockdownd pairing failed: " +
+                                                 (vpair_err.empty() ? std::string("protocol error") : vpair_err);
+                                }
+                                fatal_perm_error = true;
+                                break;
+                            }
+                            verified_valeria_trust = true;
+                        }
+                    }
+
                     int claim_rc = impl_->api.claim_interface(h, match.qt_interface_number);
                     if (claim_rc != 0) {
                         if (out_error) {
@@ -1358,7 +1562,7 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                         prod_str.c_str(),
                         UsbLinkSpeedName(dev_speed),
                         desc.idProduct,
-                        serial_str.empty() ? "N/A" : serial_str.c_str());
+                        serial_udid.empty() ? "N/A" : serial_udid.c_str());
                     device_desc_ = info;
 
                     impl_->api.free_device_list(list, 1);

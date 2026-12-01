@@ -140,11 +140,13 @@ bool TestFragmentedHandshakeAndMediaSession() {
     std::vector<std::vector<uint8_t>> tx_packets;
     std::vector<EncodedVideoPacket> rx_videos;
     std::vector<DecodedPcmPacket> rx_audios;
+    std::vector<std::string> milestone_logs;
 
     QtSessionConfig cfg;
     cfg.valeria_clean_status_bar = true;
     cfg.max_width = 3840;
     cfg.max_height = 3840;
+    cfg.on_log = [&](std::string_view msg) { milestone_logs.emplace_back(msg); };
     QtStreamSession session(
         cfg,
         [&](std::span<const uint8_t> pkt) {
@@ -153,6 +155,10 @@ bool TestFragmentedHandshakeAndMediaSession() {
         },
         [&](const EncodedVideoPacket& v) { rx_videos.push_back(v); },
         [&](const DecodedPcmPacket& a) { rx_audios.push_back(a); });
+
+    ASSERT_TRUE(!session.IsPingCompleted() && !session.IsCwpaCompleted() && !session.IsStreaming() &&
+                    session.RawBytesReceived() == 0,
+                "Initial QtStreamSession state must be clear");
 
     std::vector<uint8_t> wire_stream;
     auto append = [&](const std::vector<uint8_t>& b) {
@@ -222,10 +228,24 @@ bool TestFragmentedHandshakeAndMediaSession() {
                     "Session failed during fragmented USB stream feed");
     }
 
-    ASSERT_TRUE(session.IsStreaming(), "Session should enter streaming state after CVRP");
+    ASSERT_TRUE(session.IsPingCompleted() && session.IsCwpaCompleted() && session.IsStreaming(),
+                "Session should complete PING, CWPA, and CVRP handshake stages");
+    ASSERT_TRUE(session.RawBytesReceived() == wire_stream.size(), "RawBytesReceived must match total wire bytes");
+    ASSERT_TRUE(milestone_logs.size() == 5 &&
+                    milestone_logs[0].find("Handshake 1/4") != std::string::npos &&
+                    milestone_logs[1].find("Handshake 2/4") != std::string::npos &&
+                    milestone_logs[2].find("Handshake 3/4") != std::string::npos &&
+                    milestone_logs[3].find("Handshake 4/4") != std::string::npos &&
+                    milestone_logs[4].find("First FEED") != std::string::npos,
+                "Expected all 5 QuickTime handshake & first-FEED milestone logs");
     ASSERT_TRUE(rx_videos.size() == 1 && rx_videos[0].is_keyframe, "Expected 1 decoded Annex-B keyframe");
     ASSERT_TRUE(rx_audios.size() == 1 && rx_audios[0].pcm_s16le.size() == 1920, "Expected 1920B PCM packet");
     ASSERT_TRUE(tx_packets.size() >= 10, "Expected handshake RPLY + HPD1/HPA1 + NEED packets");
+
+    session.Reset();
+    ASSERT_TRUE(!session.IsPingCompleted() && !session.IsCwpaCompleted() && !session.IsStreaming() &&
+                    session.RawBytesReceived() == 0,
+                "Reset() must clear QuickTime handshake stages and byte counters");
 
     return true;
 }

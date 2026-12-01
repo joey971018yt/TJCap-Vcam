@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
 PackageIdentifier: joey971018yt.TJCap-for-iOS
-PackageVersion: 2.2.2
+PackageVersion: 2.2.3
 PackageLocale: en-US
 Publisher: TJCap Project
 PublisherUrl: https://github.com/joey971018yt
@@ -24,6 +24,6 @@ Tags:
   - streaming
   - directshow
   - quicktime
-ReleaseNotesUrl: https://github.com/joey971018yt/TJCap-for-iOS/releases/tag/v2.2.2
+ReleaseNotesUrl: https://github.com/joey971018yt/TJCap-for-iOS/releases/tag/v2.2.3
 ManifestType: defaultLocale
 ManifestVersion: 1.6.0

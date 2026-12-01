@@ -4,6 +4,16 @@
 
 ---
 
+## [v2.2.3] - 2026-12-01
+
+### Fixed
+- **修復信任配對成功後仍無畫面（`TJCAP-E303`）之 `libusb0` USB 2.0 Data Toggle 錯位問題**：將 `libusb0.dll` 同步 `usb_bulk_read`（每次 100ms 逾時皆會呼叫 `ABORT_ENDPOINT` + `RESET_ENDPOINT` 重置主機端 `DATA0/DATA1` 位元，導致 iOS 第二個握手封包 `SYNC CWPA` 被 xHCI 視為重複封包靜默丟棄）全面改為 4 槽 `64KB` 非同步管線化佇列（`usb_reap_async_nocancel`），逾時不取消 URB、不破壞端點資料位元。
+- **補齊標準 USB 線路級 `CLEAR_FEATURE(ENDPOINT_HALT)` 端點喚醒**：認領 `QuickTime` (`SubClass 0x2A`) 介面時，明確透過 `usb_control_msg(0x02, 0x01, 0x0000, ep)` 向 Bulk IN / Bulk OUT 發送標準控制封包喚醒 iOS 媒體端點（取代 Windows xHCI 下不會送出線路封包的 `usb_clear_halt`）。
+- **維持組態 5（Valeria）雙控制代碼 `usbmux` 常駐連線與失敗重置機制**：切換至組態 5 後，以獨立第二個 `libusb0` 控制代碼完成 `StartSession` + Schannel TLS 1.2 驗證並保持 `usbmux` 介面常駐讀取（對齊 `usbmuxd` 行為），避免釋放介面導致 iOS 撤銷 `TrustedHostAttached` 狀態；若 `usbmux` 初始化重試則自動循環切換組態以重新取得 `0xFEEDFACE` 版本交握，且不再靜默忽略組態 5 驗證失敗。
+- **新增 QuickTime 4 階段握手日誌與精準 `TJCAP-E303` 階段提示**：即時輸出 `[QT] Handshake 1/4 (PING) .. 4/4 (CVRP) -> First FEED` 里程碑，並修正 `TJCAP-E303` 在已信任狀態下仍提示點擊「信任」的誤導訊息。
+
+---
+
 ## [v2.2.2] - 2026-12-01
 
 ### Fixed

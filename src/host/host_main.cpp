@@ -457,30 +457,6 @@ int main(int argc, char** argv) {
 
         std::atomic<bool> got_any_frame{false};
         std::atomic<bool> session_done{false};
-        std::thread session_watchdog([&]() {
-            auto start_tp = std::chrono::steady_clock::now();
-            bool warned_no_frames = false;
-            while (!session_done.load(std::memory_order_acquire) &&
-                   !g_stop_flag.load(std::memory_order_relaxed)) {
-                producer.TouchHeartbeat(got_any_frame.load(std::memory_order_acquire));
-                if (!warned_no_frames && !got_any_frame.load(std::memory_order_acquire)) {
-                    double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - start_tp).count();
-                    if (sec >= 8.5) {
-                        warned_no_frames = true;
-                        std::cout << FormatHostDiagLine(
-                                         DiagCode::E303_HandshakeNoFrames,
-                                         DiagSeverity::Warning,
-                                         "USB 介面已連通但超過 8 秒未收到畫面封包：請確認手機已解鎖亮屏並點擊「信任」。")
-                                  << "\n";
-                    }
-                }
-                for (int k = 0; k < 5 && !session_done.load(std::memory_order_acquire) &&
-                                !g_stop_flag.load(std::memory_order_relaxed);
-                     ++k) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-                }
-            }
-        });
 
         uint64_t console_frames = 0;
         uint64_t console_video_bytes = 0;
@@ -515,6 +491,10 @@ int main(int argc, char** argv) {
             qcfg.max_width = locked_max_dim;
             qcfg.max_height = locked_max_dim;
         }
+        qcfg.on_log = [&producer, &got_any_frame](std::string_view msg) {
+            producer.TouchHeartbeat(got_any_frame.load(std::memory_order_acquire));
+            std::cout << msg << std::endl;
+        };
 
         QtStreamSession session(
             qcfg,
@@ -662,6 +642,11 @@ int main(int argc, char** argv) {
                 if (!dec_ok) {
                     ++decode_drops;
                     ++consecutive_dec_failures;
+                    if (consecutive_dec_failures == 1U) {
+                        std::cout << "[Decoder] Warning: H.264 MFT rejected video packet #"
+                                  << session.VideoFramesReceived() << " (" << vpkt.annexb_data.size()
+                                  << " bytes, keyframe=" << (vpkt.is_keyframe ? 1 : 0) << ")." << std::endl;
+                    }
                     if (decoder.IsHardwareAccelerated() && consecutive_dec_failures >= 15U) {
                         decoder.Shutdown();
                         std::string fb_err;
@@ -688,6 +673,59 @@ int main(int argc, char** argv) {
                     producer.SetAudioPacketCount(session.AudioPacketsReceived());
                 }
             });
+
+        std::thread session_watchdog([&]() {
+            auto start_tp = std::chrono::steady_clock::now();
+            bool warned_no_frames = false;
+            while (!session_done.load(std::memory_order_acquire) &&
+                   !g_stop_flag.load(std::memory_order_relaxed)) {
+                producer.TouchHeartbeat(got_any_frame.load(std::memory_order_acquire));
+                if (!warned_no_frames && !got_any_frame.load(std::memory_order_acquire)) {
+                    double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - start_tp).count();
+                    if (sec >= 9.0) {
+                        warned_no_frames = true;
+                        uint64_t rx_bytes = session.RawBytesReceived();
+                        uint64_t v_pkts = session.VideoFramesReceived();
+                        std::string stage_msg;
+                        if (rx_bytes == 0 || !session.IsPingCompleted()) {
+                            stage_msg =
+                                "QuickTime 影音介面已認領但超過 9 秒未收到裝置 PING 封包 (rx=" +
+                                std::to_string(rx_bytes) +
+                                "B)：請確認裝置螢幕處於解鎖亮屏狀態並滑動一下螢幕；若仍無回應請重新插拔 USB 線。";
+                        } else if (!session.IsCwpaCompleted()) {
+                            stage_msg =
+                                "QuickTime 握手停留在第 1/4 階段 (已回應 PING, rx=" +
+                                std::to_string(rx_bytes) +
+                                "B，未收到 SYNC CWPA)：請確認裝置螢幕保持解鎖亮屏並滑動一下畫面。";
+                        } else if (!session.IsStreaming()) {
+                            stage_msg =
+                                "QuickTime 握手停留在第 2/4 階段 (已送出 HPD1/HPA1, rx=" +
+                                std::to_string(rx_bytes) +
+                                "B，未收到 SYNC CVRP)：請確認 iPad/iPhone 螢幕未鎖屏並滑動一下畫面。";
+                        } else if (v_pkts == 0) {
+                            stage_msg =
+                                "QuickTime 4/4 握手已完成 (rx=" + std::to_string(rx_bytes) +
+                                "B)，等待 iOS 傳送首張 H.264 關鍵影格：請解鎖亮屏並滑動一下螢幕觸發畫面更新！";
+                        } else {
+                            stage_msg =
+                                "已收到 " + std::to_string(v_pkts) + " 個視訊封包 (rx=" +
+                                std::to_string(rx_bytes) +
+                                "B)，但 H.264 解碼器尚未輸出畫面：可嘗試關閉「GPU 硬體解碼 (D3D11VA)」改用軟體解碼。";
+                        }
+                        std::cout << FormatHostDiagLine(
+                                         DiagCode::E303_HandshakeNoFrames,
+                                         DiagSeverity::Warning,
+                                         stage_msg)
+                                  << std::endl;
+                    }
+                }
+                for (int k = 0; k < 5 && !session_done.load(std::memory_order_acquire) &&
+                                !g_stop_flag.load(std::memory_order_relaxed);
+                     ++k) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                }
+            }
+        });
 
         std::string loop_err;
         usb.RunBulkReadLoop(

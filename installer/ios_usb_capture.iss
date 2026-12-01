@@ -1,8 +1,8 @@
 ﻿[Setup]
 AppId={{8E74A2B1-5C19-4D83-9A41-2F6C8D90E199}
 AppName=TJCap for iOS
-AppVersion=2.2.3
-AppVerName=TJCap for iOS v2.2.3
+AppVersion=2.2.4
+AppVerName=TJCap for iOS v2.2.4
 AppPublisher=TJCap Project
 AppPublisherURL=https://github.com/joey971018yt/TJCap-for-iOS
 DefaultDirName={autopf}\TJCap for iOS
@@ -17,7 +17,7 @@ Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 OutputDir=..\build-installer
-OutputBaseFilename=TJCap-for-iOS-Setup-v2.2.3
+OutputBaseFilename=TJCap-for-iOS-Setup-v2.2.4
 CloseApplications=yes
 
 [Tasks]

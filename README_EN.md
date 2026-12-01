@@ -48,9 +48,9 @@ TJCap for iOS implements Apple's wired QuickTime / Valeria (`SubClass 0x2A`) med
 
 Download the latest build from [GitHub Releases](https://github.com/joey971018yt/TJCap-for-iOS/releases/latest):
 
-1. **Installer (Recommended)**: `TJCap-for-iOS-Setup-v2.2.3.exe`  
+1. **Installer (Recommended)**: `TJCap-for-iOS-Setup-v2.2.4.exe`  
    Creates shortcuts and registers the DirectShow filters and signed `libusb0` service.
-2. **Portable ZIP**: `TJCap-for-iOS-Portable-v2.2.3.zip`  
+2. **Portable ZIP**: `TJCap-for-iOS-Portable-v2.2.4.zip`  
    Extract all files to a folder and run `TJCap for iOS.exe`.
 
 ---

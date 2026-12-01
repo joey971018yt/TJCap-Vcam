@@ -901,6 +901,37 @@ bool TestUsbDeviceFilterSafetyRules() {
     ASSERT_TRUE(!IsConflictingUsbFunctionDriver("usbaapl64"), "Apple usbaapl64 driver must be allowed");
     ASSERT_TRUE(!IsConflictingUsbFunctionDriver(""), "Empty service name must not be flagged as conflicting");
 
+    // 4. Live USB configuration descriptor parser (bypasses libusb0.dll stale filename descriptor cache)
+    const std::vector<uint8_t> raw_cfg4 = {
+        9, 0x02, 55, 0x00, 2, 4, 0, 0xC0, 250,              // Config #4 (wTotalLength=55, 2 interfaces)
+        9, 0x04, 1, 0, 2, 0xFF, 0xFE, 0x02, 0,              // Interface #1: Apple USBMux (0xFF/0xFE/0x02)
+        7, 0x05, 0x04, 0x02, 0x00, 0x02, 0,                 // EP OUT 0x04 Bulk (512B)
+        7, 0x05, 0x85, 0x02, 0x00, 0x02, 0,                 // EP IN  0x85 Bulk (512B)
+        9, 0x04, 2, 0, 2, 0xFF, 0xFD, 0x00, 0,              // Interface #2: 0xFD (must NOT be mistaken for 0x2A)
+        7, 0x05, 0x06, 0x02, 0x00, 0x02, 0,
+        7, 0x05, 0x87, 0x02, 0x00, 0x02, 0,
+    };
+    const std::vector<uint8_t> raw_cfg5 = {
+        9, 0x02, 55, 0x00, 2, 5, 0, 0xC0, 250,              // Config #5 Valeria (wTotalLength=55, 2 interfaces)
+        9, 0x04, 1, 0, 2, 0xFF, 0xFE, 0x02, 0,              // Interface #1: Coexisting USBMux (0xFF/0xFE/0x02)
+        7, 0x05, 0x04, 0x02, 0x00, 0x02, 0,                 // EP OUT 0x04 Bulk (512B)
+        7, 0x05, 0x85, 0x02, 0x00, 0x02, 0,                 // EP IN  0x85 Bulk (512B)
+        9, 0x04, 2, 0, 2, 0xFF, 0x2A, 0xFF, 0,              // Interface #2: QuickTime Valeria AV (0xFF/0x2A)
+        7, 0x05, 0x05, 0x02, 0x00, 0x02, 0,                 // EP OUT 0x05 Bulk (512B)
+        7, 0x05, 0x86, 0x02, 0x00, 0x02, 0,                 // EP IN  0x86 Bulk (512B)
+    };
+    QtUsbConfigMatch live_m;
+    ASSERT_TRUE(AccumulateRawUsbConfigDescriptor(raw_cfg4, live_m), "Failed parsing raw Config #4");
+    ASSERT_TRUE(!live_m.found_qt && live_m.found_usbmux && live_m.usbmux_config_value == 4 &&
+                    live_m.usbmux_interface_number == 1 && live_m.usbmux_in_ep == 0x85 && live_m.usbmux_out_ep == 0x04,
+                "Config #4 USBMux metadata mismatch");
+    ASSERT_TRUE(AccumulateRawUsbConfigDescriptor(raw_cfg5, live_m), "Failed parsing raw Config #5");
+    ASSERT_TRUE(live_m.found_qt && live_m.qt_config_value == 5 && live_m.qt_interface_number == 2 &&
+                    live_m.bulk_in_ep == 0x86 && live_m.bulk_out_ep == 0x05 &&
+                    live_m.found_qt_usbmux && live_m.qt_usbmux_interface_number == 1 &&
+                    live_m.qt_usbmux_in_ep == 0x85 && live_m.qt_usbmux_out_ep == 0x04,
+                "Config #5 Valeria + coexisting USBMux metadata mismatch");
+
     return true;
 }
 

@@ -111,6 +111,145 @@ inline constexpr uint32_t MaxSelectableDimForUsbSpeed(UsbLinkSpeed speed) {
     }
 }
 
+struct QtUsbConfigMatch {
+    bool found_qt = false;
+    int qt_config_value = -1;
+    int qt_interface_number = -1;
+    int qt_alt_setting = 0;
+    uint8_t bulk_in_ep = 0;
+    uint8_t bulk_out_ep = 0;
+
+    // USBMux interface coexisting inside the QuickTime Valeria configuration (e.g. Config 5)
+    bool found_qt_usbmux = false;
+    int qt_usbmux_interface_number = -1;
+    uint8_t qt_usbmux_in_ep = 0;
+    uint8_t qt_usbmux_out_ep = 0;
+    uint16_t qt_usbmux_out_max_pkt = 512;
+
+    // Standard initial USBMux-only configuration (e.g. Config 4)
+    bool found_usbmux = false;
+    int usbmux_config_value = 1;
+    int usbmux_interface_number = -1;
+    uint8_t usbmux_in_ep = 0;
+    uint8_t usbmux_out_ep = 0;
+    uint16_t usbmux_out_max_pkt = 512;
+
+    uint8_t live_num_configs = 0;
+};
+
+// Parses a raw USB_CONFIGURATION_DESCRIPTOR byte block (fetched directly via GET_DESCRIPTOR 0x80/0x06)
+// so re-enumerated Valeria Config #5 is detected immediately even when libusb0.dll's usb_find_devices()
+// retains a stale 4-configuration cache for the reused \\.\libusb0-XXXX filter slot filename.
+inline bool AccumulateRawUsbConfigDescriptor(std::span<const uint8_t> raw_cfg, QtUsbConfigMatch& m) {
+    if (raw_cfg.size() < 9 || raw_cfg[0] < 9 || raw_cfg[1] != 0x02U) {
+        return false;
+    }
+    const uint16_t total_len =
+        static_cast<uint16_t>(raw_cfg[2] | (static_cast<uint16_t>(raw_cfg[3]) << 8));
+    const size_t limit =
+        (total_len >= 9U && total_len <= raw_cfg.size()) ? static_cast<size_t>(total_len) : raw_cfg.size();
+    const int cfg_val = static_cast<int>(raw_cfg[5]);
+
+    bool has_qt_in_cfg = false;
+    bool has_mux_in_cfg = false;
+    int mux_intf = -1;
+    uint8_t mux_in = 0, mux_out = 0;
+    uint16_t mux_out_mps = 512;
+
+    bool in_alt = false;
+    int cur_intf = -1, cur_alt = 0;
+    uint8_t cur_cls = 0, cur_sub = 0, cur_proto = 0;
+    uint8_t ep_in = 0, ep_out = 0;
+    uint16_t ep_out_mps = 512;
+
+    auto flush_alt = [&]() {
+        if (!in_alt) {
+            return;
+        }
+        if (cur_cls == 0xFFU && cur_sub == 0xFEU && (cur_proto == 0x02U || mux_intf < 0)) {
+            has_mux_in_cfg = true;
+            if (ep_in != 0 && ep_out != 0) {
+                mux_intf = cur_intf;
+                mux_in = ep_in;
+                mux_out = ep_out;
+                mux_out_mps = ep_out_mps;
+            }
+        }
+        if (cur_cls == 0xFFU && cur_sub == 0x2AU) {
+            if (ep_in != 0 && ep_out != 0 && !has_qt_in_cfg) {
+                m.found_qt = true;
+                m.qt_config_value = cfg_val;
+                m.qt_interface_number = cur_intf;
+                m.qt_alt_setting = cur_alt;
+                m.bulk_in_ep = ep_in;
+                m.bulk_out_ep = ep_out;
+                has_qt_in_cfg = true;
+            }
+        }
+        in_alt = false;
+    };
+
+    size_t off = raw_cfg[0];
+    while (off + 2 <= limit) {
+        const uint8_t d_len = raw_cfg[off];
+        const uint8_t d_type = raw_cfg[off + 1];
+        if (d_len < 2U || off + d_len > limit) {
+            break;
+        }
+        if (d_type == 0x04U && d_len >= 9U) {
+            flush_alt();
+            in_alt = true;
+            cur_intf = static_cast<int>(raw_cfg[off + 2]);
+            cur_alt = static_cast<int>(raw_cfg[off + 3]);
+            cur_cls = raw_cfg[off + 5];
+            cur_sub = raw_cfg[off + 6];
+            cur_proto = raw_cfg[off + 7];
+            ep_in = 0;
+            ep_out = 0;
+            ep_out_mps = 512;
+        } else if (d_type == 0x05U && d_len >= 7U && in_alt) {
+            const uint8_t addr = raw_cfg[off + 2];
+            const uint8_t attr = raw_cfg[off + 3];
+            uint16_t mps = static_cast<uint16_t>(
+                (raw_cfg[off + 4] | (static_cast<uint16_t>(raw_cfg[off + 5]) << 8)) & 0x07FFU);
+            if (mps != 64U && mps != 512U && mps != 1024U) {
+                mps = 512U;
+            }
+            if ((attr & 0x03U) == 0x02U) {
+                if ((addr & 0x80U) != 0) {
+                    if (ep_in == 0) ep_in = addr;
+                } else {
+                    if (ep_out == 0) {
+                        ep_out = addr;
+                        ep_out_mps = mps;
+                    }
+                }
+            }
+        }
+        off += d_len;
+    }
+    flush_alt();
+
+    if (has_qt_in_cfg && mux_intf >= 0 && mux_in != 0 && mux_out != 0) {
+        m.found_qt_usbmux = true;
+        m.qt_usbmux_interface_number = mux_intf;
+        m.qt_usbmux_in_ep = mux_in;
+        m.qt_usbmux_out_ep = mux_out;
+        m.qt_usbmux_out_max_pkt = mux_out_mps;
+    }
+    if (has_mux_in_cfg && !has_qt_in_cfg) {
+        m.usbmux_config_value = cfg_val;
+        if (mux_intf >= 0 && mux_in != 0 && mux_out != 0) {
+            m.found_usbmux = true;
+            m.usbmux_interface_number = mux_intf;
+            m.usbmux_in_ep = mux_in;
+            m.usbmux_out_ep = mux_out;
+            m.usbmux_out_max_pkt = mux_out_mps;
+        }
+    }
+    return true;
+}
+
 struct UsbTransportConfig {
     std::string preferred_udid;
     uint32_t read_timeout_ms = 100;

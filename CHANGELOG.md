@@ -4,6 +4,14 @@
 
 ---
 
+## [v2.2.4] - 2026-12-01
+
+### Fixed
+- **修復 `0x52` 重列舉後因 `libusb0.dll` 舊描述子快取導致找不到 `SubClass 0x2A` 介面的問題**：`libusb0.dll` 的 `usb_find_devices()` 僅比對過濾裝置檔名（`\\.\libusb0-0001--0x05ac-0x12ab`），當 iPad / iPhone 在兩次輪詢間完成斷開與重連並沿用同一槽位時，`libusb0.dll` 會丟棄新項目並永久保留舊的 4 組態 `dev->config` 快取。新增 `InspectLiveDeviceConfigs0` 與 `AccumulateRawUsbConfigDescriptor`，改由開啟的控制代碼直接發送 `GET_DESCRIPTOR (0x80/0x06)` 讀取即時組態描述子，立即識別組態 5（`SubClass 0x2A`）。
+- **修正 `0x52` 啟動切換時序與錯誤分類**：關閉配對控制代碼後改以全新控制代碼單次送出 `0x40/0x52`（移除在斷開瞬間連續送出 `0xC0/0x52` 造成延遲錯過重列舉視窗的問題），並在偵測到組態 5 後等待 Windows PnP 穩定；若已通過信任驗證但組態切換逾時，改歸類為 `TJCAP-E302` 並附帶即時組態數診斷資訊。
+
+---
+
 ## [v2.2.3] - 2026-12-01
 
 ### Fixed

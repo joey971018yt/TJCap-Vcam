@@ -4,6 +4,24 @@
 
 ---
 
+## [v2.2.2] - 2026-12-01
+
+### Fixed
+- **修復免 iTunes 獨立配對 `lockdownd` 立即斷線（`RST`）與連帶 `TJCAP-E303`**：`usbmux` 偽 TCP 資料封包改為僅帶 `TH_ACK (0x10)` 旗標（移除會觸發 iOS `usbmux` 強制 `RST` 的 `TH_PUSH`），結束連線改送 `TH_RST (0x04)`；配對失敗時不再靜默吞掉錯誤並強切 QuickTime 組態，避免裝置未信任卻進入 8.5 秒逾時 `TJCAP-E303`。
+- **補齊 `StartSession` 原生 Windows Schannel TLS 1.2 雙向憑證驗證**：收到 `EnableSessionSSL = true` 後，透過 Windows 內建 `secur32` / `ncrypt` / `crypt32` 完成客戶端憑證（`HostCertificate` + `HostPrivateKey`）TLS 1.2 交握與加密 `StopSession`，確保 iOS 設定 `TrustedHostAttached = true`，並自動偵測、清除手機端已重設信任之失效配對檔。
+- **補齊 QuickTime（Valeria）重列舉後的組態 5 信任驗證**：發送 `(0x40, 0x52, 0x0000, 0x0002)` 切換並重新列舉至組態 5 後，先對組態 5 共存的 `usbmux` 介面執行快速 `StartSession` + TLS 驗證再擷取 `QuickTime` 影音介面。
+- **修復 USB 2.0 封包分片重組、24 碼序號正規化與系統健檢誤判**：修正 `< 16384` 位元組分片與黏包串流解析、將新世代 iPhone/iPad 24 碼十六進位 USB 序號轉為標準 `8-16` 連字號 UDID，並修正診斷視窗將 `usbaapl64.sys` 誤判為 Apple 背景服務執行中的問題。
+
+---
+
+## [v2.2.1] - 2026-11-30
+
+### Fixed
+- **修復 `libusb_open` 報錯 `-5 (Entity not found)`**：在 `usb_ios_transport.cpp` 新增直接呼叫 `libusb0.dll` 的 USB 傳輸後端作為主要路徑，繞過 `libusb-1.0` 在 `usbccgp` 複合裝置上忽略 `UpperFilters=libusb0` 的問題，不需 `libusbK.dll` 或 UsbDk。
+- **修正診斷錯誤分類**：`libusb_open` 的 `code -5 (Entity not found)` 改歸類為 `TJCAP-E202`，不再誤判為 `TJCAP-E203`（權限遭拒）。
+
+---
+
 ## [v2.2.0] - 2026-11-30
 
 ### Added

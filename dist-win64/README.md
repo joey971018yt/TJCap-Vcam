@@ -46,9 +46,9 @@
 
 請至 [Releases](https://github.com/joey971018yt/TJCap-for-iOS/releases/latest) 下載最新版本：
 
-1. **安裝版（建議）**：`TJCap-for-iOS-Setup-v2.2.0.exe`  
+1. **安裝版（建議）**：`TJCap-for-iOS-Setup-v2.2.2.exe`  
    自動建立桌面捷徑並註冊 DirectShow 虛擬擷取卡與 WHQL 簽章 `libusb0` 過濾服務。
-2. **免安裝便攜版**：`TJCap-for-iOS-Portable-v2.2.0.zip`  
+2. **免安裝便攜版**：`TJCap-for-iOS-Portable-v2.2.2.zip`  
    完整解壓縮後執行 `TJCap for iOS.exe`。
 
 兩種版本皆支援程式內檢查更新與 `SHA-256` 校驗自動升級。

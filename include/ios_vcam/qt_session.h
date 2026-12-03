@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <functional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -63,6 +64,11 @@ public:
     uint64_t VideoFramesReceived() const { return video_packets_count_.load(std::memory_order_relaxed); }
     uint64_t AudioPacketsReceived() const { return audio_packets_count_.load(std::memory_order_relaxed); }
     AudioStreamBasicDescription NegotiatedAudioFormat() const { return audio_format_; }
+    bool IsAfmtCompleted() const { return afmt_completed_.load(std::memory_order_acquire); }
+    uint32_t NegotiatedVideoCodec() const { return negotiated_codec_.load(std::memory_order_relaxed); }
+
+    // One-line snapshot of QuickTime handshake state & counters for the X-ray diagnostic dump
+    std::string GetSessionDiagSummary() const;
 
 private:
     bool HandleCompletePacket(std::span<const uint8_t> pkt);
@@ -99,6 +105,23 @@ private:
     std::atomic<uint64_t> total_rx_bytes_{0};
     std::atomic<uint64_t> video_packets_count_{0};
     std::atomic<uint64_t> audio_packets_count_{0};
+
+    // Diagnostic telemetry (read cross-thread by the watchdog via GetSessionDiagSummary)
+    std::atomic<bool> afmt_completed_{false};
+    std::atomic<uint64_t> rx_packets_count_{0};
+    std::atomic<uint64_t> resync_bytes_skipped_{0};
+    std::atomic<uint64_t> tx_packets_count_{0};
+    std::atomic<uint64_t> tx_bytes_count_{0};
+    std::atomic<uint64_t> tx_fail_count_{0};
+    std::atomic<uint64_t> feed_packets_count_{0};
+    std::atomic<uint64_t> feed_parse_fail_count_{0};
+    std::atomic<uint32_t> last_rx_magic_{0};
+    std::atomic<uint32_t> last_sync_subtype_{0};
+    std::atomic<uint32_t> last_asyn_subtype_{0};
+    std::atomic<uint32_t> negotiated_codec_{0};
+    std::atomic<uint32_t> diag_width_{0};
+    std::atomic<uint32_t> diag_height_{0};
+    std::atomic<uint32_t> diag_sps_count_{0};
 };
 
 }  // namespace ios_vcam

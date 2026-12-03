@@ -401,10 +401,12 @@ int main(int argc, char** argv) {
                 DiagSeverity sev = (cur_diag == DiagCode::E301_IosNotTrustedOrLocked)
                                        ? DiagSeverity::Warning
                                        : DiagSeverity::Error;
+                std::cout << "[DiagDump] USB: " << usb.GetTransportDiagSummary() << "\n";
                 std::cout << FormatHostDiagLine(cur_diag, sev, usb_err) << "\n";
                 last_log = now;
             } else if (now - last_log >= std::chrono::seconds(5)) {
                 std::cout << "[USB] " << usb_err << "\n";
+                std::cout << "[DiagDump] USB: " << usb.GetTransportDiagSummary() << "\n";
                 last_log = now;
             }
             for (int i = 0; i < 15 && !g_stop_flag.load(std::memory_order_relaxed); ++i) {
@@ -435,6 +437,8 @@ int main(int argc, char** argv) {
                                  "GPU D3D11VA 硬體解碼初始化失敗，已自動切換為 CPU 軟體解碼模式。")
                           << "\n";
             } else {
+                std::cout << FormatHostStageLine(12, StageTraceState::Failed, "Decoder init failed: " + dec_err)
+                          << "\n";
                 std::cerr << FormatHostDiagLine(DiagCode::E401_DecoderInitFailed, DiagSeverity::Critical, dec_err)
                           << "\n";
                 usb.CloseAndRestoreUsbMux();
@@ -448,7 +452,7 @@ int main(int argc, char** argv) {
         }
         std::cout << "[Decoder] Windows Media Foundation H.264 MFT initialized ("
                   << (decoder.IsHardwareAccelerated() ? "D3D11VA Hardware GPU" : "CPU Software Fallback")
-                  << ")\n";
+                  << ") | " << decoder.GetDecoderDiagSummary() << "\n";
 
         std::atomic<uint32_t> session_flags{
             (decoder.IsHardwareAccelerated() ? kStreamFlagHwAccelerated : 0U) |
@@ -513,7 +517,17 @@ int main(int argc, char** argv) {
                     vpkt.height,
                     [&](const DecodedNV12View& view) {
                         emitted_frame = true;
-                        got_any_frame.store(true, std::memory_order_release);
+                        if (!got_any_frame.exchange(true, std::memory_order_acq_rel)) {
+                            char s12[192] = {0};
+                            std::snprintf(
+                                s12,
+                                sizeof(s12),
+                                "First NV12 frame decoded (%ux%u, %s)",
+                                view.width,
+                                view.height,
+                                decoder.IsHardwareAccelerated() ? "D3D11-HW" : "Software");
+                            std::cout << FormatHostStageLine(12, StageTraceState::Passed, s12) << std::endl;
+                        }
                         consecutive_dec_failures = 0;
 
                         auto dec_t1 = std::chrono::steady_clock::now();
@@ -686,32 +700,43 @@ int main(int argc, char** argv) {
                         warned_no_frames = true;
                         uint64_t rx_bytes = session.RawBytesReceived();
                         uint64_t v_pkts = session.VideoFramesReceived();
+                        uint8_t stall_stage = 12;
                         std::string stage_msg;
                         if (rx_bytes == 0 || !session.IsPingCompleted()) {
+                            stall_stage = 9;
                             stage_msg =
                                 "QuickTime 影音介面已認領但超過 9 秒未收到裝置 PING 封包 (rx=" +
                                 std::to_string(rx_bytes) +
                                 "B)：請確認裝置螢幕處於解鎖亮屏狀態並滑動一下螢幕；若仍無回應請重新插拔 USB 線。";
                         } else if (!session.IsCwpaCompleted()) {
+                            stall_stage = 10;
                             stage_msg =
                                 "QuickTime 握手停留在第 1/4 階段 (已回應 PING, rx=" +
                                 std::to_string(rx_bytes) +
                                 "B，未收到 SYNC CWPA)：請確認裝置螢幕保持解鎖亮屏並滑動一下畫面。";
                         } else if (!session.IsStreaming()) {
+                            stall_stage = 11;
                             stage_msg =
                                 "QuickTime 握手停留在第 2/4 階段 (已送出 HPD1/HPA1, rx=" +
                                 std::to_string(rx_bytes) +
                                 "B，未收到 SYNC CVRP)：請確認 iPad/iPhone 螢幕未鎖屏並滑動一下畫面。";
                         } else if (v_pkts == 0) {
+                            stall_stage = 12;
                             stage_msg =
                                 "QuickTime 4/4 握手已完成 (rx=" + std::to_string(rx_bytes) +
                                 "B)，等待 iOS 傳送首張 H.264 關鍵影格：請解鎖亮屏並滑動一下螢幕觸發畫面更新！";
                         } else {
+                            stall_stage = 12;
                             stage_msg =
                                 "已收到 " + std::to_string(v_pkts) + " 個視訊封包 (rx=" +
                                 std::to_string(rx_bytes) +
                                 "B)，但 H.264 解碼器尚未輸出畫面：可嘗試關閉「GPU 硬體解碼 (D3D11VA)」改用軟體解碼。";
                         }
+                        std::cout << FormatHostStageLine(stall_stage, StageTraceState::Failed, stage_msg)
+                                  << std::endl;
+                        std::cout << "[DiagDump] USB: " << usb.GetTransportDiagSummary()
+                                  << " | QT: " << session.GetSessionDiagSummary()
+                                  << " | Decoder: " << decoder.GetDecoderDiagSummary() << std::endl;
                         std::cout << FormatHostDiagLine(
                                          DiagCode::E303_HandshakeNoFrames,
                                          DiagSeverity::Warning,
@@ -736,6 +761,25 @@ int main(int argc, char** argv) {
         session_done.store(true, std::memory_order_release);
         if (session_watchdog.joinable()) {
             session_watchdog.join();
+        }
+
+        if (!g_stop_flag.load(std::memory_order_relaxed)) {
+            if (!got_any_frame.load(std::memory_order_acquire) && !loop_err.empty()) {
+                uint8_t fail_stage = 8;
+                if (session.IsStreaming()) {
+                    fail_stage = 12;
+                } else if (session.IsCwpaCompleted()) {
+                    fail_stage = 11;
+                } else if (session.IsPingCompleted()) {
+                    fail_stage = 10;
+                }
+                std::cout << FormatHostStageLine(
+                                 fail_stage, StageTraceState::Failed, "Bulk read loop exited: " + loop_err)
+                          << "\n";
+            }
+            std::cout << "[DiagDump] USB: " << usb.GetTransportDiagSummary()
+                      << " | QT: " << session.GetSessionDiagSummary()
+                      << " | Decoder: " << decoder.GetDecoderDiagSummary() << "\n";
         }
 
         const bool usb_alive = !usb.IsDeviceDisconnected();

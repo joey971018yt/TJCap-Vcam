@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ios_usb_vcam VERSION 2.2.4 LANGUAGES CXX)
+project(ios_usb_vcam VERSION 2.2.5 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -177,6 +177,7 @@ if(WIN32)
         winhttp
         bcrypt
         windowscodecs
+        version
     )
     if(MINGW)
         target_compile_definitions(ios_vcam_gui PRIVATE IOS_VCAM_EMBED_RC_MANIFEST=1)

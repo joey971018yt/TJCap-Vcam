@@ -606,6 +606,243 @@ bool ParseHostDiagLine(std::string_view line_utf8, ParsedDiagEvent& out_event) {
     return true;
 }
 
+namespace {
+
+struct StageLabelPair {
+    const char* zh;
+    const char* en;
+};
+
+constexpr StageLabelPair kStageLabels[kPipelineStageCount] = {
+    {"S01 USB 裝置列舉與過濾槽位", "S01 USB Enumeration & Filter Slot"},
+    {"S02 開啟代碼與即時描述子  ", "S02 Handle Open & Live Descriptors"},
+    {"S03 初始 USBMux 與 TCP 連線", "S03 Initial USBMux & TCP:62078"},
+    {"S04 裝置機型與 TLS 信任驗證", "S04 Device Meta & TLS Trust Verify"},
+    {"S05 發送 0x52 與重列舉追蹤", "S05 Valeria 0x52 & Re-enumeration"},
+    {"S06 切換 QuickTime 組態 #5 ", "S06 Select QuickTime Config #5"},
+    {"S07 組態 #5 獨立信任常駐  ", "S07 Config #5 USBMux Keepalive"},
+    {"S08 認領 0x2A 與非同步佇列", "S08 Claim 0x2A & Async URB Ring"},
+    {"S09 QuickTime 握手 1/4 PING", "S09 QuickTime 1/4 PING"},
+    {"S10 QuickTime 握手 2/4 CWPA", "S10 QuickTime 2/4 CWPA (HPD1/HPA1)"},
+    {"S11 QuickTime 握手 3-4 CVRP", "S11 QuickTime 3-4/4 AFMT & CVRP"},
+    {"S12 視訊封包 FEED 與解碼輸出", "S12 Video FEED & H.264 NV12 Decode"},
+};
+
+const char* StageStateTag(StageTraceState st) {
+    switch (st) {
+        case StageTraceState::Waiting:
+            return "WAIT";
+        case StageTraceState::Passed:
+            return "PASS";
+        case StageTraceState::Skipped:
+            return "SKIP";
+        case StageTraceState::Failed:
+            return "FAIL";
+        default:
+            return "----";
+    }
+}
+
+StageTraceState ParseStageStateToken(std::string_view tok) {
+    if (tok == "PASS") return StageTraceState::Passed;
+    if (tok == "WAIT") return StageTraceState::Waiting;
+    if (tok == "SKIP") return StageTraceState::Skipped;
+    if (tok == "FAIL") return StageTraceState::Failed;
+    return StageTraceState::NotReached;
+}
+
+void ResetPipelineStages(PipelineTraceAnalysis& tr) {
+    tr.failed_stage = 0;
+    tr.waiting_stage = 0;
+    tr.last_passed_stage = 0;
+    for (size_t i = 0; i < kPipelineStageCount; ++i) {
+        tr.stages[i].stage_num = static_cast<uint8_t>(i + 1U);
+        tr.stages[i].state = StageTraceState::NotReached;
+        tr.stages[i].detail_utf8.clear();
+    }
+}
+
+}  // namespace
+
+std::string FormatHostStageLine(uint8_t stage_num, StageTraceState state, std::string_view detail_utf8) {
+    if (stage_num < 1U || stage_num > kPipelineStageCount) {
+        stage_num = 1U;
+    }
+    char prefix[32] = {0};
+    std::snprintf(prefix, sizeof(prefix), "[Stage S%02u|%s] ", static_cast<unsigned>(stage_num), StageStateTag(state));
+    std::string out(prefix);
+    out.append(detail_utf8.data(), detail_utf8.size());
+    return out;
+}
+
+PipelineTraceAnalysis AnalyzeLogIntoPipelineTrace(std::string_view log_utf8) {
+    PipelineTraceAnalysis tr;
+    ResetPipelineStages(tr);
+
+    size_t pos = 0;
+    while (pos < log_utf8.size()) {
+        size_t nl = log_utf8.find('\n', pos);
+        std::string_view line = (nl == std::string_view::npos)
+                                    ? log_utf8.substr(pos)
+                                    : log_utf8.substr(pos, nl - pos);
+        if (!line.empty() && line.back() == '\r') {
+            line.remove_suffix(1);
+        }
+
+        // Start of a fresh wired capture attempt resets per-attempt stage state so earlier retries don't mix
+        if (line.find("[啟動] 有線擷取") != std::string_view::npos ||
+            line.find("[Start] Wired capture") != std::string_view::npos) {
+            ResetPipelineStages(tr);
+            tr.has_session = true;
+            tr.attempt_count = 0;
+            tr.prior_failed_stage = 0;
+            tr.prior_furthest_stage = 0;
+            tr.prior_fail_detail_utf8.clear();
+        } else if (line.find("[Host] Waiting for iPhone") != std::string_view::npos && !tr.has_session) {
+            tr.has_session = true;
+        }
+
+        constexpr std::string_view kStagePrefix = "[Stage S";
+        size_t sp = line.find(kStagePrefix);
+        if (sp != std::string_view::npos && sp + 11 <= line.size()) {
+            char d0 = line[sp + 8];
+            char d1 = line[sp + 9];
+            if (d0 >= '0' && d0 <= '9' && d1 >= '0' && d1 <= '9' && line[sp + 10] == '|') {
+                int snum = (d0 - '0') * 10 + (d1 - '0');
+                size_t close_br = line.find(']', sp + 11);
+                if (snum >= 1 && snum <= static_cast<int>(kPipelineStageCount) &&
+                    close_br != std::string_view::npos) {
+                    std::string_view st_tok = line.substr(sp + 11, close_br - (sp + 11));
+                    StageTraceState st = ParseStageStateToken(st_tok);
+                    if (st != StageTraceState::NotReached) {
+                        size_t d_start = close_br + 1;
+                        while (d_start < line.size() && line[d_start] == ' ') {
+                            ++d_start;
+                        }
+                        tr.has_session = true;
+                        if (snum == 1) {
+                            // A new S01 after later stages were recorded = host retried OpenAndClaim (new attempt)
+                            int furthest = 0;
+                            int failed = 0;
+                            for (size_t k = 0; k < kPipelineStageCount; ++k) {
+                                if (tr.stages[k].state != StageTraceState::NotReached) {
+                                    furthest = static_cast<int>(k + 1U);
+                                }
+                                if (tr.stages[k].state == StageTraceState::Failed && failed == 0) {
+                                    failed = static_cast<int>(k + 1U);
+                                }
+                            }
+                            if (furthest >= 2 || failed != 0) {
+                                tr.prior_furthest_stage = furthest;
+                                tr.prior_failed_stage = failed;
+                                tr.prior_fail_detail_utf8 =
+                                    (failed != 0) ? tr.stages[failed - 1].detail_utf8 : std::string();
+                                ResetPipelineStages(tr);
+                                ++tr.attempt_count;
+                            } else if (tr.attempt_count == 0) {
+                                tr.attempt_count = 1;
+                            }
+                        }
+                        auto& slot = tr.stages[snum - 1];
+                        slot.state = st;
+                        slot.detail_utf8.assign(line.substr(d_start));
+                    }
+                }
+            }
+        }
+
+        if (nl == std::string_view::npos) {
+            break;
+        }
+        pos = nl + 1;
+    }
+
+    for (size_t i = 0; i < kPipelineStageCount; ++i) {
+        StageTraceState st = tr.stages[i].state;
+        int num = static_cast<int>(i + 1U);
+        if (st == StageTraceState::Passed || st == StageTraceState::Skipped) {
+            tr.last_passed_stage = num;
+        } else if (st == StageTraceState::Failed && tr.failed_stage == 0) {
+            tr.failed_stage = num;
+        } else if (st == StageTraceState::Waiting) {
+            tr.waiting_stage = num;
+        }
+    }
+    return tr;
+}
+
+std::string FormatPipelineTraceReport(const PipelineTraceAnalysis& trace, AppLanguage lang) {
+    const bool en = (lang == AppLanguage::EnUS);
+    std::string out;
+    out.reserve(2048);
+
+    if (!trace.has_session) {
+        out += en ? "- No wired capture attempt recorded in this session yet (click 'Start Capture' first to record full S01..S12 trace).\n"
+                  : "- 本次執行尚未發起有線擷取（請先點擊一次「開始擷取」，系統即會完整記錄 S01..S12 每一步驟狀態與回傳碼）。\n";
+        return out;
+    }
+
+    if (trace.failed_stage >= 1 && trace.failed_stage <= static_cast<int>(kPipelineStageCount)) {
+        const auto& slot = trace.stages[trace.failed_stage - 1];
+        const auto& lbl = kStageLabels[trace.failed_stage - 1];
+        out += en ? ">>> EXACT FAILURE STAGE: " : ">>> 明確故障環節定位：";
+        out += (en ? lbl.en : lbl.zh);
+        if (!slot.detail_utf8.empty()) {
+            out += " — " + slot.detail_utf8;
+        }
+        out += "\n";
+    } else if (trace.waiting_stage >= 1 && trace.waiting_stage <= static_cast<int>(kPipelineStageCount) &&
+               trace.stages[kPipelineStageCount - 1].state != StageTraceState::Passed) {
+        const auto& slot = trace.stages[trace.waiting_stage - 1];
+        const auto& lbl = kStageLabels[trace.waiting_stage - 1];
+        out += en ? ">>> CURRENT STALLED / WAITING STAGE: " : ">>> 目前停留／等待環節：";
+        out += (en ? lbl.en : lbl.zh);
+        if (!slot.detail_utf8.empty()) {
+            out += " — " + slot.detail_utf8;
+        }
+        out += "\n";
+    } else if (trace.stages[kPipelineStageCount - 1].state == StageTraceState::Passed) {
+        out += en ? ">>> ALL 12 STAGES PASSED: Live video frames decoded & published successfully.\n"
+                  : ">>> 全部 12 階段皆已通過：視訊影格已成功解碼並輸出至共享記憶體。\n";
+    }
+
+    if (trace.attempt_count > 1) {
+        out += en ? "- Connection attempts in this capture session: " : "- 本次擷取期間主機已重試連線次數：";
+        out += std::to_string(trace.attempt_count);
+        out += en ? " (checklist below shows the LATEST attempt)\n" : " 次（下方清單顯示「最新一次」嘗試）\n";
+        if (trace.prior_furthest_stage > 0) {
+            out += en ? "- Previous attempt reached up to: " : "- 上一次嘗試最遠到達：";
+            out += (en ? kStageLabels[trace.prior_furthest_stage - 1].en : kStageLabels[trace.prior_furthest_stage - 1].zh);
+            out += "\n";
+        }
+        if (trace.prior_failed_stage > 0) {
+            out += en ? "- Previous attempt failed at: " : "- 上一次嘗試故障於：";
+            out += (en ? kStageLabels[trace.prior_failed_stage - 1].en : kStageLabels[trace.prior_failed_stage - 1].zh);
+            if (!trace.prior_fail_detail_utf8.empty()) {
+                out += " — " + trace.prior_fail_detail_utf8;
+            }
+            out += "\n";
+        }
+    }
+
+    for (size_t i = 0; i < kPipelineStageCount; ++i) {
+        const auto& slot = trace.stages[i];
+        const auto& lbl = kStageLabels[i];
+        out += "  [";
+        out += StageStateTag(slot.state);
+        out += "] ";
+        out += (en ? lbl.en : lbl.zh);
+        out += " : ";
+        if (!slot.detail_utf8.empty()) {
+            out += slot.detail_utf8;
+        } else if (slot.state == StageTraceState::NotReached) {
+            out += en ? "(Not reached)" : "（尚未進入此階段）";
+        }
+        out += "\n";
+    }
+    return out;
+}
+
 std::string DescribeProcessExitCode(uint32_t exit_code, AppLanguage lang) {
     char hex_buf[32] = {0};
     std::snprintf(hex_buf, sizeof(hex_buf), "0x%08X (%u)", exit_code, exit_code);

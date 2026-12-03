@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cctype>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <mutex>
 #include <span>
@@ -135,6 +136,7 @@ struct QtUsbConfigMatch {
     uint16_t usbmux_out_max_pkt = 512;
 
     uint8_t live_num_configs = 0;
+    std::string layout_summary;
 };
 
 // Parses a raw USB_CONFIGURATION_DESCRIPTOR byte block (fetched directly via GET_DESCRIPTOR 0x80/0x06)
@@ -148,6 +150,7 @@ inline bool AccumulateRawUsbConfigDescriptor(std::span<const uint8_t> raw_cfg, Q
         static_cast<uint16_t>(raw_cfg[2] | (static_cast<uint16_t>(raw_cfg[3]) << 8));
     const size_t limit =
         (total_len >= 9U && total_len <= raw_cfg.size()) ? static_cast<size_t>(total_len) : raw_cfg.size();
+    const int num_intf_hdr = static_cast<int>(raw_cfg[4]);
     const int cfg_val = static_cast<int>(raw_cfg[5]);
 
     bool has_qt_in_cfg = false;
@@ -161,11 +164,40 @@ inline bool AccumulateRawUsbConfigDescriptor(std::span<const uint8_t> raw_cfg, Q
     uint8_t cur_cls = 0, cur_sub = 0, cur_proto = 0;
     uint8_t ep_in = 0, ep_out = 0;
     uint16_t ep_out_mps = 512;
+    std::string cfg_if_desc;
 
     auto flush_alt = [&]() {
         if (!in_alt) {
             return;
         }
+        char ibuf[48] = {0};
+        if (ep_in != 0 || ep_out != 0) {
+            std::snprintf(
+                ibuf,
+                sizeof(ibuf),
+                "%sIf%d.%d=%02X/%02X/%02X[%02X,%02X]",
+                cfg_if_desc.empty() ? "" : ",",
+                cur_intf,
+                cur_alt,
+                cur_cls,
+                cur_sub,
+                cur_proto,
+                ep_in,
+                ep_out);
+        } else {
+            std::snprintf(
+                ibuf,
+                sizeof(ibuf),
+                "%sIf%d.%d=%02X/%02X/%02X",
+                cfg_if_desc.empty() ? "" : ",",
+                cur_intf,
+                cur_alt,
+                cur_cls,
+                cur_sub,
+                cur_proto);
+        }
+        cfg_if_desc += ibuf;
+
         if (cur_cls == 0xFFU && cur_sub == 0xFEU && (cur_proto == 0x02U || mux_intf < 0)) {
             has_mux_in_cfg = true;
             if (ep_in != 0 && ep_out != 0) {
@@ -229,6 +261,12 @@ inline bool AccumulateRawUsbConfigDescriptor(std::span<const uint8_t> raw_cfg, Q
         off += d_len;
     }
     flush_alt();
+
+    char cprefix[32] = {0};
+    std::snprintf(cprefix, sizeof(cprefix), "%sCfg#%d(%dif:", m.layout_summary.empty() ? "" : " ", cfg_val, num_intf_hdr);
+    m.layout_summary += cprefix;
+    m.layout_summary += cfg_if_desc;
+    m.layout_summary += ")";
 
     if (has_qt_in_cfg && mux_intf >= 0 && mux_in != 0 && mux_out != 0) {
         m.found_qt_usbmux = true;
@@ -294,6 +332,7 @@ public:
     bool IsDeviceDisconnected() const;
     std::string ConnectedDeviceDescription() const { return device_desc_; }
     UsbLinkSpeed ConnectedLinkSpeed() const { return connected_speed_; }
+    std::string GetTransportDiagSummary() const;
 
 private:
     struct Impl;

@@ -18,6 +18,7 @@
 #include <dbt.h>
 #include <setupapi.h>
 #include <shellapi.h>
+#include <winver.h>
 
 #include <algorithm>
 #include <atomic>
@@ -1464,6 +1465,331 @@ private:
     std::thread dl_thread_;
 };
 
+std::string MaskPnpInstanceTailUtf8(const std::string& inst_id) {
+    size_t slash = inst_id.rfind('\\');
+    if (slash == std::string::npos || slash + 1 >= inst_id.size()) {
+        return inst_id;
+    }
+    std::string tail = inst_id.substr(slash + 1);
+    bool all_alnum_dash = (tail.size() >= 16);
+    for (char c : tail) {
+        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-' && c != '_') {
+            all_alnum_dash = false;
+            break;
+        }
+    }
+    if (all_alnum_dash && tail.find('&') == std::string::npos) {
+        return inst_id.substr(0, slash + 1) + tail.substr(0, 4) + "****-REDACTED";
+    }
+    return inst_id;
+}
+
+std::string QueryBinaryFileVersionSummary(const std::filesystem::path& file_path) {
+    std::error_code ec;
+    if (!std::filesystem::exists(file_path, ec)) {
+        return "MISSING";
+    }
+    uint64_t fsz = std::filesystem::file_size(file_path, ec);
+    std::string ver_str = "no-ver";
+    DWORD handle = 0;
+    DWORD visz = GetFileVersionInfoSizeW(file_path.c_str(), &handle);
+    if (visz > 0) {
+        std::vector<BYTE> vbuf(visz);
+        if (GetFileVersionInfoW(file_path.c_str(), 0, visz, vbuf.data())) {
+            VS_FIXEDFILEINFO* ffi = nullptr;
+            UINT flen = 0;
+            if (VerQueryValueW(vbuf.data(), L"\\", reinterpret_cast<LPVOID*>(&ffi), &flen) && ffi &&
+                flen >= sizeof(VS_FIXEDFILEINFO)) {
+                char vb[64] = {0};
+                std::snprintf(
+                    vb,
+                    sizeof(vb),
+                    "%u.%u.%u.%u",
+                    static_cast<unsigned>(HIWORD(ffi->dwFileVersionMS)),
+                    static_cast<unsigned>(LOWORD(ffi->dwFileVersionMS)),
+                    static_cast<unsigned>(HIWORD(ffi->dwFileVersionLS)),
+                    static_cast<unsigned>(LOWORD(ffi->dwFileVersionLS)));
+                ver_str = vb;
+            }
+        }
+    }
+    char out[128] = {0};
+    std::snprintf(
+        out, sizeof(out), "present (%llu B, ver=%s)", static_cast<unsigned long long>(fsz), ver_str.c_str());
+    return std::string(out);
+}
+
+std::string QueryRegistryStringValueUtf8(HKEY hKey, const wchar_t* value_name) {
+    wchar_t buf[512] = {0};
+    DWORD cb = sizeof(buf) - sizeof(wchar_t);
+    DWORD type = 0;
+    if (RegQueryValueExW(hKey, value_name, nullptr, &type, reinterpret_cast<BYTE*>(buf), &cb) == ERROR_SUCCESS &&
+        (type == REG_SZ || type == REG_EXPAND_SZ)) {
+        return WideToUtf8Str(buf);
+    }
+    return {};
+}
+
+std::string FormatScmServiceState(SC_HANDLE scm, const wchar_t* svc_name) {
+    SC_HANDLE svc = OpenServiceW(scm, svc_name, SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG);
+    if (!svc) {
+        DWORD err = GetLastError();
+        if (err == ERROR_SERVICE_DOES_NOT_EXIST) {
+            return "NOT_INSTALLED";
+        }
+        return "OPEN_ERR(" + std::to_string(err) + ")";
+    }
+    std::string state_str = "UNKNOWN";
+    SERVICE_STATUS ss{};
+    if (QueryServiceStatus(svc, &ss)) {
+        switch (ss.dwCurrentState) {
+            case SERVICE_STOPPED: state_str = "STOPPED"; break;
+            case SERVICE_START_PENDING: state_str = "START_PENDING"; break;
+            case SERVICE_STOP_PENDING: state_str = "STOP_PENDING"; break;
+            case SERVICE_RUNNING: state_str = "RUNNING"; break;
+            case SERVICE_PAUSED: state_str = "PAUSED"; break;
+            default: state_str = "STATE_" + std::to_string(ss.dwCurrentState); break;
+        }
+    }
+    std::string start_str = "?";
+    DWORD needed = 0;
+    QueryServiceConfigW(svc, nullptr, 0, &needed);
+    if (needed > 0) {
+        std::vector<BYTE> cfg_buf(needed);
+        auto* cfg = reinterpret_cast<QUERY_SERVICE_CONFIGW*>(cfg_buf.data());
+        if (QueryServiceConfigW(svc, cfg, needed, &needed)) {
+            switch (cfg->dwStartType) {
+                case SERVICE_BOOT_START: start_str = "BOOT"; break;
+                case SERVICE_SYSTEM_START: start_str = "SYSTEM"; break;
+                case SERVICE_AUTO_START: start_str = "AUTO"; break;
+                case SERVICE_DEMAND_START: start_str = "MANUAL"; break;
+                case SERVICE_DISABLED: start_str = "DISABLED"; break;
+                default: start_str = std::to_string(cfg->dwStartType); break;
+            }
+        }
+    }
+    CloseServiceHandle(svc);
+    return state_str + " (start=" + start_str + ")";
+}
+
+std::string BuildAppleUsbPnpXrayReport(
+    const std::filesystem::path& app_dir,
+    bool host_running,
+    AppLanguage lang) {
+    const bool en = (lang == AppLanguage::EnUS);
+    std::string out;
+    out.reserve(4096);
+
+    if (host_running) {
+        out += en ? "- [INFO] Capture host is currently running; skipped opening raw USB handles to avoid interfering with live stream.\n"
+                  : "- [INFO] 擷取主程序執行中，已略過主動開啟 USB Handle 以免干擾傳輸（僅讀取唯讀 PnP 與服務狀態）。\n";
+    }
+
+    // A. Enumerate all present VID_05AC USB PnP nodes (parent + MI_xx child interfaces)
+    int apple_node_count = 0;
+    HDEVINFO dev_info = SetupDiGetClassDevsW(nullptr, L"USB", nullptr, DIGCF_ALLCLASSES | DIGCF_PRESENT);
+    if (dev_info != INVALID_HANDLE_VALUE) {
+        SP_DEVINFO_DATA dev_data{};
+        dev_data.cbSize = sizeof(dev_data);
+        for (DWORD idx = 0; SetupDiEnumDeviceInfo(dev_info, idx, &dev_data); ++idx) {
+            wchar_t inst_buf[512] = {0};
+            SetupDiGetDeviceInstanceIdW(dev_info, &dev_data, inst_buf, 511, nullptr);
+            std::wstring inst_w(inst_buf);
+
+            BYTE hwid_buf[2048] = {0};
+            DWORD reg_type = 0, req_size = 0;
+            std::vector<std::wstring> hwids;
+            if (SetupDiGetDeviceRegistryPropertyW(
+                    dev_info, &dev_data, SPDRP_HARDWAREID, &reg_type, hwid_buf, sizeof(hwid_buf), &req_size)) {
+                hwids = ParseMultiSz(hwid_buf, req_size);
+            }
+
+            bool is_apple = (ToLowerWide(inst_w).find(L"vid_05ac") != std::wstring::npos);
+            if (!is_apple) {
+                for (const auto& id : hwids) {
+                    if (ToLowerWide(id).find(L"vid_05ac") != std::wstring::npos) {
+                        is_apple = true;
+                        break;
+                    }
+                }
+            }
+            if (!is_apple) {
+                continue;
+            }
+
+            ++apple_node_count;
+            wchar_t name_buf[256] = {0};
+            if (!SetupDiGetDeviceRegistryPropertyW(
+                    dev_info, &dev_data, SPDRP_FRIENDLYNAME, nullptr,
+                    reinterpret_cast<BYTE*>(name_buf), sizeof(name_buf) - sizeof(wchar_t), nullptr) ||
+                name_buf[0] == L'\0') {
+                SetupDiGetDeviceRegistryPropertyW(
+                    dev_info, &dev_data, SPDRP_DEVICEDESC, nullptr,
+                    reinterpret_cast<BYTE*>(name_buf), sizeof(name_buf) - sizeof(wchar_t), nullptr);
+            }
+            wchar_t svc_buf[128] = {0};
+            SetupDiGetDeviceRegistryPropertyW(
+                dev_info, &dev_data, SPDRP_SERVICE, nullptr,
+                reinterpret_cast<BYTE*>(svc_buf), sizeof(svc_buf) - sizeof(wchar_t), nullptr);
+
+            auto read_filter_list = [&](DWORD prop) -> std::string {
+                BYTE fbuf[1024] = {0};
+                DWORD fsz = 0, ft = 0;
+                if (!SetupDiGetDeviceRegistryPropertyW(dev_info, &dev_data, prop, &ft, fbuf, sizeof(fbuf), &fsz)) {
+                    return "none";
+                }
+                auto items = ParseMultiSz(fbuf, fsz);
+                if (items.empty()) return "none";
+                std::string joined;
+                for (size_t i = 0; i < items.size(); ++i) {
+                    if (i > 0) joined += ",";
+                    joined += WideToUtf8Str(items[i]);
+                }
+                return joined;
+            };
+            std::string upper_f = read_filter_list(SPDRP_UPPERFILTERS);
+            std::string lower_f = read_filter_list(SPDRP_LOWERFILTERS);
+
+            ULONG cm_status = 0, cm_problem = 0;
+            CONFIGRET cm_rc = CM_Get_DevNode_Status(&cm_status, &cm_problem, dev_data.DevInst, 0);
+
+            std::string parent_id = "n/a";
+            DEVINST parent_inst = 0;
+            if (CM_Get_Parent(&parent_inst, dev_data.DevInst, 0) == CR_SUCCESS) {
+                wchar_t pbuf[512] = {0};
+                if (CM_Get_Device_IDW(parent_inst, pbuf, 511, 0) == CR_SUCCESS) {
+                    parent_id = MaskPnpInstanceTailUtf8(WideToUtf8Str(pbuf));
+                }
+            }
+
+            std::string drv_ver, drv_date, drv_inf, drv_prov;
+            HKEY drv_key = SetupDiOpenDevRegKey(dev_info, &dev_data, DICS_FLAG_GLOBAL, 0, DIREG_DRV, KEY_READ);
+            if (drv_key != INVALID_HANDLE_VALUE) {
+                drv_ver = QueryRegistryStringValueUtf8(drv_key, L"DriverVersion");
+                drv_date = QueryRegistryStringValueUtf8(drv_key, L"DriverDate");
+                drv_inf = QueryRegistryStringValueUtf8(drv_key, L"InfPath");
+                drv_prov = QueryRegistryStringValueUtf8(drv_key, L"ProviderName");
+                RegCloseKey(drv_key);
+            }
+
+            char hdr[160] = {0};
+            std::snprintf(hdr, sizeof(hdr), "- Node #%d: %s\n", apple_node_count,
+                          name_buf[0] ? WideToUtf8Str(name_buf).c_str() : "(unnamed Apple USB node)");
+            out += hdr;
+            out += "    Instance : " + MaskPnpInstanceTailUtf8(WideToUtf8Str(inst_w)) + "\n";
+            if (!hwids.empty()) {
+                out += "    HWID     : " + WideToUtf8Str(hwids[0]);
+                if (hwids.size() > 1) {
+                    out += " | " + WideToUtf8Str(hwids[1]);
+                }
+                out += "\n";
+            }
+            char stline[160] = {0};
+            if (cm_rc == CR_SUCCESS) {
+                std::snprintf(stline, sizeof(stline), "Status=0x%08lX Problem=%lu", cm_status, cm_problem);
+            } else {
+                std::snprintf(stline, sizeof(stline), "CM_Err=%lu", static_cast<unsigned long>(cm_rc));
+            }
+            out += "    Stack    : Service=" + (svc_buf[0] ? WideToUtf8Str(svc_buf) : std::string("(none)")) +
+                   " | UpperFilters=[" + upper_f + "] | LowerFilters=[" + lower_f + "] | " + stline + "\n";
+            if (!drv_ver.empty() || !drv_inf.empty()) {
+                out += "    Driver   : ver=" + (drv_ver.empty() ? "?" : drv_ver) +
+                       " date=" + (drv_date.empty() ? "?" : drv_date) +
+                       " inf=" + (drv_inf.empty() ? "?" : drv_inf) +
+                       " provider=" + (drv_prov.empty() ? "?" : drv_prov) + "\n";
+            }
+            out += "    Parent   : " + parent_id + "\n";
+        }
+        SetupDiDestroyDeviceInfoList(dev_info);
+    }
+    if (apple_node_count == 0) {
+        out += en ? "- Present Apple USB (VID_05AC) PnP nodes: 0 (no iPhone/iPad currently enumerated by Windows)\n"
+                  : "- 目前 Windows 已列舉的 Apple USB (VID_05AC) 裝置節點：0 個（未連接或正處於重列舉間隙）\n";
+    }
+
+    // B. Kernel & user-mode USB/Apple service status
+    out += en ? "- Windows USB / Apple Services:\n" : "- Windows 相關驅動與系統服務狀態：\n";
+    SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, GENERIC_READ);
+    if (scm) {
+        const wchar_t* kSvcList[] = {
+            L"libusb0",
+            L"usbaapl64",
+            L"Apple Mobile Device Service",
+            L"AppleMobileDeviceService",
+            L"AppleKmdfFilter",
+            L"AppleLowerFilter",
+        };
+        for (const wchar_t* sname : kSvcList) {
+            out += "    " + WideToUtf8Str(sname) + " : " + FormatScmServiceState(scm, sname) + "\n";
+        }
+        CloseServiceHandle(scm);
+    } else {
+        out += "    (OpenSCManager failed err=" + std::to_string(GetLastError()) + ")\n";
+    }
+
+    // C. Key USB driver & DLL binary inventory
+    wchar_t sys_dir_buf[MAX_PATH] = {0};
+    std::filesystem::path sys_dir;
+    if (GetSystemDirectoryW(sys_dir_buf, MAX_PATH) > 0) {
+        sys_dir = sys_dir_buf;
+    }
+    out += en ? "- Key USB Driver & DLL Binaries:\n" : "- 核心 USB 驅動與 DLL 版本檢查：\n";
+    if (!sys_dir.empty()) {
+        out += "    System32\\drivers\\libusb0.sys   : " +
+               QueryBinaryFileVersionSummary(sys_dir / L"drivers" / L"libusb0.sys") + "\n";
+        out += "    System32\\libusb0.dll           : " +
+               QueryBinaryFileVersionSummary(sys_dir / L"libusb0.dll") + "\n";
+        out += "    System32\\drivers\\usbaapl64.sys : " +
+               QueryBinaryFileVersionSummary(sys_dir / L"drivers" / L"usbaapl64.sys") + "\n";
+    }
+    out += "    AppDir\\drivers\\libusb0.sys     : " +
+           QueryBinaryFileVersionSummary(app_dir / L"drivers" / L"libusb0.sys") + "\n";
+    out += "    AppDir\\libusb-1.0.dll          : " +
+           QueryBinaryFileVersionSummary(app_dir / L"libusb-1.0.dll") + "\n";
+
+    // D. Pairing record store counts (count only, no UDIDs or key material)
+    auto count_dir_files = [](const std::filesystem::path& dir, int& total_files, bool& has_buid) {
+        total_files = 0;
+        has_buid = false;
+        std::error_code ec;
+        if (!std::filesystem::exists(dir, ec) || !std::filesystem::is_directory(dir, ec)) {
+            return false;
+        }
+        for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+            if (entry.is_regular_file(ec)) {
+                ++total_files;
+                std::wstring fn = ToLowerWide(entry.path().filename().wstring());
+                if (fn.find(L"systembuid") != std::wstring::npos || fn.find(L"buid") != std::wstring::npos) {
+                    has_buid = true;
+                }
+            }
+        }
+        return true;
+    };
+
+    wchar_t env_buf[MAX_PATH] = {0};
+    int tjcap_files = 0, apple_files = 0;
+    bool tjcap_buid = false, apple_buid = false;
+    bool tjcap_dir_ok = false, apple_dir_ok = false;
+    if (GetEnvironmentVariableW(L"LOCALAPPDATA", env_buf, MAX_PATH) > 0) {
+        tjcap_dir_ok = count_dir_files(
+            std::filesystem::path(env_buf) / L"TJCapForiOS" / L"Pairing", tjcap_files, tjcap_buid);
+    }
+    if (GetEnvironmentVariableW(L"ProgramData", env_buf, MAX_PATH) > 0) {
+        apple_dir_ok = count_dir_files(
+            std::filesystem::path(env_buf) / L"Apple" / L"Lockdown", apple_files, apple_buid);
+    }
+    out += en ? "- Pairing Record Stores (counts only, UDIDs omitted):\n"
+              : "- 本機配對紀錄庫狀態（僅統計筆數，不含裝置序號與私鑰）：\n";
+    out += "    TJCapForiOS\\Pairing : " +
+           (tjcap_dir_ok ? (std::to_string(tjcap_files) + " file(s), SystemBUID=" + (tjcap_buid ? "yes" : "no"))
+                         : std::string("directory not created yet")) + "\n";
+    out += "    Apple\\Lockdown      : " +
+           (apple_dir_ok ? (std::to_string(apple_files) + " file(s)") : std::string("not present")) + "\n";
+
+    return out;
+}
+
 class DiagnosticsModalWindow {
 public:
     DiagnosticsModalWindow(
@@ -1481,6 +1807,8 @@ public:
         const StreamHealthSnapshot& telem,
         std::vector<DiagEventRecord> faults,
         std::wstring raw_log_text,
+        std::wstring session_trace_text,
+        bool host_running,
         std::function<SystemHealth()> query_health,
         std::function<bool()> on_repair_driver,
         std::function<void()> on_clear_faults)
@@ -1498,6 +1826,8 @@ public:
           telem_(telem),
           faults_(std::move(faults)),
           raw_log_text_(std::move(raw_log_text)),
+          session_trace_text_(std::move(session_trace_text)),
+          host_running_(host_running),
           query_health_(std::move(query_health)),
           on_repair_driver_(std::move(on_repair_driver)),
           on_clear_faults_(std::move(on_clear_faults)) {}
@@ -1618,29 +1948,46 @@ private:
             push_unique_code(it->code);
         }
 
+        std::string raw_log_u8 = WideToUtf8Str(raw_log_text_);
+        std::string trace_src_u8 = WideToUtf8Str(session_trace_text_);
+        if (trace_src_u8.empty()) {
+            trace_src_u8 = raw_log_u8;
+        }
+        PipelineTraceAnalysis pipeline_trace = AnalyzeLogIntoPipelineTrace(trace_src_u8);
+
         if (lbl_headline_) {
-            if (active_codes.empty()) {
+            if (active_codes.empty() && pipeline_trace.failed_stage == 0) {
                 SetWindowTextW(
                     lbl_headline_,
                     T(L"● 9 項系統與 USB 環境檢查通過（未偵測到錯誤碼）",
                       L"● All 9 system & USB checks passed (no error codes detected)"));
             } else {
-                const auto& pspec = LookupDiagSpec(primary_code_, lang_);
-                std::wstring head =
-                    std::wstring(T(L"● 偵測到 ", L"● Detected ")) +
-                    std::to_wstring(active_codes.size()) +
-                    T(L" 項異常｜主要代碼：", L" issue(s) | Primary: ") +
-                    Utf8ToWide(pspec.code_str) + L" (" + Utf8ToWide(pspec.title_utf8) + L")";
+                std::wstring head;
+                if (!active_codes.empty()) {
+                    const auto& pspec = LookupDiagSpec(primary_code_, lang_);
+                    head =
+                        std::wstring(T(L"● 偵測到 ", L"● Detected ")) +
+                        std::to_wstring(active_codes.size()) +
+                        T(L" 項異常｜主要代碼：", L" issue(s) | Primary: ") +
+                        Utf8ToWide(pspec.code_str) + L" (" + Utf8ToWide(pspec.title_utf8) + L")";
+                } else {
+                    head = T(L"● 擷取管線階段異常", L"● Capture pipeline stage failure");
+                }
+                if (pipeline_trace.failed_stage > 0) {
+                    wchar_t sbuf[32] = {0};
+                    std::swprintf(sbuf, 32, L" [S%02d]", pipeline_trace.failed_stage);
+                    head += sbuf;
+                }
                 SetWindowTextW(lbl_headline_, head.c_str());
             }
         }
 
         // Synthesize full UTF-8 diagnostic report, then redact sensitive user paths & UDIDs
         std::string rpt;
-        rpt.reserve(8192);
+        rpt.reserve(32768);
         rpt += "======================================================================\n";
         rpt += std::string("  TJCap for iOS v" IOS_VCAM_VER_DISPLAY_STR) +
-               Tu(" — 系統診斷報告\n", " — Diagnostic Report\n");
+               Tu(" — 系統深度診斷報告 (X-Ray)\n", " — Deep Diagnostic Report (X-Ray)\n");
         rpt += "======================================================================\n\n";
 
         rpt += Tu("[1. 系統與 USB 環境檢查]\n",
@@ -1737,7 +2084,39 @@ private:
                                  : Tu("標準使用者\n", "Standard User\n");
         }
 
-        rpt += Tu("\n[2. 錯誤碼與排除步驟]\n", "\n[2. Error Codes & Fix Steps]\n");
+        rpt += Tu("\n[2. 12 階段連線與握手追蹤清單 (S01..S12 精準定位)]\n",
+                  "\n[2. 12-Stage Connection & Handshake Checklist (S01..S12)]\n");
+        rpt += FormatPipelineTraceReport(pipeline_trace, lang_);
+        // Extract the last few [DiagDump] lines from trace_src_u8 for immediate counter visibility
+        {
+            std::vector<std::string> dumps;
+            size_t p = 0;
+            while (p < trace_src_u8.size()) {
+                size_t nl = trace_src_u8.find('\n', p);
+                std::string_view ln = (nl == std::string::npos)
+                                          ? std::string_view(trace_src_u8).substr(p)
+                                          : std::string_view(trace_src_u8).substr(p, nl - p);
+                if (!ln.empty() && ln.back() == '\r') ln.remove_suffix(1);
+                if (ln.find("[DiagDump]") != std::string_view::npos) {
+                    dumps.emplace_back(ln);
+                    if (dumps.size() > 4) dumps.erase(dumps.begin());
+                }
+                if (nl == std::string::npos) break;
+                p = nl + 1;
+            }
+            if (!dumps.empty()) {
+                rpt += Tu("- 底層計數器快照 (DiagDump)：\n", "- Low-level Counter Snapshots (DiagDump):\n");
+                for (const auto& d : dumps) {
+                    rpt += "    " + d + "\n";
+                }
+            }
+        }
+
+        rpt += Tu("\n[3. Apple USB PnP 裝置樹與驅動堆疊 X 光掃描]\n",
+                  "\n[3. Apple USB PnP Device Tree & Driver Stack X-Ray]\n");
+        rpt += BuildAppleUsbPnpXrayReport(app_dir_, host_running_, lang_);
+
+        rpt += Tu("\n[4. 錯誤碼與排除步驟]\n", "\n[4. Error Codes & Fix Steps]\n");
         if (active_codes.empty()) {
             rpt += Tu("- 未偵測到錯誤碼。若 OBS 無畫面，請先於本程式點擊「開始擷取」，再重新啟用 OBS 來源。\n",
                       "- No error codes detected. If OBS is blank, start capture here first, then toggle the OBS source.\n");
@@ -1762,7 +2141,7 @@ private:
         }
 
         if (!faults_.empty()) {
-            rpt += Tu("\n[3. 近期事件紀錄]\n", "\n[3. Recent Runtime Events]\n");
+            rpt += Tu("\n[5. 近期事件紀錄]\n", "\n[5. Recent Runtime Events]\n");
             for (const auto& ev : faults_) {
                 const auto& sp = LookupDiagSpec(ev.code, lang_);
                 rpt += "- [" + WideToUtf8Str(ev.timestamp_str) + "] " + sp.code_str + " — " +
@@ -1770,7 +2149,7 @@ private:
             }
         }
 
-        rpt += Tu("\n[4. 串流狀態快照]\n", "\n[4. Stream Telemetry Snapshot]\n");
+        rpt += Tu("\n[6. 串流狀態快照]\n", "\n[6. Stream Telemetry Snapshot]\n");
         if (telem_.active && !telem_.waiting_first_frame) {
             char tbuf[256] = {0};
             std::snprintf(
@@ -1795,14 +2174,14 @@ private:
             rpt += Tu("- 狀態: 待機\n", "- Status: Idle\n");
         }
 
-        rpt += Tu("\n[5. 執行日誌（已自動遮罩本機帳號與裝置序號）]\n",
-                  "\n[5. Recent Log (User Profile & Serial/UDID Redacted)]\n");
-        std::string raw_log_u8 = WideToUtf8Str(raw_log_text_);
-        if (raw_log_u8.size() > 5500) {
-            size_t cut = raw_log_u8.find('\n', raw_log_u8.size() - 5500);
+        rpt += Tu("\n[7. 執行日誌（已自動遮罩本機帳號與裝置序號）]\n",
+                  "\n[7. Recent Log (User Profile & Serial/UDID Redacted)]\n");
+        constexpr size_t kMaxReportLogBytes = 24000;
+        if (raw_log_u8.size() > kMaxReportLogBytes) {
+            size_t cut = raw_log_u8.find('\n', raw_log_u8.size() - kMaxReportLogBytes);
             raw_log_u8 = "...\n" +
                          ((cut != std::string::npos) ? raw_log_u8.substr(cut + 1)
-                                                     : raw_log_u8.substr(raw_log_u8.size() - 5500));
+                                                     : raw_log_u8.substr(raw_log_u8.size() - kMaxReportLogBytes));
         }
         rpt += raw_log_u8;
         if (!rpt.empty() && rpt.back() != '\n') rpt.push_back('\n');
@@ -2118,6 +2497,8 @@ private:
     StreamHealthSnapshot telem_{};
     std::vector<DiagEventRecord> faults_;
     std::wstring raw_log_text_;
+    std::wstring session_trace_text_;
+    bool host_running_ = false;
     std::function<SystemHealth()> query_health_;
     std::function<bool()> on_repair_driver_;
     std::function<void()> on_clear_faults_;
@@ -3673,7 +4054,62 @@ private:
         InvalidateRect(combo_audio_, nullptr, FALSE);
     }
 
+    void RecordSessionTraceLine(const std::wstring& line) {
+        if (line.empty()) return;
+        std::wstring clean = line;
+        while (!clean.empty() && (clean.back() == L'\r' || clean.back() == L'\n')) {
+            clean.pop_back();
+        }
+        if (clean.empty()) return;
+
+        if (clean.find(L"[啟動] 有線擷取") != std::wstring::npos ||
+            clean.find(L"[Start] Wired capture") != std::wstring::npos) {
+            latest_session_trace_.clear();
+            latest_session_trace_.push_back(clean);
+            return;
+        }
+        if (clean.rfind(L"[Stream]", 0) == 0) {
+            return;
+        }
+
+        const bool keep =
+            clean.find(L"[Stage S") != std::wstring::npos ||
+            clean.find(L"[DiagDump]") != std::wstring::npos ||
+            clean.find(L"[USB]") != std::wstring::npos ||
+            clean.find(L"[Pair]") != std::wstring::npos ||
+            clean.find(L"[QT]") != std::wstring::npos ||
+            clean.find(L"[Decoder]") != std::wstring::npos ||
+            clean.find(L"[Host]") != std::wstring::npos ||
+            clean.find(L"[Video]") != std::wstring::npos ||
+            clean.find(L"[Audio]") != std::wstring::npos ||
+            clean.find(L"[診斷") != std::wstring::npos ||
+            clean.find(L"[Diag") != std::wstring::npos ||
+            clean.find(L"[操作]") != std::wstring::npos ||
+            clean.find(L"[系統]") != std::wstring::npos;
+        if (!keep) return;
+
+        constexpr size_t kMaxTraceLines = 400;
+        constexpr size_t kKeepHeadLines = 120;
+        if (latest_session_trace_.size() >= kMaxTraceLines) {
+            // Preserve the first 120 lines (initial S01..S12 attempt) and roll the tail
+            latest_session_trace_.erase(
+                latest_session_trace_.begin() + static_cast<std::ptrdiff_t>(kKeepHeadLines));
+        }
+        latest_session_trace_.push_back(std::move(clean));
+    }
+
+    std::wstring GetSessionTraceTextWide() const {
+        std::wstring out;
+        out.reserve(latest_session_trace_.size() * 96);
+        for (const auto& ln : latest_session_trace_) {
+            out += ln;
+            out.push_back(L'\n');
+        }
+        return out;
+    }
+
     void AppendLogLine(const std::wstring& line) {
+        RecordSessionTraceLine(line);
         if (!edit_log_) return;
         std::wstring formatted = line;
         if (formatted.empty() || formatted.back() != L'\n') {
@@ -4126,6 +4562,8 @@ private:
             telem_snap_,
             recent_faults_,
             GetLogTextWide(),
+            GetSessionTraceTextWide(),
+            host_running_.load(std::memory_order_acquire),
             [this]() {
                 health_ = ProbeSystemHealth(base_dir_);
                 return health_;
@@ -5652,6 +6090,7 @@ private:
 
     std::vector<std::wstring> audio_endpoint_matches_;
     std::vector<DiagEventRecord> recent_faults_;
+    std::vector<std::wstring> latest_session_trace_;
     bool session_critical_fault_seen_ = false;
 
     SharedCaptureConsumer telemetry_shm_;

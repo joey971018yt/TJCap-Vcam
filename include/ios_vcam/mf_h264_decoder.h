@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <span>
@@ -38,11 +39,27 @@ public:
         const OnDecodedFrameFn& on_frame);
 
     bool IsHardwareAccelerated() const { return hw_accelerated_; }
+    uint64_t DecodedFrameCount() const { return decoded_frames_.load(std::memory_order_relaxed); }
+
+    // One-line snapshot of decoder state (HW/SW, GPU adapter, dims, last HRESULTs, counters)
+    std::string GetDecoderDiagSummary() const;
 
 private:
     struct Impl;
     Impl* impl_ = nullptr;
     bool hw_accelerated_ = false;
+    std::string gpu_adapter_name_;
+    std::string init_stage_note_;
+    std::atomic<uint64_t> input_samples_{0};
+    std::atomic<uint64_t> input_fail_count_{0};
+    std::atomic<uint64_t> decoded_frames_{0};
+    std::atomic<uint64_t> stream_change_count_{0};
+    std::atomic<int32_t> last_input_hr_{0};
+    std::atomic<int32_t> last_output_hr_{0};
+    std::atomic<uint32_t> diag_coded_w_{0};
+    std::atomic<uint32_t> diag_coded_h_{0};
+    std::atomic<uint32_t> diag_crop_w_{0};
+    std::atomic<uint32_t> diag_crop_h_{0};
 };
 
 }  // namespace ios_vcam

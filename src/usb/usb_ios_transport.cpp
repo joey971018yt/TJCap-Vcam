@@ -1,3 +1,4 @@
+#include "ios_vcam/diagnostics.h"
 #include "ios_vcam/ios_standalone_pair.h"
 #include "ios_vcam/usb_ios_transport.h"
 
@@ -374,13 +375,21 @@ private:
 
 // Sends standard USB CLEAR_FEATURE(ENDPOINT_HALT) (bmRequestType=0x02, bRequest=0x01, wValue=0)
 // over the physical USB bus to wake up the iOS Valeria endpoint and synchronize DATA0 on both sides.
-void ClearEndpointHaltWire0(LibUsb0Api& api0, LibUsb0DevHandle* h, uint8_t ep_in, uint8_t ep_out) {
+void ClearEndpointHaltWire0(
+    LibUsb0Api& api0,
+    LibUsb0DevHandle* h,
+    uint8_t ep_in,
+    uint8_t ep_out,
+    int* out_rc_in = nullptr,
+    int* out_rc_out = nullptr) {
     if (!h) return;
     api0.clear_halt(h, ep_in);
     api0.clear_halt(h, ep_out);
     char dummy[4] = {0};
-    api0.control_msg(h, 0x02, 0x01, 0x0000, static_cast<int>(ep_in), dummy, 0, 1000);
-    api0.control_msg(h, 0x02, 0x01, 0x0000, static_cast<int>(ep_out), dummy, 0, 1000);
+    int r_in = api0.control_msg(h, 0x02, 0x01, 0x0000, static_cast<int>(ep_in), dummy, 0, 1000);
+    int r_out = api0.control_msg(h, 0x02, 0x01, 0x0000, static_cast<int>(ep_out), dummy, 0, 1000);
+    if (out_rc_in) *out_rc_in = r_in;
+    if (out_rc_out) *out_rc_out = r_out;
 }
 
 void ClearEndpointHaltWire1(LibUsbApi& api, libusb_device_handle* h, uint8_t ep_in, uint8_t ep_out) {
@@ -944,6 +953,9 @@ struct UsbIosTransport::Impl {
 
     int mux_claimed_interface = -1;
     std::atomic<bool> mux_keepalive_stop{false};
+    std::atomic<bool> mux_keepalive_alive{false};
+    std::atomic<uint64_t> mux_keepalive_rx_bytes{0};
+    std::atomic<int> mux_keepalive_last_rc{0};
     std::thread mux_keepalive_thread;
 
     ActiveBackend active_backend = ActiveBackend::None;
@@ -955,11 +967,45 @@ struct UsbIosTransport::Impl {
     uint32_t write_timeout_ms = 500;
     std::atomic<bool> device_disconnected{false};
 
+    // Real-time kernel URB / Bulk I/O flight-recorder counters
+    std::atomic<uint64_t> urb_reap_ok{0};
+    std::atomic<uint64_t> urb_rx_bytes{0};
+    std::atomic<uint64_t> urb_timeouts{0};
+    std::atomic<uint64_t> urb_zlp{0};
+    std::atomic<uint64_t> urb_errors{0};
+    std::atomic<int> last_urb_rc{0};
+    std::atomic<int> clear_halt_in_rc{0};
+    std::atomic<int> clear_halt_out_rc{0};
+
+    std::atomic<uint64_t> bulk_tx_ok{0};
+    std::atomic<uint64_t> bulk_tx_bytes{0};
+    std::atomic<uint64_t> bulk_tx_err{0};
+    std::atomic<int> last_tx_rc{0};
+
+    void ResetDiagCounters() {
+        urb_reap_ok.store(0, std::memory_order_relaxed);
+        urb_rx_bytes.store(0, std::memory_order_relaxed);
+        urb_timeouts.store(0, std::memory_order_relaxed);
+        urb_zlp.store(0, std::memory_order_relaxed);
+        urb_errors.store(0, std::memory_order_relaxed);
+        last_urb_rc.store(0, std::memory_order_relaxed);
+        clear_halt_in_rc.store(0, std::memory_order_relaxed);
+        clear_halt_out_rc.store(0, std::memory_order_relaxed);
+        bulk_tx_ok.store(0, std::memory_order_relaxed);
+        bulk_tx_bytes.store(0, std::memory_order_relaxed);
+        bulk_tx_err.store(0, std::memory_order_relaxed);
+        last_tx_rc.store(0, std::memory_order_relaxed);
+        mux_keepalive_alive.store(false, std::memory_order_relaxed);
+        mux_keepalive_rx_bytes.store(0, std::memory_order_relaxed);
+        mux_keepalive_last_rc.store(0, std::memory_order_relaxed);
+    }
+
     void StopMuxKeepalive() {
         mux_keepalive_stop.store(true, std::memory_order_release);
         if (mux_keepalive_thread.joinable()) {
             mux_keepalive_thread.join();
         }
+        mux_keepalive_alive.store(false, std::memory_order_release);
         if (mux_handle0) {
             if (mux_claimed_interface >= 0) {
                 api0.release_interface(mux_handle0, mux_claimed_interface);
@@ -1006,6 +1052,40 @@ bool UsbIosTransport::IsDeviceDisconnected() const {
     return impl_->device_disconnected.load(std::memory_order_acquire);
 #else
     return true;
+#endif
+}
+
+std::string UsbIosTransport::GetTransportDiagSummary() const {
+#ifdef _WIN32
+    const char* bname = (impl_->active_backend == Impl::ActiveBackend::LibUsb0)
+                            ? "libusb0"
+                            : ((impl_->active_backend == Impl::ActiveBackend::LibUsb1) ? "libusb-1.0" : "none");
+    char buf[384] = {0};
+    std::snprintf(
+        buf,
+        sizeof(buf),
+        "backend=%s, ep=(in=0x%02X,out=0x%02X), clear_halt=(%d,%d), rx_ok=%llu (%lluB, zlp=%llu, timeout=%llu, err=%llu, last_rc=%d), tx_ok=%llu (%lluB, err=%llu, last_rc=%d), mux_keepalive=%s(rx=%lluB,rc=%d)",
+        bname,
+        impl_->bulk_in_ep,
+        impl_->bulk_out_ep,
+        impl_->clear_halt_in_rc.load(std::memory_order_relaxed),
+        impl_->clear_halt_out_rc.load(std::memory_order_relaxed),
+        static_cast<unsigned long long>(impl_->urb_reap_ok.load(std::memory_order_relaxed)),
+        static_cast<unsigned long long>(impl_->urb_rx_bytes.load(std::memory_order_relaxed)),
+        static_cast<unsigned long long>(impl_->urb_zlp.load(std::memory_order_relaxed)),
+        static_cast<unsigned long long>(impl_->urb_timeouts.load(std::memory_order_relaxed)),
+        static_cast<unsigned long long>(impl_->urb_errors.load(std::memory_order_relaxed)),
+        impl_->last_urb_rc.load(std::memory_order_relaxed),
+        static_cast<unsigned long long>(impl_->bulk_tx_ok.load(std::memory_order_relaxed)),
+        static_cast<unsigned long long>(impl_->bulk_tx_bytes.load(std::memory_order_relaxed)),
+        static_cast<unsigned long long>(impl_->bulk_tx_err.load(std::memory_order_relaxed)),
+        impl_->last_tx_rc.load(std::memory_order_relaxed),
+        impl_->mux_keepalive_alive.load(std::memory_order_relaxed) ? "alive" : "off",
+        static_cast<unsigned long long>(impl_->mux_keepalive_rx_bytes.load(std::memory_order_relaxed)),
+        impl_->mux_keepalive_last_rc.load(std::memory_order_relaxed));
+    return buf;
+#else
+    return "backend=none";
 #endif
 }
 
@@ -1247,6 +1327,13 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
     impl_->read_timeout_ms = cfg.read_timeout_ms;
     impl_->write_timeout_ms = cfg.write_timeout_ms;
     impl_->device_disconnected.store(false, std::memory_order_release);
+    impl_->ResetDiagCounters();
+
+    auto emit_stage = [&](uint8_t st_num, StageTraceState st_state, std::string_view detail) {
+        if (cfg.on_status_log) {
+            cfg.on_status_log(FormatHostStageLine(st_num, st_state, detail));
+        }
+    };
 
     const bool apple_service_running = IsAppleMobileDeviceServiceRunning();
     bool completed_standalone_pair = false;
@@ -1255,10 +1342,15 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
     int valeria_trust_failures = 0;
     bool sent_hidden_config_request = false;
     bool settled_after_reenum = false;
+    bool observed_reenum_detach = false;
     int hidden_config_retries = 0;
     auto reenum_send_tp = std::chrono::steady_clock::now();
     uint8_t last_seen_live_configs = 0;
     uint16_t last_seen_pid = 0;
+    int last_total_busses0 = 0;
+    int last_non_apple_devs0 = 0;
+    bool logged_s01_pass = false;
+    bool logged_s02_pass = false;
     bool logged_libusb0_backend = false;
     bool logged_standalone_engine = false;
 
@@ -1279,6 +1371,17 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
             impl_->api0.find_busses();
             impl_->api0.find_devices();
             LibUsb0Bus* busses = impl_->api0.get_busses();
+            last_total_busses0 = 0;
+            last_non_apple_devs0 = 0;
+            for (LibUsb0Bus* b = busses; b != nullptr; b = b->next) {
+                ++last_total_busses0;
+                for (LibUsb0Device* d = b->devices; d != nullptr; d = d->next) {
+                    if (d->descriptor.idVendor != kAppleVendorId) {
+                        ++last_non_apple_devs0;
+                    }
+                }
+            }
+
             for (LibUsb0Bus* bus = busses; bus != nullptr && !handled_by_libusb0 && !fatal_perm_error; bus = bus->next) {
                 for (LibUsb0Device* dev = bus->devices; dev != nullptr; dev = dev->next) {
                     if (stop_flag && stop_flag->load(std::memory_order_acquire)) {
@@ -1292,12 +1395,35 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                     found_any_ios = true;
                     last_seen_pid = desc.idProduct;
 
+                    if (!logged_s01_pass) {
+                        char s1[256] = {0};
+                        std::snprintf(
+                            s1,
+                            sizeof(s1),
+                            "Backend=libusb0, Slot=%s, VID=0x05AC, PID=0x%04X, bcdUSB=0x%04X, CachedCfgs=%u",
+                            dev->filename,
+                            desc.idProduct,
+                            desc.bcdUSB,
+                            desc.bNumConfigurations);
+                        emit_stage(1, StageTraceState::Passed, s1);
+                        logged_s01_pass = true;
+                    }
+
+                    SetLastError(0);
                     LibUsb0DevHandle* h = impl_->api0.open(dev);
+                    DWORD open_win_err = GetLastError();
                     if (!h) {
-                        if (!sent_hidden_config_request && out_error && out_error->empty()) {
-                            *out_error = std::string("Found iPhone/iPad via libusb0 (VID 05AC), but usb_open failed: ") +
-                                         SafeLibUsb0Error(impl_->api0) +
-                                         ". Re-plug USB once or run Repair Driver.";
+                        if (!sent_hidden_config_request) {
+                            std::string open_detail =
+                                std::string("usb_open(") + dev->filename + ") failed: WinErr=" +
+                                std::to_string(open_win_err) + ", libusb0=" + SafeLibUsb0Error(impl_->api0);
+                            emit_stage(2, StageTraceState::Failed, open_detail);
+                            if (out_error && out_error->empty()) {
+                                *out_error = std::string("Found iPhone/iPad via libusb0 (VID 05AC), but usb_open failed (WinErr=") +
+                                             std::to_string(open_win_err) + "): " +
+                                             SafeLibUsb0Error(impl_->api0) +
+                                             ". Re-plug USB once or run Repair Driver.";
+                            }
                         }
                         continue;
                     }
@@ -1330,14 +1456,51 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                         logged_libusb0_backend = true;
                     }
 
+                    uint8_t active_cfg_byte = 0;
+                    int act_cfg_rc = impl_->api0.control_msg(
+                        h, 0x80, 0x08, 0, 0, reinterpret_cast<char*>(&active_cfg_byte), 1, 500);
+                    int live_active_cfg = (act_cfg_rc == 1) ? static_cast<int>(active_cfg_byte) : -1;
+
                     auto match = InspectLiveDeviceConfigs0(impl_->api0, h, dev);
                     last_seen_live_configs = match.live_num_configs;
+
+                    if (!logged_s02_pass) {
+                        std::string s2 = "Product=" + prod_str +
+                                         ", SerialLen=" + std::to_string(serial_str.size()) +
+                                         ", ActiveCfg=" + std::to_string(live_active_cfg) +
+                                         ", LiveCfgs=" + std::to_string(match.live_num_configs) +
+                                         ", CachedCfgs=" + std::to_string(desc.bNumConfigurations);
+                        if (!match.layout_summary.empty()) {
+                            s2 += " | " + match.layout_summary;
+                        }
+                        emit_stage(2, StageTraceState::Passed, s2);
+                        logged_s02_pass = true;
+                    }
+
                     if (!match.found_qt) {
-                        if (!apple_service_running && !completed_standalone_pair && match.found_usbmux) {
+                        if (apple_service_running && !sent_hidden_config_request) {
+                            emit_stage(3, StageTraceState::Skipped, "Apple Mobile Device Service is running; yielding USBMux to Apple daemon.");
+                            emit_stage(4, StageTraceState::Skipped, "Using Apple Mobile Device Service coexistence mode.");
+                        } else if (!apple_service_running && !completed_standalone_pair && !match.found_usbmux) {
+                            emit_stage(3, StageTraceState::Failed, "No USBMux (0xFF/0xFE/0x02) interface found in initial descriptors.");
+                        } else if (!apple_service_running && !completed_standalone_pair && match.found_usbmux) {
                             if (!logged_standalone_engine && cfg.on_status_log) {
                                 cfg.on_status_log(
                                     "[Pair] Apple Mobile Device Service not detected — activating built-in iTunes-free trust engine...");
                                 logged_standalone_engine = true;
+                            }
+                            {
+                                char s3w[160] = {0};
+                                std::snprintf(
+                                    s3w,
+                                    sizeof(s3w),
+                                    "Claiming Cfg#%d If#%d (EP IN=0x%02X, OUT=0x%02X, MPS=%u)...",
+                                    match.usbmux_config_value,
+                                    match.usbmux_interface_number,
+                                    match.usbmux_in_ep,
+                                    match.usbmux_out_ep,
+                                    match.usbmux_out_max_pkt);
+                                emit_stage(3, StageTraceState::Waiting, s3w);
                             }
                             if (standalone_pair_failures > 0 && match.usbmux_config_value > 1) {
                                 // iOS only answers 0xFEEDFACE mux VERSION once per USB configuration activation;
@@ -1346,6 +1509,7 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                                 SleepCancellableMs(120, stop_flag);
                             }
                             std::string pair_err;
+                            std::string last_pair_log;
                             StandalonePairOutcome pair_res = RunEphemeralStandaloneUsbPairing0(
                                 impl_->api0,
                                 h,
@@ -1358,7 +1522,10 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                                 nullptr,
                                 serial_udid,
                                 stop_flag,
-                                cfg.on_status_log,
+                                [&](std::string_view pmsg) {
+                                    last_pair_log.assign(pmsg);
+                                    if (cfg.on_status_log) cfg.on_status_log(pmsg);
+                                },
                                 &pair_err);
                             if (pair_res == StandalonePairOutcome::Cancelled) {
                                 impl_->api0.close(h);
@@ -1368,22 +1535,50 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                             }
                             if (pair_res == StandalonePairOutcome::UserDeniedTrust ||
                                 pair_res == StandalonePairOutcome::DeviceLockedOrTimeout) {
+                                emit_stage(3, StageTraceState::Passed, "USBMux & lockdownd TCP:62078 connected.");
+                                emit_stage(4, StageTraceState::Failed, pair_err);
                                 impl_->api0.close(h);
                                 if (out_error) *out_error = pair_err;
                                 fatal_perm_error = true;
                                 break;
                             }
-                            if (pair_res == StandalonePairOutcome::PairedAndVerified ||
-                                pair_res == StandalonePairOutcome::SkippedAppleService) {
+                            if (pair_res == StandalonePairOutcome::PairedAndVerified) {
+                                char s3p[160] = {0};
+                                std::snprintf(
+                                    s3p,
+                                    sizeof(s3p),
+                                    "Cfg#%d If#%d USBMux & TCP:62078 handshake OK.",
+                                    match.usbmux_config_value,
+                                    match.usbmux_interface_number);
+                                emit_stage(3, StageTraceState::Passed, s3p);
+                                emit_stage(
+                                    4,
+                                    StageTraceState::Passed,
+                                    last_pair_log.empty() ? "PairRecord + StartSession TLS 1.2 verified." : last_pair_log);
+                                completed_standalone_pair = true;
+                            } else if (pair_res == StandalonePairOutcome::SkippedAppleService) {
+                                emit_stage(3, StageTraceState::Skipped, "USBMux already claimed by host service.");
+                                emit_stage(4, StageTraceState::Skipped, "Yielded pairing to active host service.");
                                 completed_standalone_pair = true;
                             } else {
                                 // Never switch an untrusted device into QuickTime mode — retry cleanly or report E301!
                                 ++standalone_pair_failures;
                                 impl_->api0.close(h);
                                 if (standalone_pair_failures >= 3) {
+                                    std::string fail_d = pair_err.empty() ? std::string("protocol error") : pair_err;
+                                    bool mux_stage_err = (fail_d.find("claim_interface") != std::string::npos ||
+                                                          fail_d.find("set_configuration") != std::string::npos ||
+                                                          fail_d.find("usbmux") != std::string::npos ||
+                                                          fail_d.find("MUX_PROTO") != std::string::npos ||
+                                                          fail_d.find("port 62078") != std::string::npos);
+                                    if (mux_stage_err) {
+                                        emit_stage(3, StageTraceState::Failed, fail_d);
+                                    } else {
+                                        emit_stage(3, StageTraceState::Passed, "USBMux connected.");
+                                        emit_stage(4, StageTraceState::Failed, fail_d);
+                                    }
                                     if (out_error) {
-                                        *out_error = "Standalone iOS lockdownd pairing failed: " +
-                                                     (pair_err.empty() ? std::string("protocol error") : pair_err);
+                                        *out_error = "Standalone iOS lockdownd pairing failed: " + fail_d;
                                     }
                                     fatal_perm_error = true;
                                     break;
@@ -1403,11 +1598,19 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                             impl_->api0.close(h);
                             h = nullptr;
                             SleepCancellableMs(60, stop_flag);
+                            SetLastError(0);
                             LibUsb0DevHandle* ctrl_h = impl_->api0.open(dev);
                             if (ctrl_h) {
+                                SetLastError(0);
                                 char dummy[4] = {0};
                                 int ctrl_rc = impl_->api0.control_msg(ctrl_h, 0x40, 0x52, 0x0000, 0x0002, dummy, 0, 1000);
+                                DWORD ctrl_win_err = GetLastError();
                                 if (ctrl_rc == kLibUsb0ErrAccess || ctrl_rc == kLibUsb0ErrBusy) {
+                                    std::string cfail =
+                                        "0x40/0x52 failed: rc=" + std::to_string(ctrl_rc) +
+                                        ", WinErr=" + std::to_string(ctrl_win_err) +
+                                        " (" + SafeLibUsb0Error(impl_->api0) + ")";
+                                    emit_stage(5, StageTraceState::Failed, cfail);
                                     if (out_error) {
                                         *out_error = "QuickTime hidden-config control_transfer failed (code " +
                                                      std::to_string(ctrl_rc) + ": " + SafeLibUsb0Error(impl_->api0) +
@@ -1418,15 +1621,20 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                                     break;
                                 }
                                 impl_->api0.close(ctrl_h);
-                                if (cfg.on_status_log) {
-                                    cfg.on_status_log(
-                                        "[USB] Sent QuickTime Valeria activation request (0x40/0x52, rc=" +
-                                        std::to_string(ctrl_rc) + ", configs=" +
-                                        std::to_string(match.live_num_configs) +
-                                        "), waiting for Config #5 re-enumeration...");
-                                }
+                                std::string s5w =
+                                    "Sent 0x40/0x52 (rc=" + std::to_string(ctrl_rc) +
+                                    ", WinErr=" + std::to_string(ctrl_win_err) +
+                                    ", prev_live_cfgs=" + std::to_string(match.live_num_configs) +
+                                    "); waiting for Config #5 re-enumeration...";
+                                emit_stage(5, StageTraceState::Waiting, s5w);
                                 sent_hidden_config_request = true;
                                 reenum_send_tp = std::chrono::steady_clock::now();
+                            } else {
+                                emit_stage(
+                                    5,
+                                    StageTraceState::Waiting,
+                                    "Could not open control handle for 0x52 (WinErr=" + std::to_string(GetLastError()) +
+                                        "); retrying...");
                             }
                         } else if (match.live_num_configs > 0) {
                             double wait_sec = std::chrono::duration<double>(
@@ -1456,26 +1664,31 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                                 SleepCancellableMs(60, stop_flag);
                                 LibUsb0DevHandle* ctrl_h = impl_->api0.open(dev);
                                 if (ctrl_h) {
+                                    SetLastError(0);
                                     char dummy[4] = {0};
                                     int ctrl_rc =
                                         impl_->api0.control_msg(ctrl_h, 0x40, 0x52, 0x0000, 0x0002, dummy, 0, 1000);
+                                    DWORD c_werr = GetLastError();
                                     impl_->api0.close(ctrl_h);
-                                    if (cfg.on_status_log) {
-                                        cfg.on_status_log(
-                                            "[USB] Device still reports " + std::to_string(match.live_num_configs) +
-                                            " configs; re-sent Valeria 0x40/0x52 (rc=" + std::to_string(ctrl_rc) + ")...");
-                                    }
+                                    emit_stage(
+                                        5,
+                                        StageTraceState::Waiting,
+                                        "Device still has LiveCfgs=" + std::to_string(match.live_num_configs) +
+                                            " after 4s; re-sent 0x40/0x52 (rc=" + std::to_string(ctrl_rc) +
+                                            ", WinErr=" + std::to_string(c_werr) + ")...");
                                     reenum_send_tp = std::chrono::steady_clock::now();
                                 }
                             } else if (wait_sec >= 3.5 && hidden_config_retries == 1) {
                                 ++hidden_config_retries;
+                                SetLastError(0);
                                 char dummy[4] = {0};
                                 int ctrl_rc = impl_->api0.control_msg(h, 0xC0, 0x52, 0x0000, 0x0002, dummy, 1, 1000);
-                                if (cfg.on_status_log) {
-                                    cfg.on_status_log(
-                                        "[USB] Trying vendor IN mode-switch variant (0xC0/0x52, rc=" +
-                                        std::to_string(ctrl_rc) + ")...");
-                                }
+                                DWORD c_werr = GetLastError();
+                                emit_stage(
+                                    5,
+                                    StageTraceState::Waiting,
+                                    "Trying vendor IN mode-switch 0xC0/0x52 (rc=" + std::to_string(ctrl_rc) +
+                                        ", WinErr=" + std::to_string(c_werr) + ")...");
                                 reenum_send_tp = std::chrono::steady_clock::now();
                             }
                         }
@@ -1486,15 +1699,29 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                         break;  // Wait briefly for USB descriptor re-enumeration before rescanning
                     }
 
-                    if (sent_hidden_config_request && !settled_after_reenum) {
+                    if (!sent_hidden_config_request && !settled_after_reenum) {
                         settled_after_reenum = true;
-                        if (cfg.on_status_log) {
-                            cfg.on_status_log(
-                                "[USB] QuickTime Valeria Config #" + std::to_string(match.qt_config_value) +
-                                " detected (live configs=" + std::to_string(match.live_num_configs) +
-                                ", cached=" + std::to_string(desc.bNumConfigurations) +
-                                "); settling Windows PnP...");
+                        if (!completed_standalone_pair) {
+                            emit_stage(3, StageTraceState::Skipped, "Device arrived already in Valeria Config #" + std::to_string(match.qt_config_value) + ".");
+                            emit_stage(4, StageTraceState::Skipped, "Trust verification will run on Config #" + std::to_string(match.qt_config_value) + " USBMux (Stage S07).");
                         }
+                        emit_stage(
+                            5,
+                            StageTraceState::Skipped,
+                            "QuickTime SubClass 0x2A already exposed (LiveCfgs=" +
+                                std::to_string(match.live_num_configs) + " | " + match.layout_summary + ").");
+                    } else if (sent_hidden_config_request && !settled_after_reenum) {
+                        settled_after_reenum = true;
+                        long long reenum_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                  std::chrono::steady_clock::now() - reenum_send_tp)
+                                                  .count();
+                        std::string s5p =
+                            "Config #" + std::to_string(match.qt_config_value) + " (SubClass 0x2A) detected in " +
+                            std::to_string(reenum_ms) + "ms (LiveCfgs=" + std::to_string(match.live_num_configs) +
+                            ", CachedCfgs=" + std::to_string(desc.bNumConfigurations) +
+                            ", SawDetach=" + std::string(observed_reenum_detach ? "1" : "0") +
+                            ") | " + match.layout_summary;
+                        emit_stage(5, StageTraceState::Passed, s5p);
                         impl_->api0.close(h);
                         SleepCancellableMs(400, stop_flag);
                         handled_by_libusb0 = true;
@@ -1508,35 +1735,68 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                         SleepCancellableMs(150, stop_flag);
                     }
 
+                    SetLastError(0);
                     int set_rc = impl_->api0.set_configuration(h, match.qt_config_value);
+                    DWORD set_win_err = GetLastError();
                     if (set_rc < 0) {
+                        std::string s6f =
+                            "usb_set_configuration(" + std::to_string(match.qt_config_value) +
+                            ") failed: rc=" + std::to_string(set_rc) + ", WinErr=" + std::to_string(set_win_err) +
+                            " (" + SafeLibUsb0Error(impl_->api0) + ")";
+                        emit_stage(6, StageTraceState::Failed, s6f);
                         if (out_error) {
                             *out_error = "libusb0 set_configuration(" + std::to_string(match.qt_config_value) +
-                                         ") failed (code " + std::to_string(set_rc) + ": " +
+                                         ") failed (code " + std::to_string(set_rc) + ", WinErr=" +
+                                         std::to_string(set_win_err) + ": " +
                                          SafeLibUsb0Error(impl_->api0) +
                                          "). Check that libusb0 UpperFilter is installed on the composite parent.";
                         }
                         impl_->api0.close(h);
                         continue;
                     }
+                    {
+                        uint8_t verify_cfg = 0;
+                        int vrc = impl_->api0.control_msg(
+                            h, 0x80, 0x08, 0, 0, reinterpret_cast<char*>(&verify_cfg), 1, 500);
+                        emit_stage(
+                            6,
+                            StageTraceState::Passed,
+                            "usb_set_configuration(" + std::to_string(match.qt_config_value) +
+                                ") rc=0, Verified ActiveCfg=" +
+                                (vrc == 1 ? std::to_string(verify_cfg) : std::string("n/a")));
+                    }
 
                     // After USB re-enumeration into Valeria Config #5, open a dedicated second handle for
                     // Config #5's coexisting usbmux interface, run StartSession (+ Schannel TLS 1.2) so iOS
                     // sets TrustedHostAttached = true on this USB attachment, AND keep that usbmux interface
                     // claimed & drained in the background (matching patched usbmuxd behavior!).
-                    if (!apple_service_running && !verified_valeria_trust && match.found_qt_usbmux) {
+                    if (apple_service_running) {
+                        emit_stage(7, StageTraceState::Skipped, "Apple Mobile Device Service manages Config #5 USBMux.");
+                    } else if (!match.found_qt_usbmux) {
+                        emit_stage(7, StageTraceState::Skipped, "No coexisting USBMux interface in QuickTime configuration.");
+                    } else if (!verified_valeria_trust) {
                         if (!logged_standalone_engine && cfg.on_status_log) {
                             cfg.on_status_log(
                                 "[Pair] Apple Mobile Device Service not detected — activating built-in iTunes-free trust engine...");
                             logged_standalone_engine = true;
                         }
+                        emit_stage(
+                            7,
+                            StageTraceState::Waiting,
+                            "Opening secondary handle mux_h for Config #" + std::to_string(match.qt_config_value) +
+                                " If#" + std::to_string(match.qt_usbmux_interface_number) + "...");
+                        SetLastError(0);
                         LibUsb0DevHandle* mux_h = impl_->api0.open(dev);
+                        DWORD mux_open_werr = GetLastError();
                         if (!mux_h) {
                             impl_->api0.close(h);
                             ++valeria_trust_failures;
                             if (valeria_trust_failures >= 5) {
+                                std::string mfail = "Failed opening Valeria mux_h (WinErr=" + std::to_string(mux_open_werr) + ")";
+                                emit_stage(7, StageTraceState::Failed, mfail);
                                 if (out_error) {
-                                    *out_error = "Standalone iOS lockdownd failed to open Valeria usbmux handle.";
+                                    *out_error = "Standalone iOS lockdownd failed to open Valeria usbmux handle (WinErr=" +
+                                                 std::to_string(mux_open_werr) + ").";
                                 }
                                 fatal_perm_error = true;
                             } else {
@@ -1546,6 +1806,7 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                         }
 
                         std::string vpair_err;
+                        std::string vpair_log;
                         std::unique_ptr<LibUsb0AsyncBulkReader> keepalive_reader;
                         StandalonePairOutcome vpair_res = RunEphemeralStandaloneUsbPairing0(
                             impl_->api0,
@@ -1559,7 +1820,12 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                             &keepalive_reader,
                             serial_udid,
                             stop_flag,
-                            completed_standalone_pair ? StandalonePairLogFn{} : cfg.on_status_log,
+                            [&](std::string_view pmsg) {
+                                vpair_log.assign(pmsg);
+                                if (!completed_standalone_pair && cfg.on_status_log) {
+                                    cfg.on_status_log(pmsg);
+                                }
+                            },
                             &vpair_err);
                         if (vpair_res == StandalonePairOutcome::Cancelled) {
                             impl_->api0.close(mux_h);
@@ -1570,6 +1836,7 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                         }
                         if (vpair_res == StandalonePairOutcome::UserDeniedTrust ||
                             vpair_res == StandalonePairOutcome::DeviceLockedOrTimeout) {
+                            emit_stage(7, StageTraceState::Failed, vpair_err);
                             impl_->api0.close(mux_h);
                             impl_->api0.close(h);
                             if (out_error) *out_error = vpair_err;
@@ -1582,60 +1849,86 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                             impl_->mux_handle0 = mux_h;
                             impl_->mux_claimed_interface = match.qt_usbmux_interface_number;
                             impl_->mux_keepalive_stop.store(false, std::memory_order_release);
+                            impl_->mux_keepalive_alive.store(true, std::memory_order_release);
                             std::atomic<bool>* mux_stop_ptr = &impl_->mux_keepalive_stop;
+                            std::atomic<bool>* mux_alive_ptr = &impl_->mux_keepalive_alive;
+                            std::atomic<uint64_t>* mux_rx_ptr = &impl_->mux_keepalive_rx_bytes;
+                            std::atomic<int>* mux_rc_ptr = &impl_->mux_keepalive_last_rc;
                             impl_->mux_keepalive_thread = std::thread(
-                                [reader = std::move(keepalive_reader), mux_stop_ptr]() mutable {
+                                [reader = std::move(keepalive_reader),
+                                 mux_stop_ptr,
+                                 mux_alive_ptr,
+                                 mux_rx_ptr,
+                                 mux_rc_ptr]() mutable {
                                     uint8_t drain_buf[4096];
                                     while (!mux_stop_ptr->load(std::memory_order_acquire)) {
                                         int r = reader->ReadSome(drain_buf, sizeof(drain_buf), 150);
-                                        if (r < 0) {
+                                        if (r > 0) {
+                                            mux_rx_ptr->fetch_add(static_cast<uint64_t>(r), std::memory_order_relaxed);
+                                        } else if (r < 0) {
+                                            mux_rc_ptr->store(r, std::memory_order_relaxed);
                                             break;
                                         }
                                     }
                                     reader->Stop();
+                                    mux_alive_ptr->store(false, std::memory_order_release);
                                 });
-                            if (cfg.on_status_log) {
-                                cfg.on_status_log(
-                                    "[Pair] Valeria Config #" + std::to_string(match.qt_config_value) +
-                                    " trust session active (usbmux keepalive attached).");
+                            std::string s7p =
+                                "Config #" + std::to_string(match.qt_config_value) + " If#" +
+                                std::to_string(match.qt_usbmux_interface_number) +
+                                " StartSession+TLS1.2 OK, background keepalive active.";
+                            if (!vpair_log.empty()) {
+                                s7p += " (" + vpair_log + ")";
                             }
+                            emit_stage(7, StageTraceState::Passed, s7p);
                         } else if (vpair_res == StandalonePairOutcome::SkippedAppleService) {
                             impl_->api0.close(mux_h);
                             verified_valeria_trust = true;
                             completed_standalone_pair = true;
+                            emit_stage(7, StageTraceState::Skipped, "Config #5 USBMux already owned by host service.");
                         } else {
                             impl_->api0.close(mux_h);
                             impl_->api0.close(h);
                             ++valeria_trust_failures;
                             if (valeria_trust_failures >= 5) {
+                                std::string vfail = vpair_err.empty() ? std::string("protocol error") : vpair_err;
+                                emit_stage(7, StageTraceState::Failed, "Attempt #5 failed: " + vfail);
                                 if (out_error) {
                                     *out_error = "Standalone iOS lockdownd session on Valeria Config #" +
-                                                 std::to_string(match.qt_config_value) + " failed: " +
-                                                 (vpair_err.empty() ? std::string("protocol error") : vpair_err);
+                                                 std::to_string(match.qt_config_value) + " failed: " + vfail;
                                 }
                                 fatal_perm_error = true;
                                 break;
                             }
-                            if (cfg.on_status_log) {
-                                cfg.on_status_log(
-                                    "[Pair] Waiting for Valeria Config #" + std::to_string(match.qt_config_value) +
-                                    " lockdownd (" + (vpair_err.empty() ? std::string("retrying") : vpair_err) + ")...");
-                            }
+                            emit_stage(
+                                7,
+                                StageTraceState::Waiting,
+                                "Retry #" + std::to_string(valeria_trust_failures) + " on Config #" +
+                                    std::to_string(match.qt_config_value) + " lockdownd (" +
+                                    (vpair_err.empty() ? std::string("retrying") : vpair_err) + ")...");
                             handled_by_libusb0 = true;
                             break;
                         }
                     }
 
+                    SetLastError(0);
                     int claim_rc = impl_->api0.claim_interface(h, match.qt_interface_number);
                     if (claim_rc == kLibUsb0ErrInval) {
                         if (impl_->api0.set_configuration(h, match.qt_config_value) >= 0) {
                             claim_rc = impl_->api0.claim_interface(h, match.qt_interface_number);
                         }
                     }
+                    DWORD claim_werr = GetLastError();
                     if (claim_rc < 0) {
+                        std::string s8f =
+                            "claim_interface(" + std::to_string(match.qt_interface_number) +
+                            ") failed: rc=" + std::to_string(claim_rc) + ", WinErr=" + std::to_string(claim_werr) +
+                            " (" + SafeLibUsb0Error(impl_->api0) + ")";
+                        emit_stage(8, StageTraceState::Failed, s8f);
                         if (out_error) {
                             *out_error = "libusb0 claim_interface(" + std::to_string(match.qt_interface_number) +
-                                         ") failed (code " + std::to_string(claim_rc) + ": " +
+                                         ") failed (code " + std::to_string(claim_rc) + ", WinErr=" +
+                                         std::to_string(claim_werr) + ": " +
                                          SafeLibUsb0Error(impl_->api0) + ").";
                         }
                         impl_->StopMuxKeepalive();
@@ -1644,8 +1937,9 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                         continue;
                     }
 
+                    int alt_rc = 0;
                     if (match.qt_alt_setting > 0 && impl_->api0.set_altinterface) {
-                        impl_->api0.set_altinterface(h, match.qt_alt_setting);
+                        alt_rc = impl_->api0.set_altinterface(h, match.qt_alt_setting);
                     }
 
                     UsbLinkSpeed dev_speed = ProbeConnectedIosLinkSpeed();
@@ -1662,17 +1956,20 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                     impl_->device_disconnected.store(false, std::memory_order_release);
                     connected_speed_ = dev_speed;
 
-                    if (cfg.on_status_log) {
-                        char qmsg[192] = {0};
+                    {
+                        char qmsg[240] = {0};
                         std::snprintf(
                             qmsg,
                             sizeof(qmsg),
-                            "[QT] Claimed Valeria AV interface #%d (Config #%d, EP IN=0x%02X, EP OUT=0x%02X).",
+                            "Claimed Valeria SubClass 0x2A If#%d Alt#%d (alt_rc=%d, Config #%d, EP IN=0x%02X, EP OUT=0x%02X, Async=%d).",
                             match.qt_interface_number,
+                            match.qt_alt_setting,
+                            alt_rc,
                             match.qt_config_value,
                             match.bulk_in_ep,
-                            match.bulk_out_ep);
-                        cfg.on_status_log(qmsg);
+                            match.bulk_out_ep,
+                            impl_->api0.HasAsync() ? 1 : 0);
+                        emit_stage(8, StageTraceState::Passed, qmsg);
                     }
 
                     char info[320];
@@ -1714,6 +2011,20 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                         continue;
                     }
                     found_any_ios = true;
+                    last_seen_pid = desc.idProduct;
+
+                    if (!logged_s01_pass) {
+                        char s1[192] = {0};
+                        std::snprintf(
+                            s1,
+                            sizeof(s1),
+                            "Backend=libusb-1.0, VID=0x05AC, PID=0x%04X, bcdUSB=0x%04X, CachedCfgs=%u",
+                            desc.idProduct,
+                            desc.bcdUSB,
+                            desc.bNumConfigurations);
+                        emit_stage(1, StageTraceState::Passed, s1);
+                        logged_s01_pass = true;
+                    }
 
                     int raw_spd = impl_->api.get_device_speed ? impl_->api.get_device_speed(dev) : 0;
                     UsbLinkSpeed dev_speed = ConvertRawLibUsbSpeed(raw_spd, desc.bcdUSB);
@@ -1721,17 +2032,23 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                     libusb_device_handle* h = nullptr;
                     int open_rc = impl_->api.open(dev, &h);
                     if (open_rc != 0 || !h) {
-                        if (out_error && out_error->empty()) {
+                        if (!sent_hidden_config_request) {
                             const char* sname = impl_->api.strerror ? impl_->api.strerror(open_rc) : "open error";
-                            if (open_rc == kLibUsbErrNotFound) {
-                                *out_error =
-                                    "Found iPhone/iPad (VID 05AC), but libusb0 filter device was not exposed and "
-                                    "libusb_open failed (code -5: Entity not found). Click Repair Driver and re-plug USB once.";
-                            } else {
-                                *out_error =
-                                    "Found iPhone/iPad (VID 05AC), but libusb_open failed (code " +
-                                    std::to_string(open_rc) + ": " + sname +
-                                    "). Ensure libusb0 UpperFilter is mounted and re-plug USB once.";
+                            emit_stage(
+                                2,
+                                StageTraceState::Failed,
+                                "libusb_open failed: rc=" + std::to_string(open_rc) + " (" + sname + ")");
+                            if (out_error && out_error->empty()) {
+                                if (open_rc == kLibUsbErrNotFound) {
+                                    *out_error =
+                                        "Found iPhone/iPad (VID 05AC), but libusb0 filter device was not exposed and "
+                                        "libusb_open failed (code -5: Entity not found). Click Repair Driver and re-plug USB once.";
+                                } else {
+                                    *out_error =
+                                        "Found iPhone/iPad (VID 05AC), but libusb_open failed (code " +
+                                        std::to_string(open_rc) + ": " + sname +
+                                        "). Ensure libusb0 UpperFilter is mounted and re-plug USB once.";
+                                }
                             }
                         }
                         continue;
@@ -1763,8 +2080,21 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                     }
 
                     auto match = InspectDeviceConfigs(impl_->api, dev, desc);
+                    last_seen_live_configs = desc.bNumConfigurations;
+                    if (!logged_s02_pass) {
+                        emit_stage(
+                            2,
+                            StageTraceState::Passed,
+                            "Backend=libusb-1.0, Product=" + prod_str + ", Cfgs=" +
+                                std::to_string(desc.bNumConfigurations));
+                        logged_s02_pass = true;
+                    }
+
                     if (!match.found_qt) {
-                        if (!apple_service_running && !completed_standalone_pair && match.found_usbmux) {
+                        if (apple_service_running && !sent_hidden_config_request) {
+                            emit_stage(3, StageTraceState::Skipped, "Apple Mobile Device Service is running; yielding USBMux.");
+                            emit_stage(4, StageTraceState::Skipped, "Using Apple Mobile Device Service coexistence mode.");
+                        } else if (!apple_service_running && !completed_standalone_pair && match.found_usbmux) {
                             if (!logged_standalone_engine && cfg.on_status_log) {
                                 cfg.on_status_log(
                                     "[Pair] Apple Mobile Device Service not detected — activating built-in iTunes-free trust engine...");
@@ -1775,6 +2105,7 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                                 SleepCancellableMs(120, stop_flag);
                             }
                             std::string pair_err;
+                            std::string last_pair_log;
                             StandalonePairOutcome pair_res = RunEphemeralStandaloneUsbPairing(
                                 impl_->api,
                                 h,
@@ -1787,7 +2118,10 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                                 false,
                                 serial_udid,
                                 stop_flag,
-                                cfg.on_status_log,
+                                [&](std::string_view pmsg) {
+                                    last_pair_log.assign(pmsg);
+                                    if (cfg.on_status_log) cfg.on_status_log(pmsg);
+                                },
                                 &pair_err);
                             if (pair_res == StandalonePairOutcome::Cancelled) {
                                 impl_->api.close(h);
@@ -1797,21 +2131,32 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                             }
                             if (pair_res == StandalonePairOutcome::UserDeniedTrust ||
                                 pair_res == StandalonePairOutcome::DeviceLockedOrTimeout) {
+                                emit_stage(3, StageTraceState::Passed, "USBMux & lockdownd TCP:62078 connected.");
+                                emit_stage(4, StageTraceState::Failed, pair_err);
                                 impl_->api.close(h);
                                 if (out_error) *out_error = pair_err;
                                 fatal_perm_error = true;
                                 break;
                             }
-                            if (pair_res == StandalonePairOutcome::PairedAndVerified ||
-                                pair_res == StandalonePairOutcome::SkippedAppleService) {
+                            if (pair_res == StandalonePairOutcome::PairedAndVerified) {
+                                emit_stage(3, StageTraceState::Passed, "USBMux & TCP:62078 handshake OK.");
+                                emit_stage(
+                                    4,
+                                    StageTraceState::Passed,
+                                    last_pair_log.empty() ? "PairRecord + StartSession TLS 1.2 verified." : last_pair_log);
+                                completed_standalone_pair = true;
+                            } else if (pair_res == StandalonePairOutcome::SkippedAppleService) {
+                                emit_stage(3, StageTraceState::Skipped, "USBMux already claimed by host service.");
+                                emit_stage(4, StageTraceState::Skipped, "Yielded pairing to active host service.");
                                 completed_standalone_pair = true;
                             } else {
                                 ++standalone_pair_failures;
                                 impl_->api.close(h);
                                 if (standalone_pair_failures >= 3) {
+                                    std::string fail_d = pair_err.empty() ? std::string("protocol error") : pair_err;
+                                    emit_stage(4, StageTraceState::Failed, fail_d);
                                     if (out_error) {
-                                        *out_error = "Standalone iOS lockdownd pairing failed: " +
-                                                     (pair_err.empty() ? std::string("protocol error") : pair_err);
+                                        *out_error = "Standalone iOS lockdownd pairing failed: " + fail_d;
                                     }
                                     fatal_perm_error = true;
                                     break;
@@ -1828,9 +2173,13 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                             int ctrl_rc = impl_->api.control_transfer(h, 0x40, 0x52, 0x0000, 0x0002, dummy, 0, 1000);
                             if (ctrl_rc == kLibUsbErrAccess || ctrl_rc == kLibUsbErrBusy ||
                                 ctrl_rc == kLibUsbErrNotSupported) {
+                                const char* sname =
+                                    impl_->api.strerror ? impl_->api.strerror(ctrl_rc) : "control error";
+                                emit_stage(
+                                    5,
+                                    StageTraceState::Failed,
+                                    "0x40/0x52 failed: rc=" + std::to_string(ctrl_rc) + " (" + sname + ")");
                                 if (out_error) {
-                                    const char* sname =
-                                        impl_->api.strerror ? impl_->api.strerror(ctrl_rc) : "control error";
                                     *out_error = "QuickTime hidden-config control_transfer failed (code " +
                                                  std::to_string(ctrl_rc) + ": " + sname +
                                                  "). Verify libusb0 UpperFilter permissions and close conflicting USB tools.";
@@ -1842,14 +2191,24 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                             if (ctrl_rc < 0) {
                                 impl_->api.control_transfer(h, 0xC0, 0x52, 0x0000, 0x0002, dummy, 1, 1000);
                             }
-                            if (cfg.on_status_log) {
-                                cfg.on_status_log(
-                                    "[USB] Sent QuickTime Valeria activation request (0x52), waiting for Config #5 re-enumeration...");
-                            }
+                            emit_stage(
+                                5,
+                                StageTraceState::Waiting,
+                                "Sent 0x40/0x52 via libusb-1.0 (rc=" + std::to_string(ctrl_rc) +
+                                    "); waiting for Config #5 re-enumeration...");
                             sent_hidden_config_request = true;
+                            reenum_send_tp = std::chrono::steady_clock::now();
                         }
                         impl_->api.close(h);
                         break;
+                    }
+
+                    if (!settled_after_reenum) {
+                        settled_after_reenum = true;
+                        emit_stage(
+                            5,
+                            sent_hidden_config_request ? StageTraceState::Passed : StageTraceState::Skipped,
+                            "Config #" + std::to_string(match.qt_config_value) + " (SubClass 0x2A) ready.");
                     }
 
                     if (valeria_trust_failures > 0 && match.usbmux_config_value > 0 &&
@@ -1862,9 +2221,14 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                     if (impl_->api.get_configuration(h, &current_cfg) != 0 || current_cfg != match.qt_config_value) {
                         int set_rc = impl_->api.set_configuration(h, match.qt_config_value);
                         if (set_rc != 0) {
+                            const char* sname =
+                                impl_->api.strerror ? impl_->api.strerror(set_rc) : "set_configuration error";
+                            emit_stage(
+                                6,
+                                StageTraceState::Failed,
+                                "libusb_set_configuration(" + std::to_string(match.qt_config_value) +
+                                    ") failed: rc=" + std::to_string(set_rc) + " (" + sname + ")");
                             if (out_error) {
-                                const char* sname =
-                                    impl_->api.strerror ? impl_->api.strerror(set_rc) : "set_configuration error";
                                 *out_error = "libusb_set_configuration(" + std::to_string(match.qt_config_value) +
                                              ") failed (code " + std::to_string(set_rc) + ": " + sname +
                                              "). Check that libusb0 UpperFilter is installed on the composite parent.";
@@ -1873,8 +2237,16 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                             continue;
                         }
                     }
+                    emit_stage(
+                        6,
+                        StageTraceState::Passed,
+                        "libusb_set_configuration(" + std::to_string(match.qt_config_value) + ") OK.");
 
-                    if (!apple_service_running && !verified_valeria_trust && match.found_qt_usbmux) {
+                    if (apple_service_running) {
+                        emit_stage(7, StageTraceState::Skipped, "Apple Mobile Device Service manages Config #5 USBMux.");
+                    } else if (!match.found_qt_usbmux) {
+                        emit_stage(7, StageTraceState::Skipped, "No coexisting USBMux interface in QuickTime configuration.");
+                    } else if (!verified_valeria_trust) {
                         if (!logged_standalone_engine && cfg.on_status_log) {
                             cfg.on_status_log(
                                 "[Pair] Apple Mobile Device Service not detected — activating built-in iTunes-free trust engine...");
@@ -1885,6 +2257,7 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                             impl_->api.close(h);
                             ++valeria_trust_failures;
                             if (valeria_trust_failures >= 5) {
+                                emit_stage(7, StageTraceState::Failed, "Failed opening Valeria mux_h (libusb-1.0).");
                                 if (out_error) {
                                     *out_error = "Standalone iOS lockdownd failed to open Valeria usbmux handle.";
                                 }
@@ -1917,6 +2290,7 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                         }
                         if (vpair_res == StandalonePairOutcome::UserDeniedTrust ||
                             vpair_res == StandalonePairOutcome::DeviceLockedOrTimeout) {
+                            emit_stage(7, StageTraceState::Failed, vpair_err);
                             impl_->api.close(mux_h);
                             impl_->api.close(h);
                             if (out_error) *out_error = vpair_err;
@@ -1929,54 +2303,72 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                             impl_->mux_handle = mux_h;
                             impl_->mux_claimed_interface = match.qt_usbmux_interface_number;
                             impl_->mux_keepalive_stop.store(false, std::memory_order_release);
+                            impl_->mux_keepalive_alive.store(true, std::memory_order_release);
                             LibUsbApi* api_ptr = &impl_->api;
                             uint8_t mux_in_ep = match.qt_usbmux_in_ep;
                             std::atomic<bool>* mux_stop_ptr = &impl_->mux_keepalive_stop;
-                            impl_->mux_keepalive_thread = std::thread([api_ptr, mux_h, mux_in_ep, mux_stop_ptr]() {
-                                unsigned char drain_buf[4096];
-                                while (!mux_stop_ptr->load(std::memory_order_acquire)) {
-                                    int xfer = 0;
-                                    int r = api_ptr->bulk_transfer(mux_h, mux_in_ep, drain_buf, sizeof(drain_buf), &xfer, 150);
-                                    if (r != 0 && r != kLibUsbErrTimeout) {
-                                        break;
+                            std::atomic<bool>* mux_alive_ptr = &impl_->mux_keepalive_alive;
+                            std::atomic<uint64_t>* mux_rx_ptr = &impl_->mux_keepalive_rx_bytes;
+                            std::atomic<int>* mux_rc_ptr = &impl_->mux_keepalive_last_rc;
+                            impl_->mux_keepalive_thread = std::thread(
+                                [api_ptr, mux_h, mux_in_ep, mux_stop_ptr, mux_alive_ptr, mux_rx_ptr, mux_rc_ptr]() {
+                                    unsigned char drain_buf[4096];
+                                    while (!mux_stop_ptr->load(std::memory_order_acquire)) {
+                                        int xfer = 0;
+                                        int r = api_ptr->bulk_transfer(
+                                            mux_h, mux_in_ep, drain_buf, sizeof(drain_buf), &xfer, 150);
+                                        if (xfer > 0) {
+                                            mux_rx_ptr->fetch_add(static_cast<uint64_t>(xfer), std::memory_order_relaxed);
+                                        }
+                                        if (r != 0 && r != kLibUsbErrTimeout) {
+                                            mux_rc_ptr->store(r, std::memory_order_relaxed);
+                                            break;
+                                        }
                                     }
-                                }
-                            });
-                            if (cfg.on_status_log) {
-                                cfg.on_status_log(
-                                    "[Pair] Valeria Config #" + std::to_string(match.qt_config_value) +
-                                    " trust session active (usbmux keepalive attached).");
-                            }
+                                    mux_alive_ptr->store(false, std::memory_order_release);
+                                });
+                            emit_stage(
+                                7,
+                                StageTraceState::Passed,
+                                "Config #" + std::to_string(match.qt_config_value) +
+                                    " StartSession+TLS1.2 OK, background keepalive active.");
                         } else if (vpair_res == StandalonePairOutcome::SkippedAppleService) {
                             impl_->api.close(mux_h);
                             verified_valeria_trust = true;
                             completed_standalone_pair = true;
+                            emit_stage(7, StageTraceState::Skipped, "Config #5 USBMux already owned by host service.");
                         } else {
                             impl_->api.close(mux_h);
                             impl_->api.close(h);
                             ++valeria_trust_failures;
                             if (valeria_trust_failures >= 5) {
+                                std::string vfail = vpair_err.empty() ? std::string("protocol error") : vpair_err;
+                                emit_stage(7, StageTraceState::Failed, "Attempt #5 failed: " + vfail);
                                 if (out_error) {
                                     *out_error = "Standalone iOS lockdownd session on Valeria Config #" +
-                                                 std::to_string(match.qt_config_value) + " failed: " +
-                                                 (vpair_err.empty() ? std::string("protocol error") : vpair_err);
+                                                 std::to_string(match.qt_config_value) + " failed: " + vfail;
                                 }
                                 fatal_perm_error = true;
                                 break;
                             }
-                            if (cfg.on_status_log) {
-                                cfg.on_status_log(
-                                    "[Pair] Waiting for Valeria Config #" + std::to_string(match.qt_config_value) +
-                                    " lockdownd (" + (vpair_err.empty() ? std::string("retrying") : vpair_err) + ")...");
-                            }
+                            emit_stage(
+                                7,
+                                StageTraceState::Waiting,
+                                "Retry #" + std::to_string(valeria_trust_failures) + " on Config #" +
+                                    std::to_string(match.qt_config_value) + " lockdownd...");
                             break;
                         }
                     }
 
                     int claim_rc = impl_->api.claim_interface(h, match.qt_interface_number);
                     if (claim_rc != 0) {
+                        const char* sname = impl_->api.strerror ? impl_->api.strerror(claim_rc) : "claim error";
+                        emit_stage(
+                            8,
+                            StageTraceState::Failed,
+                            "libusb_claim_interface(" + std::to_string(match.qt_interface_number) +
+                                ") failed: rc=" + std::to_string(claim_rc) + " (" + sname + ")");
                         if (out_error) {
-                            const char* sname = impl_->api.strerror ? impl_->api.strerror(claim_rc) : "claim error";
                             *out_error = "libusb_claim_interface(" + std::to_string(match.qt_interface_number) +
                                          ") failed (code " + std::to_string(claim_rc) + ": " + sname + ").";
                         }
@@ -1995,17 +2387,17 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
                     impl_->device_disconnected.store(false, std::memory_order_release);
                     connected_speed_ = dev_speed;
 
-                    if (cfg.on_status_log) {
-                        char qmsg[192] = {0};
+                    {
+                        char qmsg[220] = {0};
                         std::snprintf(
                             qmsg,
                             sizeof(qmsg),
-                            "[QT] Claimed Valeria AV interface #%d (Config #%d, EP IN=0x%02X, EP OUT=0x%02X).",
+                            "Claimed Valeria SubClass 0x2A If#%d (Config #%d, EP IN=0x%02X, EP OUT=0x%02X, Backend=libusb-1.0).",
                             match.qt_interface_number,
                             match.qt_config_value,
                             match.bulk_in_ep,
                             match.bulk_out_ep);
-                        cfg.on_status_log(qmsg);
+                        emit_stage(8, StageTraceState::Passed, qmsg);
                     }
 
                     char info[320];
@@ -2031,11 +2423,21 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
             return false;
         }
 
-        if (!found_any_ios && !sent_hidden_config_request) {
-            if (out_error) {
-                *out_error = "No iOS USB device (VID 0x05AC) detected. Connect iPhone/iPad via USB and unlock.";
+        if (!found_any_ios) {
+            if (sent_hidden_config_request) {
+                observed_reenum_detach = true;
+            } else {
+                emit_stage(
+                    1,
+                    StageTraceState::Failed,
+                    "No Apple VID 0x05AC device exposed on libusb0 (busses=" +
+                        std::to_string(last_total_busses0) + ", other_usb_devs=" +
+                        std::to_string(last_non_apple_devs0) + ") or libusb-1.0.");
+                if (out_error) {
+                    *out_error = "No iOS USB device (VID 0x05AC) detected. Connect iPhone/iPad via USB and unlock.";
+                }
+                return false;
             }
-            return false;
         }
 
         if (!SleepCancellableMs(200, stop_flag)) {
@@ -2043,19 +2445,25 @@ bool UsbIosTransport::OpenAndClaimQuickTimeInterface(
         }
     }
 
-    if (out_error && out_error->empty()) {
-        if (completed_standalone_pair) {
-            char ebuf[256] = {0};
-            std::snprintf(
-                ebuf,
-                sizeof(ebuf),
-                "QuickTime set_configuration / Valeria re-enumeration timed out (PID=0x%04X, live configs=%u). Unlock the screen or re-plug USB.",
-                last_seen_pid,
-                static_cast<unsigned>(last_seen_live_configs));
-            *out_error = ebuf;
-        } else {
-            *out_error = "Timed out waiting for iOS QuickTime SubClass 0x2A interface after re-enumeration.";
-        }
+    std::string timeout_err;
+    if (out_error && !out_error->empty()) {
+        timeout_err = *out_error;
+    } else if (completed_standalone_pair) {
+        char ebuf[256] = {0};
+        std::snprintf(
+            ebuf,
+            sizeof(ebuf),
+            "QuickTime set_configuration / Valeria re-enumeration timed out (PID=0x%04X, live configs=%u, saw_detach=%d). Unlock the screen or re-plug USB.",
+            last_seen_pid,
+            static_cast<unsigned>(last_seen_live_configs),
+            observed_reenum_detach ? 1 : 0);
+        timeout_err = ebuf;
+    } else {
+        timeout_err = "Timed out waiting for iOS QuickTime SubClass 0x2A interface after re-enumeration.";
+    }
+    emit_stage(5, StageTraceState::Failed, timeout_err);
+    if (out_error) {
+        *out_error = timeout_err;
     }
     return false;
 #else
@@ -2098,11 +2506,16 @@ bool UsbIosTransport::SendBulk(std::span<const uint8_t> data) {
                 }
             }
             if (rc <= 0) {
+                impl_->bulk_tx_err.fetch_add(1, std::memory_order_relaxed);
+                impl_->last_tx_rc.store(rc, std::memory_order_relaxed);
                 if (rc == kLibUsb0ErrNoDev || rc == kLibUsb0ErrIo || rc == kLibUsb0ErrPipe) {
                     impl_->device_disconnected.store(true, std::memory_order_release);
                 }
                 return false;
             }
+            impl_->bulk_tx_ok.fetch_add(1, std::memory_order_relaxed);
+            impl_->bulk_tx_bytes.fetch_add(static_cast<uint64_t>(rc), std::memory_order_relaxed);
+            impl_->last_tx_rc.store(rc, std::memory_order_relaxed);
             offset += static_cast<size_t>(rc);
         }
         return true;
@@ -2134,11 +2547,16 @@ bool UsbIosTransport::SendBulk(std::span<const uint8_t> data) {
             }
         }
         if (rc != 0 || transferred <= 0) {
+            impl_->bulk_tx_err.fetch_add(1, std::memory_order_relaxed);
+            impl_->last_tx_rc.store(rc != 0 ? rc : -1, std::memory_order_relaxed);
             if (rc == kLibUsbErrNoDevice || rc == kLibUsbErrIo || rc == kLibUsbErrPipe) {
                 impl_->device_disconnected.store(true, std::memory_order_release);
             }
             return false;
         }
+        impl_->bulk_tx_ok.fetch_add(1, std::memory_order_relaxed);
+        impl_->bulk_tx_bytes.fetch_add(static_cast<uint64_t>(transferred), std::memory_order_relaxed);
+        impl_->last_tx_rc.store(transferred, std::memory_order_relaxed);
         offset += static_cast<size_t>(transferred);
     }
     return true;
@@ -2160,7 +2578,13 @@ bool UsbIosTransport::RunBulkReadLoop(
 
         // Send standard USB CLEAR_FEATURE(ENDPOINT_HALT) (0x02, 0x01, 0, ep) over the wire right before
         // queuing Bulk IN URBs so iOS Valeria wakes up with DATA0 aligned on both host and device!
-        ClearEndpointHaltWire0(impl_->api0, impl_->handle0, impl_->bulk_in_ep, impl_->bulk_out_ep);
+        {
+            int c_in = 0, c_out = 0;
+            ClearEndpointHaltWire0(
+                impl_->api0, impl_->handle0, impl_->bulk_in_ep, impl_->bulk_out_ep, &c_in, &c_out);
+            impl_->clear_halt_in_rc.store(c_in, std::memory_order_relaxed);
+            impl_->clear_halt_out_rc.store(c_out, std::memory_order_relaxed);
+        }
 
         constexpr int kLibUsb0ReadBufSize = 64 * 1024;
         if (impl_->api0.HasAsync()) {
@@ -2239,6 +2663,8 @@ bool UsbIosTransport::RunBulkReadLoop(
 
             int init_rc = arm_all_slots();
             if (init_rc < 0) {
+                impl_->urb_errors.fetch_add(1, std::memory_order_relaxed);
+                impl_->last_urb_rc.store(init_rc, std::memory_order_relaxed);
                 impl_->device_disconnected.store(true, std::memory_order_release);
                 if (out_error) {
                     *out_error = std::string("Failed submitting async Bulk IN URBs (libusb0): ") +
@@ -2261,6 +2687,9 @@ bool UsbIosTransport::RunBulkReadLoop(
                     slots[head].armed = false;
                     got_any_usb_bytes = true;
                     consecutive_pipe_stalls = 0;
+                    impl_->urb_reap_ok.fetch_add(1, std::memory_order_relaxed);
+                    impl_->urb_rx_bytes.fetch_add(static_cast<uint64_t>(rc), std::memory_order_relaxed);
+                    impl_->last_urb_rc.store(rc, std::memory_order_relaxed);
                     if (on_data &&
                         !on_data(std::span<const uint8_t>(
                             reinterpret_cast<const uint8_t*>(slots[head].buf.data()),
@@ -2271,6 +2700,8 @@ bool UsbIosTransport::RunBulkReadLoop(
                         int sub_rc = impl_->api0.submit_async(
                             slots[head].ctx, slots[head].buf.data(), kLibUsb0ReadBufSize);
                         if (sub_rc < 0) {
+                            impl_->urb_errors.fetch_add(1, std::memory_order_relaxed);
+                            impl_->last_urb_rc.store(sub_rc, std::memory_order_relaxed);
                             impl_->device_disconnected.store(true, std::memory_order_release);
                             if (out_error) {
                                 *out_error = std::string("Async Bulk IN re-submit failed (libusb0): ") +
@@ -2286,6 +2717,8 @@ bool UsbIosTransport::RunBulkReadLoop(
 
                 if (rc == 0) {
                     slots[head].armed = false;
+                    impl_->urb_zlp.fetch_add(1, std::memory_order_relaxed);
+                    impl_->last_urb_rc.store(0, std::memory_order_relaxed);
                     int sub_rc = impl_->api0.submit_async(
                         slots[head].ctx, slots[head].buf.data(), kLibUsb0ReadBufSize);
                     if (sub_rc >= 0) {
@@ -2297,6 +2730,8 @@ bool UsbIosTransport::RunBulkReadLoop(
                 }
 
                 if (IsLibUsb0Timeout(rc)) {
+                    impl_->urb_timeouts.fetch_add(1, std::memory_order_relaxed);
+                    impl_->last_urb_rc.store(rc, std::memory_order_relaxed);
                     // All 4 URBs stay armed in xHCI with zero ABORT_ENDPOINT / RESET_ENDPOINT!
                     if (!got_any_usb_bytes && !retried_wakeup) {
                         double idle_sec = std::chrono::duration<double>(
@@ -2305,8 +2740,11 @@ bool UsbIosTransport::RunBulkReadLoop(
                         if (idle_sec >= 2.5) {
                             retried_wakeup = true;
                             cancel_all_slots();
+                            int c_in = 0, c_out = 0;
                             ClearEndpointHaltWire0(
-                                impl_->api0, impl_->handle0, impl_->bulk_in_ep, impl_->bulk_out_ep);
+                                impl_->api0, impl_->handle0, impl_->bulk_in_ep, impl_->bulk_out_ep, &c_in, &c_out);
+                            impl_->clear_halt_in_rc.store(c_in, std::memory_order_relaxed);
+                            impl_->clear_halt_out_rc.store(c_out, std::memory_order_relaxed);
                             head = 0;
                             if (arm_all_slots() < 0) {
                                 break;
@@ -2317,12 +2755,17 @@ bool UsbIosTransport::RunBulkReadLoop(
                 }
 
                 slots[head].armed = false;
+                impl_->urb_errors.fetch_add(1, std::memory_order_relaxed);
+                impl_->last_urb_rc.store(rc, std::memory_order_relaxed);
                 if ((rc == kLibUsb0ErrPipe || rc == kLibUsb0ErrIo) && consecutive_pipe_stalls < 2 &&
                     !stop_flag.load(std::memory_order_relaxed)) {
                     ++consecutive_pipe_stalls;
                     cancel_all_slots();
+                    int c_in = 0, c_out = 0;
                     ClearEndpointHaltWire0(
-                        impl_->api0, impl_->handle0, impl_->bulk_in_ep, impl_->bulk_out_ep);
+                        impl_->api0, impl_->handle0, impl_->bulk_in_ep, impl_->bulk_out_ep, &c_in, &c_out);
+                    impl_->clear_halt_in_rc.store(c_in, std::memory_order_relaxed);
+                    impl_->clear_halt_out_rc.store(c_out, std::memory_order_relaxed);
                     head = 0;
                     if (arm_all_slots() >= 0) {
                         continue;
@@ -2352,14 +2795,26 @@ bool UsbIosTransport::RunBulkReadLoop(
 
             if (rc > 0) {
                 consecutive_pipe_stalls = 0;
+                impl_->urb_reap_ok.fetch_add(1, std::memory_order_relaxed);
+                impl_->urb_rx_bytes.fetch_add(static_cast<uint64_t>(rc), std::memory_order_relaxed);
+                impl_->last_urb_rc.store(rc, std::memory_order_relaxed);
                 if (on_data && !on_data(std::span<const uint8_t>(buf.data(), static_cast<size_t>(rc)))) {
                     return false;
                 }
                 continue;
             }
-            if (rc == 0 || IsLibUsb0Timeout(rc)) {
+            if (rc == 0) {
+                impl_->urb_zlp.fetch_add(1, std::memory_order_relaxed);
+                impl_->last_urb_rc.store(0, std::memory_order_relaxed);
                 continue;
             }
+            if (IsLibUsb0Timeout(rc)) {
+                impl_->urb_timeouts.fetch_add(1, std::memory_order_relaxed);
+                impl_->last_urb_rc.store(rc, std::memory_order_relaxed);
+                continue;
+            }
+            impl_->urb_errors.fetch_add(1, std::memory_order_relaxed);
+            impl_->last_urb_rc.store(rc, std::memory_order_relaxed);
             if ((rc == kLibUsb0ErrPipe || rc == kLibUsb0ErrIo) && consecutive_pipe_stalls < 2 &&
                 !stop_flag.load(std::memory_order_relaxed)) {
                 ++consecutive_pipe_stalls;
@@ -2396,18 +2851,29 @@ bool UsbIosTransport::RunBulkReadLoop(
             &transferred,
             impl_->read_timeout_ms);
 
-        if (transferred > 0 && on_data) {
+        if (transferred > 0) {
             consecutive_pipe_stalls = 0;
-            if (!on_data(std::span<const uint8_t>(buf.data(), static_cast<size_t>(transferred)))) {
+            impl_->urb_reap_ok.fetch_add(1, std::memory_order_relaxed);
+            impl_->urb_rx_bytes.fetch_add(static_cast<uint64_t>(transferred), std::memory_order_relaxed);
+            impl_->last_urb_rc.store(transferred, std::memory_order_relaxed);
+            if (on_data && !on_data(std::span<const uint8_t>(buf.data(), static_cast<size_t>(transferred)))) {
                 return false;
             }
         }
         if (rc == 0 || rc == kLibUsbErrTimeout) {
             if (rc == 0) {
                 consecutive_pipe_stalls = 0;
+                if (transferred == 0) {
+                    impl_->urb_zlp.fetch_add(1, std::memory_order_relaxed);
+                }
+            } else {
+                impl_->urb_timeouts.fetch_add(1, std::memory_order_relaxed);
+                impl_->last_urb_rc.store(rc, std::memory_order_relaxed);
             }
             continue;
         }
+        impl_->urb_errors.fetch_add(1, std::memory_order_relaxed);
+        impl_->last_urb_rc.store(rc, std::memory_order_relaxed);
         if (rc == kLibUsbErrPipe && consecutive_pipe_stalls < 2 &&
             !stop_flag.load(std::memory_order_relaxed)) {
             ++consecutive_pipe_stalls;

@@ -1044,6 +1044,9 @@ StandalonePairOutcome RunLockdownTrustHandshake(
         req["Request"] = LockdownPlistNode("QueryType");
         LockdownPlistDict resp;
         if (!mux_client.ExchangePlist(req, resp, 4000, stop_flag, out_error)) {
+            if (out_error && !out_error->empty()) {
+                *out_error = "lockdownd QueryType failed: " + *out_error;
+            }
             mux_client.CloseTcpConnection();
             return (stop_flag && stop_flag->load(std::memory_order_acquire))
                        ? StandalonePairOutcome::Cancelled
@@ -1056,6 +1059,32 @@ StandalonePairOutcome RunLockdownTrustHandshake(
             if (out_error) *out_error = "Device is not in normal lockdown mode (Type=" + ltype + ")";
             return StandalonePairOutcome::UsbOrProtocolError;
         }
+    }
+
+    auto query_lockdown_str = [&](const char* key_name) -> std::string {
+        if (!mux_client.IsTcpConnected()) return {};
+        LockdownPlistDict greq;
+        greq["Label"] = LockdownPlistNode("TJCapForiOS");
+        greq["Request"] = LockdownPlistNode("GetValue");
+        greq["Key"] = LockdownPlistNode(key_name);
+        LockdownPlistDict gresp;
+        if (!mux_client.ExchangePlist(greq, gresp, 2000, stop_flag, nullptr)) {
+            return {};
+        }
+        return LockdownPlistNode(gresp).GetString("Value");
+    };
+
+    std::string dev_meta;
+    if (on_log) {
+        std::string prod_type = query_lockdown_str("ProductType");
+        std::string prod_ver = query_lockdown_str("ProductVersion");
+        std::string build_ver = query_lockdown_str("BuildVersion");
+        dev_meta = "Model=" + (prod_type.empty() ? std::string("unknown") : prod_type) +
+                   ", iOS=" + (prod_ver.empty() ? std::string("unknown") : prod_ver);
+        if (!build_ver.empty()) {
+            dev_meta += " (" + build_ver + ")";
+        }
+        dev_meta += ", Mux=v" + std::to_string(mux_client.NegotiatedMuxVersion());
     }
 
     const std::string norm_udid = NormalizeUsbSerialToUdid(udid);
@@ -1092,7 +1121,9 @@ StandalonePairOutcome RunLockdownTrustHandshake(
 
                 mux_client.CloseTcpConnection();
                 if (tls_ok) {
-                    emit_log("[Pair] Verified existing iOS trust session (no iTunes required).");
+                    emit_log("[Pair] Verified existing iOS trust session (" +
+                             (dev_meta.empty() ? std::string("cached PairRecord") : dev_meta) +
+                             ", SSL=" + std::string(enable_ssl ? "TLS1.2-OK" : "off") + ").");
                     return StandalonePairOutcome::PairedAndVerified;
                 }
 
@@ -1101,7 +1132,10 @@ StandalonePairOutcome RunLockdownTrustHandshake(
                 emit_log("[Pair] Stored PairRecord was rejected during TLS check (" + tls_err + "); requesting fresh trust...");
             } else if (err_code == "InvalidHostID" || err_code == "MissingPairRecord" ||
                        err_code == "InvalidPairRecord") {
+                emit_log("[Pair] Cached PairRecord invalidated by device (" + err_code + "); requesting fresh trust...");
                 DeleteCachedPairRecordForUdid(norm_udid);
+            } else if (!err_code.empty()) {
+                emit_log("[Pair] StartSession on cached PairRecord returned Error=" + err_code + ".");
             }
         }
         mux_client.CloseTcpConnection();
@@ -1119,12 +1153,10 @@ StandalonePairOutcome RunLockdownTrustHandshake(
         }
         if (!queried_device_meta) {
             queried_device_meta = true;
-            LockdownPlistDict vreq;
-            vreq["Label"] = LockdownPlistNode("TJCapForiOS");
-            vreq["Request"] = LockdownPlistNode("GetValue");
-            vreq["Key"] = LockdownPlistNode("ProductVersion");
-            LockdownPlistDict vresp;
-            mux_client.ExchangePlist(vreq, vresp, 2500, stop_flag, nullptr);
+            if (dev_meta.empty()) {
+                std::string pver = query_lockdown_str("ProductVersion");
+                (void)pver;
+            }
             freshly_opened = true;
         }
         if (freshly_opened) {
@@ -1290,7 +1322,8 @@ StandalonePairOutcome RunLockdownTrustHandshake(
             }
 
             mux_client.CloseTcpConnection();
-            emit_log("[Pair] Trust pairing succeeded! Saved persistent PairRecord (no iTunes needed).");
+            emit_log("[Pair] Trust pairing succeeded! Saved persistent PairRecord (" +
+                     (dev_meta.empty() ? std::string("no iTunes needed") : dev_meta) + ").");
             return StandalonePairOutcome::PairedAndVerified;
         }
 

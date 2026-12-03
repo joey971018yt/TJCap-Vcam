@@ -1680,6 +1680,68 @@ bool TestStandaloneItunesFreePairingEngine() {
     return true;
 }
 
+bool TestPipelineStageTraceAndPinpoint() {
+    // 1. Empty log -> no session
+    PipelineTraceAnalysis empty_tr = AnalyzeLogIntoPipelineTrace("[就緒] TJCap for iOS 已啟動。\n");
+    ASSERT_TRUE(!empty_tr.has_session && empty_tr.failed_stage == 0 && empty_tr.waiting_stage == 0,
+                "Log without wired capture session should report has_session=false");
+    std::string empty_rpt = FormatPipelineTraceReport(empty_tr, AppLanguage::ZhTW);
+    ASSERT_TRUE(empty_rpt.find("尚未發起有線擷取") != std::string::npos,
+                "Empty session report should explain to start capture first");
+
+    // 2. Re-enumeration timeout at S05 followed by a second retry attempt that stalls at S01
+    std::string log_sample;
+    log_sample += "[啟動] 有線擷取（解析度：原生比例）\n";
+    log_sample += FormatHostStageLine(1, StageTraceState::Passed, "libusb0 slot=\\\\.\\libusb0-0001 VID=05AC PID=12AB") + "\n";
+    log_sample += FormatHostStageLine(2, StageTraceState::Passed, "bNumConfigurations=4 live_cfgs=4") + "\n";
+    log_sample += FormatHostStageLine(3, StageTraceState::Passed, "USBMux v2 TCP:62078 connected") + "\n";
+    log_sample += FormatHostStageLine(4, StageTraceState::Passed, "Model=iPad11,6, iOS=17.5, TLS1.2-OK") + "\n";
+    log_sample += FormatHostStageLine(5, StageTraceState::Waiting, "0x52 sent rc=0; waiting Config #5") + "\n";
+    log_sample += FormatHostStageLine(5, StageTraceState::Failed, "Timed out after 60 polls (saw_detach=0)") + "\n";
+    // Host retries OpenAndClaim from S01
+    log_sample += FormatHostStageLine(1, StageTraceState::Failed, "No Apple USB device found (busses=1)") + "\n";
+
+    PipelineTraceAnalysis tr = AnalyzeLogIntoPipelineTrace(log_sample);
+    ASSERT_TRUE(tr.has_session, "Trace must mark has_session=true");
+    ASSERT_TRUE(tr.attempt_count == 2, "Trace must count 2 attempts after S01 retry");
+    ASSERT_TRUE(tr.prior_failed_stage == 5 && tr.prior_furthest_stage == 5,
+                "Prior attempt failure at S05 must be preserved across host retry");
+    ASSERT_TRUE(tr.prior_fail_detail_utf8.find("saw_detach=0") != std::string::npos,
+                "Prior attempt S05 failure detail must be preserved");
+    ASSERT_TRUE(tr.failed_stage == 1, "Latest attempt failed at S01");
+    std::string rpt_zh = FormatPipelineTraceReport(tr, AppLanguage::ZhTW);
+    ASSERT_TRUE(rpt_zh.find("明確故障環節定位：S01") != std::string::npos &&
+                    rpt_zh.find("上一次嘗試故障於：S05") != std::string::npos &&
+                    rpt_zh.find("saw_detach=0") != std::string::npos,
+                "ZhTW report must highlight both latest S01 failure and prior S05 failure");
+
+    // 3. New capture session resets previous session completely and verifies all 12 stages PASS
+    std::string log_full = log_sample;
+    log_full += "[Start] Wired capture (Resolution: Native)\n";
+    for (uint8_t st = 1; st <= 11; ++st) {
+        log_full += FormatHostStageLine(st, StageTraceState::Passed, "ok") + "\n";
+    }
+    log_full += FormatHostStageLine(12, StageTraceState::Waiting, "[QT] First FEED video sample arrived") + "\n";
+    PipelineTraceAnalysis wait_tr = AnalyzeLogIntoPipelineTrace(log_full);
+    ASSERT_TRUE(wait_tr.attempt_count == 1 && wait_tr.prior_failed_stage == 0 &&
+                    wait_tr.failed_stage == 0 && wait_tr.waiting_stage == 12 &&
+                    wait_tr.last_passed_stage == 11,
+                "Fresh session must reset prior failure and identify S12 WAIT");
+    std::string wait_rpt_en = FormatPipelineTraceReport(wait_tr, AppLanguage::EnUS);
+    ASSERT_TRUE(wait_rpt_en.find("CURRENT STALLED / WAITING STAGE: S12") != std::string::npos,
+                "EnUS report must pinpoint S12 waiting stage");
+
+    log_full += FormatHostStageLine(12, StageTraceState::Passed, "First NV12 frame decoded (1920x1080, D3D11-HW)") + "\n";
+    PipelineTraceAnalysis ok_tr = AnalyzeLogIntoPipelineTrace(log_full);
+    ASSERT_TRUE(ok_tr.failed_stage == 0 && ok_tr.waiting_stage == 0 && ok_tr.last_passed_stage == 12,
+                "All 12 stages passed must clear waiting_stage and set last_passed_stage=12");
+    std::string ok_rpt = FormatPipelineTraceReport(ok_tr, AppLanguage::ZhTW);
+    ASSERT_TRUE(ok_rpt.find("全部 12 階段皆已通過") != std::string::npos,
+                "All-pass report must confirm all 12 stages passed");
+
+    return true;
+}
+
 }  // namespace
 
 int main() {
@@ -1708,6 +1770,8 @@ int main() {
     std::cout << "  [PASS] TestUsbDeviceFilterSafetyRules\n";
     if (!TestStandaloneItunesFreePairingEngine()) return EXIT_FAILURE;
     std::cout << "  [PASS] TestStandaloneItunesFreePairingEngine\n";
+    if (!TestPipelineStageTraceAndPinpoint()) return EXIT_FAILURE;
+    std::cout << "  [PASS] TestPipelineStageTraceAndPinpoint\n";
     std::cout << "[TJCap for iOS] All tests passed successfully!\n";
     return EXIT_SUCCESS;
 }

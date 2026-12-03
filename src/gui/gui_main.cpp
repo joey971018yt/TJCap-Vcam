@@ -62,6 +62,7 @@ constexpr UINT kWmAppendLog = WM_APP + 1;
 constexpr UINT kWmHostExited = WM_APP + 2;
 constexpr UINT kWmUpdateCheckDone = WM_APP + 3;
 constexpr UINT kWmHostDiagEvent = WM_APP + 4;
+constexpr UINT kWmHealthProbeDone = WM_APP + 5;
 constexpr UINT_PTR kTimerRefreshId = 1;
 constexpr UINT_PTR kTimerStartupUpdateId = 2;
 constexpr UINT_PTR kTimerPreviewId = 3;
@@ -3843,7 +3844,7 @@ private:
         PopulateStatusBarCombo(true);
         PopulateAudioEndpoints(true);
         UpdateDiagnosticsButtonBadge();
-        RefreshHealthAndUi(false);
+        UpdateUiFromHealth();
 
         if (live_monitor_) {
             live_monitor_->SetLanguage(lang_);
@@ -4136,38 +4137,14 @@ private:
         }
     }
 
-    void RefreshHealthAndUi(bool force_usb_speed_reprobe = false) {
-        if (driver_setup_in_progress_) {
-            return;
-        }
-        health_ = ProbeSystemHealth(base_dir_);
+    struct AsyncHealthProbeResult {
+        SystemHealth health;
+        bool speed_checked = false;
+        UsbLinkSpeed probed_speed = UsbLinkSpeed::Unknown;
+    };
+
+    void UpdateUiFromHealth() {
         bool running = host_running_.load(std::memory_order_acquire);
-
-        // STRICT RULE: Never probe or alter selectable resolution options while actively transmitting!
-        if (!running) {
-            if (health_.ios_usb == IosUsbState::Unplugged ||
-                health_.ios_usb == IosUsbState::PluggedDriverProblem) {
-                if (detected_usb_speed_ != UsbLinkSpeed::Unknown) {
-                    detected_usb_speed_ = UsbLinkSpeed::Unknown;
-                    PopulateResolutionOptionsForSpeed(UsbLinkSpeed::Unknown, false);
-                }
-            } else if (force_usb_speed_reprobe ||
-                       prev_ios_usb_ == IosUsbState::Unplugged ||
-                       detected_usb_speed_ == UsbLinkSpeed::Unknown) {
-                UsbLinkSpeed new_spd = UsbIosTransport::ProbeConnectedIosLinkSpeed();
-                if (new_spd != detected_usb_speed_) {
-                    detected_usb_speed_ = new_spd;
-                    PopulateResolutionOptionsForSpeed(new_spd, false);
-                    uint32_t cap = MaxSelectableDimForUsbSpeed(new_spd);
-                    AppendLogLine(
-                        std::wstring(T(L"[USB] 連接速率：", L"[USB] Link speed: ")) +
-                        Utf8ToWide(UsbLinkSpeedName(new_spd)) +
-                        T(L"，已開放最高 ", L", max selectable ") + std::to_wstring(cap) + L"p.");
-                }
-            }
-        }
-        prev_ios_usb_ = health_.ios_usb;
-
         if (running) {
             SetModernButtonVariant(btn_smart_start_, ModernBtnVariant::DangerSolid);
             if (running_mock_) {
@@ -4222,6 +4199,100 @@ private:
         InvalidateRect(chk_hw_decode_, nullptr, FALSE);
         InvalidateRect(btn_smart_start_, nullptr, FALSE);
         InvalidateRect(hwnd_, &banner_rect_, FALSE);
+    }
+
+    void ApplyHealthProbeResult(
+        const SystemHealth& next_health,
+        bool speed_checked,
+        UsbLinkSpeed probed_speed) {
+        health_ = next_health;
+        bool running = host_running_.load(std::memory_order_acquire);
+
+        // STRICT RULE: Never probe or alter selectable resolution options while actively transmitting!
+        if (!running) {
+            if (health_.ios_usb == IosUsbState::Unplugged ||
+                health_.ios_usb == IosUsbState::PluggedDriverProblem) {
+                if (detected_usb_speed_ != UsbLinkSpeed::Unknown) {
+                    detected_usb_speed_ = UsbLinkSpeed::Unknown;
+                    PopulateResolutionOptionsForSpeed(UsbLinkSpeed::Unknown, false);
+                }
+            } else if (speed_checked && probed_speed != detected_usb_speed_) {
+                detected_usb_speed_ = probed_speed;
+                PopulateResolutionOptionsForSpeed(probed_speed, false);
+                uint32_t cap = MaxSelectableDimForUsbSpeed(probed_speed);
+                AppendLogLine(
+                    std::wstring(T(L"[USB] 連接速率：", L"[USB] Link speed: ")) +
+                    Utf8ToWide(UsbLinkSpeedName(probed_speed)) +
+                    T(L"，已開放最高 ", L", max selectable ") + std::to_wstring(cap) + L"p.");
+            }
+        }
+        prev_ios_usb_ = health_.ios_usb;
+        UpdateUiFromHealth();
+    }
+
+    void StartAsyncHealthProbe(bool force_usb_speed_reprobe = false) {
+        if (driver_setup_in_progress_ || shutting_down_.load(std::memory_order_acquire) || !hwnd_) {
+            return;
+        }
+        if (health_probe_in_flight_.exchange(true, std::memory_order_acq_rel)) {
+            return;
+        }
+        if (health_probe_thread_.joinable()) {
+            health_probe_thread_.join();
+        }
+
+        const std::filesystem::path dir = base_dir_;
+        const HWND target_hwnd = hwnd_;
+        const IosUsbState prev_usb = prev_ios_usb_;
+        const UsbLinkSpeed cur_spd = detected_usb_speed_;
+        const bool was_running = host_running_.load(std::memory_order_acquire);
+
+        health_probe_thread_ = std::thread(
+            [this, dir, target_hwnd, prev_usb, cur_spd, force_usb_speed_reprobe, was_running]() {
+                auto* res = new AsyncHealthProbeResult();
+                res->health = ProbeSystemHealth(dir);
+
+                if (!was_running &&
+                    !host_running_.load(std::memory_order_acquire) &&
+                    !shutting_down_.load(std::memory_order_acquire) &&
+                    res->health.ios_usb != IosUsbState::Unplugged &&
+                    res->health.ios_usb != IosUsbState::PluggedDriverProblem &&
+                    (force_usb_speed_reprobe ||
+                     prev_usb == IosUsbState::Unplugged ||
+                     cur_spd == UsbLinkSpeed::Unknown)) {
+                    res->probed_speed = UsbIosTransport::ProbeConnectedIosLinkSpeed();
+                    res->speed_checked = true;
+                }
+
+                health_probe_in_flight_.store(false, std::memory_order_release);
+                if (shutting_down_.load(std::memory_order_acquire) ||
+                    !PostMessageW(target_hwnd, kWmHealthProbeDone, 0, reinterpret_cast<LPARAM>(res))) {
+                    delete res;
+                }
+            });
+    }
+
+    void RefreshHealthAndUi(bool force_usb_speed_reprobe = false) {
+        if (driver_setup_in_progress_) {
+            return;
+        }
+        if (health_probe_thread_.joinable()) {
+            health_probe_thread_.join();
+        }
+        SystemHealth h = ProbeSystemHealth(base_dir_);
+        bool running = host_running_.load(std::memory_order_acquire);
+        bool speed_checked = false;
+        UsbLinkSpeed new_spd = detected_usb_speed_;
+        if (!running &&
+            h.ios_usb != IosUsbState::Unplugged &&
+            h.ios_usb != IosUsbState::PluggedDriverProblem &&
+            (force_usb_speed_reprobe ||
+             prev_ios_usb_ == IosUsbState::Unplugged ||
+             detected_usb_speed_ == UsbLinkSpeed::Unknown)) {
+            new_spd = UsbIosTransport::ProbeConnectedIosLinkSpeed();
+            speed_checked = true;
+        }
+        ApplyHealthProbeResult(h, speed_checked, new_spd);
     }
 
     void PaintStatusBanner(HDC hdc) {
@@ -4698,6 +4769,11 @@ private:
             }
         }
 
+        // Ensure no background USB speed probe overlaps with launching ios_vcam_host.exe
+        if (health_probe_thread_.joinable()) {
+            health_probe_thread_.join();
+        }
+
         std::wstring event_name = L"Local\\IosUsbVcamGuiStop_" + std::to_wstring(GetCurrentProcessId()) +
                                   L"_" + std::to_wstring(GetTickCount64());
         HANDLE hStopEvt = CreateEventW(nullptr, TRUE, FALSE, event_name.c_str());
@@ -4800,7 +4876,7 @@ private:
         host_running_.store(true, std::memory_order_release);
         fps_history_.clear();
         mbps_history_.clear();
-        RefreshHealthAndUi(false);
+        UpdateUiFromHealth();
         TickTelemetryDashboard(true);
 
         AppendLogLine(
@@ -4891,7 +4967,8 @@ private:
         running_mock_ = false;
         fps_history_.clear();
         mbps_history_.clear();
-        RefreshHealthAndUi(true);
+        UpdateUiFromHealth();
+        StartAsyncHealthProbe(true);
         TickInlinePreview(true);
         TickTelemetryDashboard(true);
     }
@@ -5791,11 +5868,13 @@ private:
 
             case WM_TIMER:
                 if (wParam == kTimerRefreshId) {
-                    RefreshHealthAndUi(false);
+                    if (!host_running_.load(std::memory_order_acquire)) {
+                        StartAsyncHealthProbe(false);
+                    }
                 } else if (wParam == kTimerDevChangeDebounceId) {
                     KillTimer(hwnd_, kTimerDevChangeDebounceId);
                     if (!driver_setup_in_progress_ && !host_running_.load(std::memory_order_acquire)) {
-                        RefreshHealthAndUi(true);
+                        StartAsyncHealthProbe(true);
                     }
                 } else if (wParam == kTimerStartupUpdateId) {
                     KillTimer(hwnd_, kTimerStartupUpdateId);
@@ -5989,6 +6068,17 @@ private:
                 return 0;
             }
 
+            case kWmHealthProbeDone: {
+                auto* res = reinterpret_cast<AsyncHealthProbeResult*>(lParam);
+                if (res) {
+                    if (!shutting_down_.load(std::memory_order_acquire) && !driver_setup_in_progress_) {
+                        ApplyHealthProbeResult(res->health, res->speed_checked, res->probed_speed);
+                    }
+                    delete res;
+                }
+                return 0;
+            }
+
             case WM_CLOSE:
                 shutting_down_.store(true, std::memory_order_release);
                 KillTimer(hwnd_, kTimerRefreshId);
@@ -6003,6 +6093,9 @@ private:
                 telemetry_shm_.Close();
                 if (host_running_.load(std::memory_order_acquire)) {
                     StopHostProcess();
+                }
+                if (health_probe_thread_.joinable()) {
+                    health_probe_thread_.join();
                 }
                 if (update_check_thread_.joinable()) {
                     update_check_thread_.join();
@@ -6122,9 +6215,11 @@ private:
     std::thread log_reader_thread_;
 
     std::atomic<bool> checking_update_{false};
+    std::atomic<bool> health_probe_in_flight_{false};
     std::atomic<bool> shutting_down_{false};
     UpdateCheckResult cached_update_;
     std::thread update_check_thread_;
+    std::thread health_probe_thread_;
 };
 
 }  // namespace

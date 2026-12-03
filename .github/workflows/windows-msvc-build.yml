@@ -49,7 +49,7 @@ jobs:
             Copy-Item "dist-win64\drivers\*" "release-msvc-win64\drivers\"
           }
 
-          # Create clean Portable App ZIP (TJCap-for-iOS-Portable-v2.2.5.zip)
+          # Create clean Portable App ZIP (TJCap-for-iOS-Portable-v2.2.6.zip)
           New-Item -ItemType Directory -Force -Path "build-installer\TJCap-for-iOS" | Out-Null
           Copy-Item "release-msvc-win64\TJCap for iOS.exe" "build-installer\TJCap-for-iOS\"
           Copy-Item "release-msvc-win64\ios_vcam_gui.exe" "build-installer\TJCap-for-iOS\"
@@ -63,7 +63,7 @@ jobs:
           Copy-Item "release-msvc-win64\NOTICE" "build-installer\TJCap-for-iOS\"
           Copy-Item "release-msvc-win64\THIRD_PARTY_NOTICES.md" "build-installer\TJCap-for-iOS\"
           Copy-Item -Recurse "release-msvc-win64\drivers" "build-installer\TJCap-for-iOS\drivers"
-          Compress-Archive -Path "build-installer\TJCap-for-iOS" -DestinationPath "build-installer\TJCap-for-iOS-Portable-v2.2.5.zip" -Force
+          Compress-Archive -Path "build-installer\TJCap-for-iOS" -DestinationPath "build-installer\TJCap-for-iOS-Portable-v2.2.6.zip" -Force
 
       - name: Build Windows App Setup.exe via Inno Setup 6
         shell: pwsh
@@ -84,42 +84,44 @@ jobs:
           name: tjcap-for-ios-app-packages
           path: |
             release-msvc-win64/
-            build-installer/TJCap-for-iOS-Setup-v2.2.5.exe
-            build-installer/TJCap-for-iOS-Portable-v2.2.5.zip
+            build-installer/TJCap-for-iOS-Setup-v2.2.6.exe
+            build-installer/TJCap-for-iOS-Portable-v2.2.6.zip
 
-      - name: Publish TJCap for iOS Setup.exe & Portable.zip to GitHub Release v2.2.5
+      - name: Publish TJCap for iOS Setup.exe & Portable.zip to GitHub Release v2.2.6
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
           $notes = @'
-          ## TJCap for iOS v2.2.5
+          ## TJCap for iOS v2.2.6
 
-          ### 新功能與改進 / What's New
-          - **全面升級深度診斷報告（12 階段黑盒子追蹤 `S01..S12` + USB PnP X 光掃描）**：
-            1. **12 階段精準故障定位清單 (`S01..S12`)**：完整追蹤 `USB 列舉槽位 → 即時描述子 → USBMux/TCP → 機型/iOS/TLS 驗證 → 0x52 重列舉 → 組態 #5 切換 → 常駐信任 → 0x2A 非同步佇列 → PING/CWPA/AFMT/CVRP → 首張 FEED 與 H.264 NV12 解碼`，自動標示精確故障環節、保留主機重試前的上一次故障紀錄，並於逾時或斷線時輸出底層計數器快照（`[DiagDump]`：USB URB / Bulk TX-RX、QuickTime 封包與 FourCC 編碼、D3D11 GPU 型號與 HRESULT）。
-            2. **Apple USB PnP 裝置樹與驅動堆疊 X 光掃描**：唯讀掃描所有 `VID_05AC` 父子節點的硬體 ID、功能驅動、`UpperFilters`/`LowerFilters`、驅動版本/日期/INF、裝置管理員狀態碼與父層 USB Hub/控制器，並列出 `libusb0`/`usbaapl64`/Apple 服務狀態、核心驅動與 DLL 版本及配對紀錄庫數量（自動遮罩本機帳號與裝置序號）。
-            3. **完整保留診斷日誌**：主視窗新增獨立工作階段追蹤緩衝（不受日誌視窗清空影響），並將報告內附日誌上限由 5.5 KB 提升至 24 KB。
+          ### 流暢度與效能優化（零驅動／協定衝突）/ Smoothness & Performance
+          1. **解除 GUI 每 2 秒定期微卡頓**：將 `ProbeSystemHealth` 與待機 USB 速率探測移至背景執行緒非同步執行，擷取期間停用 2 秒週期性 `SetupDi` 掃描，消除預覽與獨立監視器定期頓挫。
+          2. **降低畫面延遲（`FEED` 先送 `NEED` 再解碼）**：在維持嚴格 1:1 協定流控的前提下，先送出下一幀 `NEED` 再執行 H.264 解碼，讓 USB 傳輸與解碼並行重疊。
+          3. **減少關鍵影格拷貝與緩衝搬移**：IDR 關鍵影格改為單趟條件式補齊 `SPS/PPS`（省掉 50% 分配與拷貝），`rx_buffer_` 改為滑動視窗避免重複線性搬移。
+          4. **DirectShow（OBS 端）免雙重拷貝 + 靜止畫面快取 + 防撕裂校驗**：OBS 原生 1:1 `NV12` 改為單次 `memcpy` 直寫並省下約 14.7 MB 中轉緩衝；縮放／轉色模式在畫面靜止（VFR）時直接重用快取，並加入 `frame_seq` Seqlock 一致性檢查。
+          5. **高負載防掉幀（Windows MMCSS 多媒體執行緒優先權）**：於 `ios_vcam_host` 串流迴圈與 DirectShow 視訊／音訊推流執行緒掛載 `avrt.dll` MMCSS 優先權，遊戲與 OBS 滿載時依然維持穩定 60fps。
+          - 完整保留 `v2.2.5` 的 12 階段 `S01..S12` 深度診斷與 Apple USB PnP X 光掃描功能。
 
           ### 下載說明 / Downloads
-          - **安裝版 (Recommended)**：`TJCap-for-iOS-Setup-v2.2.5.exe`
-          - **免安裝便攜版 (Portable)**：`TJCap-for-iOS-Portable-v2.2.5.zip`
+          - **安裝版 (Recommended)**：`TJCap-for-iOS-Setup-v2.2.6.exe`
+          - **免安裝便攜版 (Portable)**：`TJCap-for-iOS-Portable-v2.2.6.zip`
           - 已安裝舊版的使用者可直接在程式內點擊「檢查更新 / 升級」完成更新。
           '@
-          gh release view v2.2.5 >$null 2>&1
+          gh release view v2.2.6 >$null 2>&1
           if ($LASTEXITCODE -eq 0) {
-            gh release edit v2.2.5 `
-              --title "TJCap for iOS v2.2.5" `
+            gh release edit v2.2.6 `
+              --title "TJCap for iOS v2.2.6" `
               --notes $notes
-            gh release upload v2.2.5 `
-              "build-installer\TJCap-for-iOS-Setup-v2.2.5.exe" `
-              "build-installer\TJCap-for-iOS-Portable-v2.2.5.zip" `
+            gh release upload v2.2.6 `
+              "build-installer\TJCap-for-iOS-Setup-v2.2.6.exe" `
+              "build-installer\TJCap-for-iOS-Portable-v2.2.6.zip" `
               --clobber
           } else {
-            gh release create v2.2.5 `
-              "build-installer\TJCap-for-iOS-Setup-v2.2.5.exe" `
-              "build-installer\TJCap-for-iOS-Portable-v2.2.5.zip" `
-              --title "TJCap for iOS v2.2.5" `
+            gh release create v2.2.6 `
+              "build-installer\TJCap-for-iOS-Setup-v2.2.6.exe" `
+              "build-installer\TJCap-for-iOS-Portable-v2.2.6.zip" `
+              --title "TJCap for iOS v2.2.6" `
               --notes $notes
           }

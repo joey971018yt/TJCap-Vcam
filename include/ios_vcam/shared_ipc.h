@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -256,6 +257,20 @@ public:
         uint64_t& out_pts_ns,
         uint32_t* out_src_w = nullptr,
         uint32_t* out_src_h = nullptr);
+
+    enum class VideoReadStatus : uint8_t {
+        NoLiveProducer = 0,
+        Unchanged = 1,
+        NewFrame = 2,
+    };
+
+    // Zero-intermediate-copy video consumer for DirectShow: invokes on_nv12 directly on the mapped
+    // shared-memory NV12 slot (with seqlock consistency check and single retry). When skip_if_unchanged
+    // is true and frame_seq == io_last_seq, returns Unchanged without touching pixel memory.
+    VideoReadStatus VisitLatestNV12Frame(
+        uint64_t& io_last_seq,
+        bool skip_if_unchanged,
+        const std::function<void(const uint8_t* nv12_data, uint32_t frame_w, uint32_t frame_h, uint64_t frame_seq, uint64_t pts_ns)>& on_nv12);
 
     // Zero-intermediate-copy live preview sampler: directly scales mapped NV12 slot to aspect-fitted BGRA32.
     // Skips pixel conversion completely when frame_seq == io_last_seq and !force_refresh.

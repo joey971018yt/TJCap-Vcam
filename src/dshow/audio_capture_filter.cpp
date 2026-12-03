@@ -1,5 +1,6 @@
 #include "dshow_base.h"
 #include "ios_vcam/dshow_guids.h"
+#include "ios_vcam/mmcss_guard.h"
 #include "ios_vcam/shared_ipc.h"
 
 #include <chrono>
@@ -552,6 +553,7 @@ HRESULT AudioOutputPin::StopStreaming() {
 
 void AudioOutputPin::AudioPushLoop() {
     timeBeginPeriod(1);
+    ScopedMmcssPriority mmcss(L"Pro Audio", THREAD_PRIORITY_TIME_CRITICAL);
 
     const size_t chunk_frames = std::max<size_t>(
         240, static_cast<size_t>(negotiated_props_.cbBuffer) / kAudioBytesPerFrame);

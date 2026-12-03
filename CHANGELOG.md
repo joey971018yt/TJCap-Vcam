@@ -4,6 +4,17 @@
 
 ---
 
+## [v2.2.6] - 2026-12-03
+
+### Performance & Smoothness
+- **解除 GUI 每 2 秒定期微卡頓**：將 `ProbeSystemHealth`（`SetupDi` USB 裝置樹、SCM 服務與檔案檢查）與待機 USB 速率偵測改至背景執行緒非同步執行（`StartAsyncHealthProbe` + `kWmHealthProbeDone`），並在擷取進行中停用 2 秒週期性掃描，徹底消除預覽與獨立監視器的定期頓挫；啟動擷取前自動等待背景探測結束，確保零 USB 競爭。
+- **降低串流延遲（`FEED` 先送 `NEED` 再解碼）**：收到完整 `FEED` 封包後，在維持嚴格 1:1 協定流控前提下先送出下一幀 `NEED` 再進入 H.264 解碼，讓 iOS 端傳輸與 PC 端解碼重疊並行。
+- **消除 IDR 關鍵影格重複轉換與 `rx_buffer_` 頻繁搬移**：`CoreMediaCodec::ConvertAvccToAnnexB` 支援單趟條件式補齊 `SPS/PPS`（`only_prepend_on_idr`），省掉 IDR 關鍵影格 50% 的記憶體分配與拷貝；`QtStreamSession::FeedUsbBytes` 改為 `rx_read_offset_` 滑動視窗緩衝，避免每個 USB 分片觸發線性 `memmove`。
+- **DirectShow 虛擬擷取卡免雙重拷貝 + 靜止畫面快取 + 防撕裂校驗**：`SharedCaptureConsumer` 新增零中轉拷貝介面 `VisitLatestNV12Frame`（內含前後 `frame_seq` Seqlock 一致性重試），OBS 1:1 `NV12` 模式改為單次 `memcpy` 直寫樣本緩衝並移除每路來源約 14.7 MB 中轉記憶體；需要縮放或 YUY2/RGB24 轉色時於 iOS 畫面靜止（VFR）期間直接重用快取，大幅降低待機與低動量場景 CPU 佔用。
+- **Windows MMCSS 多媒體執行緒優先權**：新增 `ScopedMmcssPriority`（動態載入 `avrt.dll`，無額外相依），於 `ios_vcam_host` 串流迴圈及 DirectShow 視訊／音訊推流執行緒掛載 MMCSS 優先權，在遊戲或 OBS 編碼吃滿 CPU 時維持穩定 60fps 與 48kHz 音訊。
+
+---
+
 ## [v2.2.5] - 2026-12-02
 
 ### Added

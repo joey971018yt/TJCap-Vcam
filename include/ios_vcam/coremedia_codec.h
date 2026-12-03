@@ -206,7 +206,8 @@ public:
         std::span<const uint8_t> avcc_sample,
         uint8_t nal_length_size = 4,
         const AvcDecoderConfig* prepend_parameter_sets = nullptr,
-        bool* out_is_keyframe = nullptr);
+        bool* out_is_keyframe = nullptr,
+        bool only_prepend_on_idr = false);
 
     // QuickTime / Valeria control packet builders
     static std::vector<uint8_t> BuildPingPacket();

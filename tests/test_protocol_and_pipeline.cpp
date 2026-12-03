@@ -1742,6 +1742,166 @@ bool TestPipelineStageTraceAndPinpoint() {
     return true;
 }
 
+bool TestBatch1SmoothnessOptimizations() {
+    // 1. Single-pass ConvertAvccToAnnexB(..., only_prepend_on_idr=true)
+    AvcDecoderConfig avc;
+    avc.nal_length_size = 4;
+    avc.sps_list.push_back({0x67, 0x42, 0x00, 0x1E});
+    avc.pps_list.push_back({0x68, 0xCE, 0x38, 0x80});
+
+    std::vector<uint8_t> p_slice = {0x00, 0x00, 0x00, 0x04, 0x41, 0x11, 0x22, 0x33};  // NAL type 1 (non-IDR)
+    bool is_idr_p = true;
+    auto annex_p = CoreMediaCodec::ConvertAvccToAnnexB(p_slice, 4, &avc, &is_idr_p, true);
+    ASSERT_TRUE(!is_idr_p && annex_p.size() == 8 && annex_p[4] == 0x41,
+                "only_prepend_on_idr=true must NOT prepend SPS/PPS onto non-IDR P-frames");
+
+    std::vector<uint8_t> idr_slice = {0x00, 0x00, 0x00, 0x04, 0x65, 0xAA, 0xBB, 0xCC};  // NAL type 5 (IDR)
+    bool is_idr_i = false;
+    auto annex_i = CoreMediaCodec::ConvertAvccToAnnexB(idr_slice, 4, &avc, &is_idr_i, true);
+    ASSERT_TRUE(is_idr_i && annex_i.size() == (8 + 8 + 8) && annex_i[4] == 0x67 &&
+                    annex_i[12] == 0x68 && annex_i[20] == 0x65,
+                "only_prepend_on_idr=true MUST prepend SPS+PPS onto IDR keyframes in a single pass");
+
+    // 2. Verify FEED sends NEED before invoking on_video_ AND sliding-window rx_buffer handles >100KB multi-packet streams
+    std::vector<std::string> event_order;
+    int need_count = 0;
+    int video_count = 0;
+
+    QtSessionConfig qcfg;
+    QtStreamSession session(
+        qcfg,
+        [&](std::span<const uint8_t> pkt) {
+            if (pkt.size() >= 20 && CoreMediaCodec::ReadU32LE(pkt, 4) == magic::kAsyn &&
+                CoreMediaCodec::ReadU32LE(pkt, 16) == magic::kNeed) {
+                ++need_count;
+                event_order.push_back("NEED");
+            }
+            return true;
+        },
+        [&](const EncodedVideoPacket&) {
+            ++video_count;
+            event_order.push_back("VIDEO");
+        },
+        {});
+
+    // Complete CVRP to arm device_video_clock_ref_ (emits initial NEED #1)
+    std::vector<uint8_t> cvrp;
+    CoreMediaCodec::WriteU32LE(cvrp, 36U);
+    CoreMediaCodec::WriteU32LE(cvrp, magic::kSync);
+    CoreMediaCodec::WriteU64LE(cvrp, magic::kEmptyCFType);
+    CoreMediaCodec::WriteU32LE(cvrp, magic::kCvrp);
+    CoreMediaCodec::WriteU64LE(cvrp, 0x01135659D0ULL);
+    CoreMediaCodec::WriteU64LE(cvrp, 0x0113538DA0ULL);
+    ASSERT_TRUE(session.FeedUsbBytes(cvrp), "CVRP feed failed");
+    ASSERT_TRUE(need_count == 1, "CVRP must send initial NEED");
+    event_order.clear();
+
+    // Build 12 FEED packets (~12KB each -> >144KB total) to exercise rx_read_offset_ compaction (>64KB)
+    auto make_feed = [](uint8_t nal_hdr, size_t payload_sz) {
+        std::vector<uint8_t> avcc(4 + payload_sz, 0x55);
+        uint32_t nlen = static_cast<uint32_t>(payload_sz);
+        avcc[0] = static_cast<uint8_t>((nlen >> 24) & 0xFFU);
+        avcc[1] = static_cast<uint8_t>((nlen >> 16) & 0xFFU);
+        avcc[2] = static_cast<uint8_t>((nlen >> 8) & 0xFFU);
+        avcc[3] = static_cast<uint8_t>(nlen & 0xFFU);
+        avcc[4] = nal_hdr;
+
+        std::vector<uint8_t> sdat;
+        CoreMediaCodec::WriteU32LE(sdat, static_cast<uint32_t>(8 + avcc.size()));
+        CoreMediaCodec::WriteU32LE(sdat, magic::kSdat);
+        sdat.insert(sdat.end(), avcc.begin(), avcc.end());
+
+        std::vector<uint8_t> sbuf;
+        CoreMediaCodec::WriteU32LE(sbuf, static_cast<uint32_t>(8 + sdat.size()));
+        CoreMediaCodec::WriteU32LE(sbuf, magic::kSbuf);
+        sbuf.insert(sbuf.end(), sdat.begin(), sdat.end());
+
+        std::vector<uint8_t> feed;
+        CoreMediaCodec::WriteU32LE(feed, static_cast<uint32_t>(20 + sbuf.size()));
+        CoreMediaCodec::WriteU32LE(feed, magic::kAsyn);
+        CoreMediaCodec::WriteU64LE(feed, 0x11223344ULL);
+        CoreMediaCodec::WriteU32LE(feed, magic::kFeed);
+        feed.insert(feed.end(), sbuf.begin(), sbuf.end());
+        return feed;
+    };
+
+    std::vector<uint8_t> big_stream;
+    for (int i = 0; i < 12; ++i) {
+        auto f = make_feed(i == 0 ? 0x65U : 0x41U, 12000U);
+        big_stream.insert(big_stream.end(), f.begin(), f.end());
+    }
+    // Feed in awkward 4093-byte unaligned chunks so sliding-window offset stays non-zero across many calls
+    for (size_t off = 0; off < big_stream.size(); off += 4093U) {
+        size_t clen = std::min<size_t>(4093U, big_stream.size() - off);
+        ASSERT_TRUE(session.FeedUsbBytes(std::span<const uint8_t>(big_stream.data() + off, clen)),
+                    "Sliding-window multi-chunk FEED failed");
+    }
+    ASSERT_TRUE(video_count == 12 && need_count == 13,
+                "Expected strict 1:1 NEED per FEED across 12 frames (1 initial + 12)");
+    ASSERT_TRUE(event_order.size() == 24 && event_order[0] == "NEED" && event_order[1] == "VIDEO" &&
+                    event_order[2] == "NEED" && event_order[3] == "VIDEO",
+                "NEED must be transmitted BEFORE synchronous video decode callback to overlap USB RX and decode");
+
+    // 3. Zero-intermediate-copy VisitLatestNV12Frame + static-screen skip_if_unchanged behavior
+    const std::string shm_name = "IosUsbVcamTestBatch1_" + std::to_string(MonotonicMillisNow());
+    SharedCaptureProducer prod;
+    SharedCaptureConsumer cons;
+    ASSERT_TRUE(prod.Open(shm_name) && cons.Open(shm_name), "Failed opening test SHM for VisitLatestNV12Frame");
+
+    uint64_t last_seq = 0;
+    int visit_calls = 0;
+    auto st0 = cons.VisitLatestNV12Frame(
+        last_seq, true, [&](const uint8_t*, uint32_t, uint32_t, uint64_t, uint64_t) { ++visit_calls; });
+    ASSERT_TRUE(st0 == SharedCaptureConsumer::VideoReadStatus::NoLiveProducer && visit_calls == 0,
+                "Before any published frame, VisitLatestNV12Frame must return NoLiveProducer");
+
+    std::vector<uint8_t> f1(320U * 180U * 3U / 2U, 0x42U);
+    prod.PublishNV12Frame(f1.data(), 320U, 180U, 1000ULL);
+    uint8_t seen_byte = 0;
+    uint32_t seen_w = 0, seen_h = 0;
+    auto st1 = cons.VisitLatestNV12Frame(
+        last_seq, true, [&](const uint8_t* ptr, uint32_t w, uint32_t h, uint64_t, uint64_t) {
+            ++visit_calls;
+            seen_byte = ptr[0];
+            seen_w = w;
+            seen_h = h;
+        });
+    ASSERT_TRUE(st1 == SharedCaptureConsumer::VideoReadStatus::NewFrame && visit_calls == 1 &&
+                    seen_byte == 0x42U && seen_w == 320U && seen_h == 180U && last_seq == 1ULL,
+                "First frame must invoke callback directly with mapped SHM pixels");
+
+    // Static screen with skip_if_unchanged=true -> callback skipped (cache hit!)
+    auto st2 = cons.VisitLatestNV12Frame(
+        last_seq, true, [&](const uint8_t*, uint32_t, uint32_t, uint64_t, uint64_t) { ++visit_calls; });
+    ASSERT_TRUE(st2 == SharedCaptureConsumer::VideoReadStatus::Unchanged && visit_calls == 1,
+                "Unchanged frame with skip_if_unchanged=true must return Unchanged without invoking callback");
+
+    // Static screen with skip_if_unchanged=false -> 1:1 NV12 fast path still reads directly once
+    auto st3 = cons.VisitLatestNV12Frame(
+        last_seq, false, [&](const uint8_t* ptr, uint32_t, uint32_t, uint64_t, uint64_t) {
+            ++visit_calls;
+            seen_byte = ptr[0];
+        });
+    ASSERT_TRUE(st3 == SharedCaptureConsumer::VideoReadStatus::NewFrame && visit_calls == 2 && seen_byte == 0x42U,
+                "skip_if_unchanged=false must still deliver mapped frame for 1:1 NV12 zero-cache path");
+
+    // Publish frame #2 -> must wake cache and deliver updated bytes
+    std::vector<uint8_t> f2(320U * 180U * 3U / 2U, 0x99U);
+    prod.PublishNV12Frame(f2.data(), 320U, 180U, 2000ULL);
+    auto st4 = cons.VisitLatestNV12Frame(
+        last_seq, true, [&](const uint8_t* ptr, uint32_t, uint32_t, uint64_t, uint64_t) {
+            ++visit_calls;
+            seen_byte = ptr[0];
+        });
+    ASSERT_TRUE(st4 == SharedCaptureConsumer::VideoReadStatus::NewFrame && visit_calls == 3 &&
+                    seen_byte == 0x99U && last_seq == 2ULL,
+                "New published frame must invalidate static cache and deliver updated pixels");
+
+    cons.Close();
+    prod.Close();
+    return true;
+}
+
 }  // namespace
 
 int main() {
@@ -1772,6 +1932,8 @@ int main() {
     std::cout << "  [PASS] TestStandaloneItunesFreePairingEngine\n";
     if (!TestPipelineStageTraceAndPinpoint()) return EXIT_FAILURE;
     std::cout << "  [PASS] TestPipelineStageTraceAndPinpoint\n";
+    if (!TestBatch1SmoothnessOptimizations()) return EXIT_FAILURE;
+    std::cout << "  [PASS] TestBatch1SmoothnessOptimizations\n";
     std::cout << "[TJCap for iOS] All tests passed successfully!\n";
     return EXIT_SUCCESS;
 }

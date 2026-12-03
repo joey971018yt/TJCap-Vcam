@@ -2,6 +2,7 @@
 #include "ios_vcam/diagnostics.h"
 #include "ios_vcam/image_convert.h"
 #include "ios_vcam/mf_h264_decoder.h"
+#include "ios_vcam/mmcss_guard.h"
 #include "ios_vcam/qt_session.h"
 #include "ios_vcam/shared_ipc.h"
 #include "ios_vcam/usb_ios_transport.h"
@@ -753,10 +754,13 @@ int main(int argc, char** argv) {
         });
 
         std::string loop_err;
-        usb.RunBulkReadLoop(
-            g_stop_flag,
-            [&](std::span<const uint8_t> usb_chunk) { return session.FeedUsbBytes(usb_chunk); },
-            &loop_err);
+        {
+            ScopedMmcssPriority stream_mmcss(L"Pro Audio", THREAD_PRIORITY_ABOVE_NORMAL);
+            usb.RunBulkReadLoop(
+                g_stop_flag,
+                [&](std::span<const uint8_t> usb_chunk) { return session.FeedUsbBytes(usb_chunk); },
+                &loop_err);
+        }
 
         session_done.store(true, std::memory_order_release);
         if (session_watchdog.joinable()) {

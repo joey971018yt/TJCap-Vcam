@@ -3,6 +3,7 @@
 #include "ios_vcam/diagnostics.h"
 
 #include <cstdio>
+#include <cstring>
 
 namespace ios_vcam {
 
@@ -38,6 +39,7 @@ QtStreamSession::QtStreamSession(
 
 void QtStreamSession::Reset() {
     rx_buffer_.clear();
+    rx_read_offset_ = 0;
     clock_origin_ = std::chrono::steady_clock::now();
     next_local_clock_id_ = 0x00007FA66CE20CB0ULL;
     device_audio_clock_ref_ = 0;
@@ -112,11 +114,25 @@ bool QtStreamSession::FeedUsbBytes(std::span<const uint8_t> chunk) {
         return true;
     }
     total_rx_bytes_ += chunk.size();
+
+    // Compact sliding window only when fully drained or prefix slack grows large
+    if (rx_read_offset_ > 0) {
+        if (rx_read_offset_ >= rx_buffer_.size()) {
+            rx_buffer_.clear();
+            rx_read_offset_ = 0;
+        } else if (rx_read_offset_ >= 65536U || rx_read_offset_ * 2U >= rx_buffer_.size()) {
+            const size_t remaining = rx_buffer_.size() - rx_read_offset_;
+            std::memmove(rx_buffer_.data(), rx_buffer_.data() + rx_read_offset_, remaining);
+            rx_buffer_.resize(remaining);
+            rx_read_offset_ = 0;
+        }
+    }
+
     rx_buffer_.insert(rx_buffer_.end(), chunk.begin(), chunk.end());
 
-    size_t consumed = 0;
-    while (rx_buffer_.size() - consumed >= 8) {
-        std::span<const uint8_t> view(rx_buffer_.data() + consumed, rx_buffer_.size() - consumed);
+    size_t cursor = rx_read_offset_;
+    while (rx_buffer_.size() - cursor >= 8) {
+        std::span<const uint8_t> view(rx_buffer_.data() + cursor, rx_buffer_.size() - cursor);
         uint32_t pkt_len = CoreMediaCodec::ReadU32LE(view, 0);
         uint32_t pkt_magic = CoreMediaCodec::ReadU32LE(view, 4);
 
@@ -125,7 +141,7 @@ bool QtStreamSession::FeedUsbBytes(std::span<const uint8_t> chunk) {
                             pkt_magic == magic::kAsyn || pkt_magic == magic::kRply);
         if (!known_magic || pkt_len < 16 || pkt_len > kMaxPacketSize) {
             // Resynchronize stream by scanning byte-by-byte for a valid top-level packet header
-            ++consumed;
+            ++cursor;
             ++resync_bytes_skipped_;
             continue;
         }
@@ -135,13 +151,21 @@ bool QtStreamSession::FeedUsbBytes(std::span<const uint8_t> chunk) {
         }
 
         if (!HandleCompletePacket(view.subspan(0, pkt_len))) {
+            rx_read_offset_ = cursor + pkt_len;
+            if (rx_read_offset_ >= rx_buffer_.size()) {
+                rx_buffer_.clear();
+                rx_read_offset_ = 0;
+            }
             return false;
         }
-        consumed += pkt_len;
+        cursor += pkt_len;
     }
 
-    if (consumed > 0) {
-        rx_buffer_.erase(rx_buffer_.begin(), rx_buffer_.begin() + static_cast<std::ptrdiff_t>(consumed));
+    if (cursor >= rx_buffer_.size()) {
+        rx_buffer_.clear();
+        rx_read_offset_ = 0;
+    } else {
+        rx_read_offset_ = cursor;
     }
     return true;
 }
@@ -395,17 +419,24 @@ bool QtStreamSession::HandleAsynPacket(std::span<const uint8_t> pkt) {
                     12, is_hevc ? StageTraceState::Failed : StageTraceState::Waiting, msg));
             }
 
-            if (!sbuf->sample_data.empty() && on_video_) {
+            // Send next-frame NEED right away (strict 1 FEED <-> 1 NEED flow control) so iOS starts
+            // transmitting the next frame into our async Bulk IN URB ring while Windows decodes this frame.
+            bool need_ok = true;
+            if (device_video_clock_ref_ != 0) {
+                need_ok = SendPacket(CoreMediaCodec::BuildAsynNeedPacket(device_video_clock_ref_));
+            }
+
+            if (need_ok && !sbuf->sample_data.empty() && on_video_) {
                 bool is_idr = false;
                 uint8_t nal_len_size = current_avc_config_.nal_length_size > 0
                                            ? current_avc_config_.nal_length_size
                                            : 4;
-                // First probe if this sample is an IDR keyframe so we know whether to prepend SPS/PPS
+                const AvcDecoderConfig* param_sets =
+                    !current_avc_config_.sps_list.empty() ? &current_avc_config_ : nullptr;
+                const bool only_on_idr = !force_next_sps_pps_;
                 auto annexb = CoreMediaCodec::ConvertAvccToAnnexB(
-                    sbuf->sample_data, nal_len_size, nullptr, &is_idr);
-                if ((is_idr || force_next_sps_pps_) && !current_avc_config_.sps_list.empty()) {
-                    annexb = CoreMediaCodec::ConvertAvccToAnnexB(
-                        sbuf->sample_data, nal_len_size, &current_avc_config_, &is_idr);
+                    sbuf->sample_data, nal_len_size, param_sets, &is_idr, only_on_idr);
+                if (param_sets != nullptr && (is_idr || force_next_sps_pps_)) {
                     force_next_sps_pps_ = false;
                 }
 
@@ -420,9 +451,10 @@ bool QtStreamSession::HandleAsynPacket(std::span<const uint8_t> pkt) {
                     on_video_(vpkt);
                 }
             }
+            return need_ok;
         }
 
-        // Request next frame immediately to maintain zero-stall 60fps flow
+        // Fallback NEED if sample buffer failed to parse so stream never stalls
         if (device_video_clock_ref_ != 0) {
             return SendPacket(CoreMediaCodec::BuildAsynNeedPacket(device_video_clock_ref_));
         }

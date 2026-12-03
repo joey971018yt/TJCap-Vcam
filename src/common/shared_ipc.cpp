@@ -426,32 +426,93 @@ bool SharedCaptureConsumer::ReadLatestNV12Frame(
     if (total == 0) {
         return false;
     }
-    uint32_t slot = layout_->latest_video_slot.load(std::memory_order_acquire);
-    if (slot >= kVideoSlotCount) {
-        return false;
+
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        uint32_t slot = layout_->latest_video_slot.load(std::memory_order_acquire);
+        if (slot >= kVideoSlotCount) {
+            return false;
+        }
+
+        const uint64_t seq_before = *static_cast<const volatile uint64_t*>(&layout_->slot_headers[slot].frame_seq);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        const VideoSlotHeader hdr = layout_->slot_headers[slot];
+        uint32_t fw = 0, fh = 0;
+        AlignAdaptiveDimensions(hdr.frame_width, hdr.frame_height, fw, fh);
+        size_t needed_bytes = static_cast<size_t>(fw) * fh * 3ULL / 2ULL;
+        if (needed_bytes > out_capacity || needed_bytes > kMaxNv12FrameBytes) {
+            return false;
+        }
+
+        std::memcpy(out_nv12, layout_->video_slots[slot], needed_bytes);
+
+        std::atomic_thread_fence(std::memory_order_acquire);
+        const uint64_t seq_after = *static_cast<const volatile uint64_t*>(&layout_->slot_headers[slot].frame_seq);
+        if (seq_after != seq_before && attempt == 0) {
+            continue;
+        }
+
+        out_frame_w = fw;
+        out_frame_h = fh;
+        out_frame_seq = hdr.frame_seq;
+        out_pts_ns = hdr.pts_ns;
+        if (out_src_w) {
+            *out_src_w = hdr.source_width;
+        }
+        if (out_src_h) {
+            *out_src_h = hdr.source_height;
+        }
+        return true;
+    }
+    return false;
+}
+
+SharedCaptureConsumer::VideoReadStatus SharedCaptureConsumer::VisitLatestNV12Frame(
+    uint64_t& io_last_seq,
+    bool skip_if_unchanged,
+    const std::function<void(const uint8_t* nv12_data, uint32_t frame_w, uint32_t frame_h, uint64_t frame_seq, uint64_t pts_ns)>& on_nv12) {
+    if (!layout_ || !on_nv12 || !IsProducerAlive()) {
+        return VideoReadStatus::NoLiveProducer;
+    }
+    uint64_t total = layout_->total_video_frames.load(std::memory_order_acquire);
+    if (total == 0) {
+        return VideoReadStatus::NoLiveProducer;
     }
 
-    const VideoSlotHeader hdr = layout_->slot_headers[slot];
-    uint32_t fw = 0, fh = 0;
-    AlignAdaptiveDimensions(hdr.frame_width, hdr.frame_height, fw, fh);
-    size_t needed_bytes = static_cast<size_t>(fw) * fh * 3ULL / 2ULL;
-    if (needed_bytes > out_capacity || needed_bytes > kMaxNv12FrameBytes) {
-        return false;
-    }
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        uint32_t slot = layout_->latest_video_slot.load(std::memory_order_acquire);
+        if (slot >= kVideoSlotCount) {
+            return VideoReadStatus::NoLiveProducer;
+        }
 
-    std::memcpy(out_nv12, layout_->video_slots[slot], needed_bytes);
+        const uint64_t seq_before = *static_cast<const volatile uint64_t*>(&layout_->slot_headers[slot].frame_seq);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        const VideoSlotHeader hdr = layout_->slot_headers[slot];
+        if (hdr.frame_seq == 0) {
+            return VideoReadStatus::NoLiveProducer;
+        }
+        if (skip_if_unchanged && hdr.frame_seq == io_last_seq) {
+            return VideoReadStatus::Unchanged;
+        }
 
-    out_frame_w = fw;
-    out_frame_h = fh;
-    out_frame_seq = hdr.frame_seq;
-    out_pts_ns = hdr.pts_ns;
-    if (out_src_w) {
-        *out_src_w = hdr.source_width;
+        uint32_t fw = 0, fh = 0;
+        AlignAdaptiveDimensions(hdr.frame_width, hdr.frame_height, fw, fh);
+        size_t needed_bytes = static_cast<size_t>(fw) * fh * 3ULL / 2ULL;
+        if (needed_bytes == 0 || needed_bytes > kMaxNv12FrameBytes) {
+            return VideoReadStatus::NoLiveProducer;
+        }
+
+        on_nv12(layout_->video_slots[slot], fw, fh, hdr.frame_seq, hdr.pts_ns);
+
+        std::atomic_thread_fence(std::memory_order_acquire);
+        const uint64_t seq_after = *static_cast<const volatile uint64_t*>(&layout_->slot_headers[slot].frame_seq);
+        if (seq_after != seq_before && attempt == 0) {
+            continue;
+        }
+
+        io_last_seq = hdr.frame_seq;
+        return VideoReadStatus::NewFrame;
     }
-    if (out_src_h) {
-        *out_src_h = hdr.source_height;
-    }
-    return true;
+    return VideoReadStatus::NoLiveProducer;
 }
 
 bool SharedCaptureConsumer::ReadLatestPreviewBGRA32(

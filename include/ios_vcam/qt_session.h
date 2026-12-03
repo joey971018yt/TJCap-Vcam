@@ -83,6 +83,7 @@ private:
     OnAudioPacketFn on_audio_;
 
     std::vector<uint8_t> rx_buffer_;
+    size_t rx_read_offset_ = 0;
     std::chrono::steady_clock::time_point clock_origin_;
 
     uint64_t next_local_clock_id_ = 0x00007FA66CE20CB0ULL;

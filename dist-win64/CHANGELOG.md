@@ -4,6 +4,16 @@
 
 ---
 
+## [v2.2.5] - 2026-12-02
+
+### Added
+- **12 階段黑盒子連線與握手追蹤系統（`S01..S12` 精準定位）**：於 `usb_ios_transport`、`ios_standalone_pair`、`qt_session`、`mf_h264_decoder` 與 `host_main` 全面植入結構化階段遙測（`[Stage Sxx|PASS/WAIT/SKIP/FAIL]`），完整涵蓋 USB 列舉槽位、即時 `GET_DESCRIPTOR` 組態清單、`USBMux/TCP:62078`、裝置機型/iOS 版本/TLS 1.2 驗證、`0x52` 重列舉追蹤（含 `saw_detach`）、組態 #5 切換與常駐信任、`0x2A` 認領與非同步 URB 佇列、QuickTime 4 階段握手（`PING/CWPA/AFMT/CVRP`）及首張 `FEED` / H.264 NV12 解碼輸出；自動保留主機重試前的上一次失敗階段與原因。
+- **底層計數器快照（`[DiagDump]`）與 GPU 解碼器資訊**：於 `OpenAndClaim` 失敗、9 秒無影格看門狗逾時與 Bulk 讀取迴圈提前結束時，自動輸出 USB 傳輸計數器（URB/TX/RX/clear_halt）、QuickTime 協定計數器（封包、FourCC 編碼、SPS/PPS、重同步略過位元組）與 D3D11 GPU 名稱/VRAM/HRESULT 狀態。
+- **Apple USB PnP 裝置樹與驅動堆疊 X 光掃描**：診斷報告新增唯讀 PnP 掃描區塊，列出所有 `VID_05AC` 父子節點之硬體 ID、功能驅動、`UpperFilters`/`LowerFilters`、驅動版本/日期/INF、裝置管理員狀態碼與父層 USB Hub/控制器，並彙整 `libusb0`/`usbaapl64`/Apple 服務狀態、驅動與 DLL 檔案版本及配對紀錄庫筆數（自動遮罩本機帳號與裝置序號）。
+- **獨立工作階段追蹤緩衝與擴充報告容量**：主視窗針對單次有線擷取獨立保存非 `[Stream]` 的結構化診斷事件（不受日誌視窗清空影響），並將診斷報告內附日誌上限由 5.5 KB 提升至 24 KB。
+
+---
+
 ## [v2.2.4] - 2026-12-01
 
 ### Fixed

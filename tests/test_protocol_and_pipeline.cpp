@@ -370,31 +370,31 @@ bool TestGitHubReleasesJsonAndSemVerUpdater() {
 
     // 2. Realistic GitHub REST API /releases/latest JSON with nested author/uploader html_url, emoji surrogates, and sha256 digest
     const char* sample_github_json = R"JSON({
-      "url": "https://api.github.com/repos/joey971018yt/TJCap-for-iOS/releases/123456",
-      "html_url": "https://github.com/joey971018yt/TJCap-for-iOS/releases/tag/v2.0.0",
-      "tag_name": "v2.0.0",
-      "name": "TJCap for iOS v2.0.0 \uD83D\uDE80",
+      "url": "https://api.github.com/repos/joey971018yt/TJCap-Vcam/releases/123456",
+      "html_url": "https://github.com/joey971018yt/TJCap-Vcam/releases/tag/v3.0.0",
+      "tag_name": "v3.0.0",
+      "name": "TJCap v3.0.0 \uD83D\uDE80",
       "draft": false,
       "prerelease": false,
-      "published_at": "2026-11-27T02:00:00Z",
+      "published_at": "2026-12-03T19:00:00Z",
       "author": {
         "login": "joey971018yt",
         "html_url": "https://github.com/joey971018yt"
       },
-      "body": "## What's New\r\n- Fast WinHTTP updater\n- SHA-256 verification",
+      "body": "## What's New\r\n- Unified iOS + Android TJCap\n- SHA-256 verification",
       "assets": [
         {
-          "name": "TJCap-for-iOS-Portable-v2.0.0.zip",
+          "name": "TJCap-Portable-v3.0.0.zip",
           "size": 1480000,
           "digest": "sha256:73e2b1258f14c2c9ccfae1b544ea0fd7412ef7060ca1c6ed5bed4b095eac48ec",
-          "browser_download_url": "https://github.com/joey971018yt/TJCap-for-iOS/releases/download/v2.0.0/TJCap-for-iOS-Portable-v2.0.0.zip",
+          "browser_download_url": "https://github.com/joey971018yt/TJCap-Vcam/releases/download/v3.0.0/TJCap-Portable-v3.0.0.zip",
           "uploader": { "html_url": "https://github.com/actions-user" }
         },
         {
-          "name": "TJCap-for-iOS-Setup-v2.0.0.exe",
+          "name": "TJCap-Setup-v3.0.0.exe",
           "size": 2850000,
           "digest": "SHA256:4321E761BB1FFE42930028BD96AFEA0067A089D22DE0A7DB04FB76F4F7F51F99",
-          "browser_download_url": "https://github.com/joey971018yt/TJCap-for-iOS/releases/download/v2.0.0/TJCap-for-iOS-Setup-v2.0.0.exe"
+          "browser_download_url": "https://github.com/joey971018yt/TJCap-Vcam/releases/download/v3.0.0/TJCap-Setup-v3.0.0.exe"
         }
       ]
     })JSON";
@@ -403,21 +403,21 @@ bool TestGitHubReleasesJsonAndSemVerUpdater() {
     std::string err;
     ASSERT_TRUE(ParseGitHubReleaseJson(sample_github_json, info, &err),
                 ("Failed to parse GitHub release JSON: " + err).c_str());
-    ASSERT_TRUE(info.tag_name == "v2.0.0", "Parsed tag_name mismatch");
-    ASSERT_TRUE(info.html_url == "https://github.com/joey971018yt/TJCap-for-iOS/releases/tag/v2.0.0",
+    ASSERT_TRUE(info.tag_name == "v3.0.0", "Parsed tag_name mismatch");
+    ASSERT_TRUE(info.html_url == "https://github.com/joey971018yt/TJCap-Vcam/releases/tag/v3.0.0",
                 "Top-level html_url must not collide with nested author.html_url");
     ASSERT_TRUE(info.title.find("\xF0\x9F\x9A\x80") != std::string::npos,
                 "UTF-16 surrogate pair \\uD83D\\uDE80 should decode to UTF-8 rocket emoji");
     ASSERT_TRUE(!info.draft && !info.prerelease, "Draft/prerelease flags should be false");
     ASSERT_TRUE(info.assets.size() == 2, "Expected 2 parsed release assets");
-    ASSERT_TRUE(info.setup_exe.name == "TJCap-for-iOS-Setup-v2.0.0.exe" && info.setup_exe.size_bytes == 2850000ULL,
+    ASSERT_TRUE(info.setup_exe.name == "TJCap-Setup-v3.0.0.exe" && info.setup_exe.size_bytes == 2850000ULL,
                 "Setup.exe asset selection mismatch");
     ASSERT_TRUE(info.setup_exe.sha256_hex == "4321e761bb1ffe42930028bd96afea0067a089d22de0a7db04fb76f4f7f51f99",
                 "Expected normalized lowercase 64-char SHA-256 hex for Setup.exe");
-    ASSERT_TRUE(info.portable_zip.name == "TJCap-for-iOS-Portable-v2.0.0.zip" &&
+    ASSERT_TRUE(info.portable_zip.name == "TJCap-Portable-v3.0.0.zip" &&
                     info.portable_zip.size_bytes == 1480000ULL,
                 "Portable.zip asset selection mismatch");
-    ASSERT_TRUE(IsRemoteVersionNewer("1.9.0", info.tag_name), "v2.0.0 should be detected as newer than 1.9.0");
+    ASSERT_TRUE(IsRemoteVersionNewer("2.2.6", info.tag_name), "v3.0.0 should be detected as newer than 2.2.6");
 
     return true;
 }
@@ -773,12 +773,12 @@ bool TestFaultDiagnosticsAndRedaction() {
     // 6. Verify GitHub New Issue URL builder produces safe HTTPS GitHub URL with encoded summary
     std::string gh_url = BuildGitHubNewIssueUrl(
         "joey971018yt",
-        "TJCap-for-iOS",
-        "2.0.0",
+        "TJCap-Vcam",
+        "3.0.0",
         DiagCode::E301_IosNotTrustedOrLocked,
         "User C:\\Users\\Alice\\Desktop Serial=00008130-0011223344556677");
     ASSERT_TRUE(
-        gh_url.rfind("https://github.com/joey971018yt/TJCap-for-iOS/issues/new?title=", 0) == 0,
+        gh_url.rfind("https://github.com/joey971018yt/TJCap-Vcam/issues/new?title=", 0) == 0,
         "BuildGitHubNewIssueUrl prefix mismatch");
     ASSERT_TRUE(gh_url.find("TJCAP-E301") != std::string::npos &&
                     gh_url.find("Alice") == std::string::npos &&
@@ -875,8 +875,8 @@ bool TestLanguageSettingsAndEnglishLocalization() {
                 "English exit code description mismatch");
     std::string issue_en = BuildGitHubNewIssueUrl(
         "joey971018yt",
-        "TJCap-for-iOS",
-        "2.0.0",
+        "TJCap-Vcam",
+        "3.0.0",
         DiagCode::E201_ZadigDriverConflict,
         "Conflict",
         AppLanguage::EnUS);

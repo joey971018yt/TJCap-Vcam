@@ -115,8 +115,8 @@ jobs:
           - **升級 WASAPI 電腦音訊監聽引擎**：預設跟隨 Windows 預設播放裝置並支援耳機 / 藍牙熱切換自動重連，同步保留 OBS 靜音直出與 VB-Audio Virtual Cable 選項。
 
           ### 下載說明 / Downloads
-          - **安裝版 (Recommended)**：`TJCap-Setup-v3.0.0.exe`
-          - **免安裝便攜版 (Portable)**：`TJCap-Portable-v3.0.0.zip`
+          - **安裝版 (Recommended)**：`TJCap-Setup-v3.0.0.exe`（舊版安裝版可透過程式內「檢查更新」一鍵無縫升級並自動清理舊捷徑）
+          - **免安裝便攜版 (Portable)**：`TJCap-Portable-v3.0.0.zip`（舊版 `v2.2.x` 便攜版更新後請改執行資料夾內的 `TJCap.exe`，舊 `TJCap for iOS.exe` 可直接刪除）
           - **Android 免偵錯備援 App（選用）**：`TJCap-Companion-v1.0.0.apk`
           "@
           gh release view $tag >$null 2>&1

@@ -1,27 +1,27 @@
 {
-  "version": "2.2.6",
-  "description": "Wired USB virtual capture card for iPhone and iPad on Windows 10/11",
-  "homepage": "https://github.com/joey971018yt/TJCap-for-iOS",
+  "version": "3.0.1",
+  "description": "Wired USB virtual capture card for iPhone, iPad, and Android on Windows 10/11",
+  "homepage": "https://github.com/joey971018yt/TJCap-Vcam",
   "license": "Apache-2.0",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/joey971018yt/TJCap-for-iOS/releases/download/v2.2.6/TJCap-for-iOS-Portable-v2.2.6.zip",
-      "hash": "188675d83b34dccdbae0f54145abf90c1d1588e6af1b8cc2ea5f689ab731819f",
-      "extract_dir": "TJCap-for-iOS"
+      "url": "https://github.com/joey971018yt/TJCap-Vcam/releases/download/v3.0.1/TJCap-Portable-v3.0.1.zip",
+      "hash": "4a558b87567b3442272c06e97a95a7cf1b038d39ecdab35b83a974511dfe9d05",
+      "extract_dir": "TJCap"
     }
   },
   "shortcuts": [
     [
-      "TJCap for iOS.exe",
-      "TJCap for iOS"
+      "TJCap.exe",
+      "TJCap"
     ]
   ],
   "checkver": "github",
   "autoupdate": {
     "architecture": {
       "64bit": {
-        "url": "https://github.com/joey971018yt/TJCap-for-iOS/releases/download/v$version/TJCap-for-iOS-Portable-v$version.zip",
-        "extract_dir": "TJCap-for-iOS"
+        "url": "https://github.com/joey971018yt/TJCap-Vcam/releases/download/v$version/TJCap-Portable-v$version.zip",
+        "extract_dir": "TJCap"
       }
     }
   }

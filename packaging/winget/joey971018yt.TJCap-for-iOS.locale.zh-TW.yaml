@@ -1,12 +1,12 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.6.0.schema.json
 PackageIdentifier: joey971018yt.TJCap-for-iOS
-PackageVersion: 2.2.6
+PackageVersion: 3.0.1
 PackageLocale: zh-TW
 Publisher: TJCap Project
-PackageName: TJCap for iOS
+PackageName: TJCap
 License: Apache-2.0
-ShortDescription: Windows 10/11 專用的 iPhone / iPad 有線 USB 虛擬擷取卡
+ShortDescription: Windows 10/11 專用的 iOS / Android 有線 USB 虛擬擷取卡
 Description: >-
-  透過一般 USB-C 或 Lightning 傳輸線輸出最高 2K+ 60fps 畫面與 48kHz 立體聲音訊至 OBS Studio、Discord 與 Zoom。內建免裝 iTunes 配對引擎、D3D11VA 硬體解碼與原圖截圖功能。
+  透過一般 USB-C 或 Lightning 傳輸線輸出最高 2K+/4K 60fps（Android 最高 120fps）畫面與 48kHz 立體聲音訊至 OBS Studio、Discord 與 Zoom。內建免裝 iTunes 配對引擎、免裝 App 的 Android ADB 直連、D3D11VA 硬體解碼與原圖截圖功能。
 ManifestType: locale
 ManifestVersion: 1.6.0

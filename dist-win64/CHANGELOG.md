@@ -4,6 +4,16 @@
 
 ---
 
+## [v3.0.1] - 2026-12-04
+
+### Performance & Smoothness
+- **雙平台 USB / ADB 接收與 H.264 解碼完全解耦（非同步解碼管線 + 零拷貝移交）**：新增泛型 `BoundedVideoDecodeQueue<PacketT>`（容量 2 幀、滿載時優先淘汰最舊非 IDR 影格以保留關鍵影格）與獨立 MMCSS 解碼執行緒 `video_decode_worker`，同步套用於 **iOS (`RunIosCaptureLoop`)** 與 **Android (`RunAndroidCaptureLoop` ADB 60/90/120fps + USB AOA)**，徹底防止 H.264 解碼、GPU→CPU 回讀與 NV12 縮放阻塞 USB Bulk IN / ADB 網路讀取、音訊串流與時脈回覆；iOS 端新增零拷貝 `CoreMediaCodec::ParseSampleBufferView`，雙平台視訊回呼皆改採 move 語意零拷貝移交，Android `ContainsH264SpsNalu` 改以 `std::memchr` 加速，ADB 音訊執行緒掛載 MMCSS `Pro Audio` 優先權，並強化 `MfH264Decoder` 跨執行緒診斷安全。
+- **位元精確 SSE2 SIMD 向量化 + 查表快取影像管線**：重寫 `image_convert.cpp`，以純 x86-64 SSE2 實作與純量位元一致（bit-exact）之 BT.709 `ConvertNV12ToYUY2`（16 像素/迴圈）、`ConvertNV12ToBGRA32TopDown`、`ConvertNV12ToRGB24BottomUp` 與 `SampleNV12ToBGRA32Bilinear`（8 像素/迴圈）；`ScaleAndLetterboxNV12` 導入 `thread_local` 水平查表快取、消除 UV 內迴圈百萬次 64 位元除法，並於比例吻合時略過整幀黑邊 `memset`（2K@60fps 省下約 330 MB/s、2K@120fps 省下約 660 MB/s 記憶體頻寬）。
+- **跨行程影格喚醒事件 + 音訊環狀緩衝 `memcpy` + WASAPI MMCSS**：`SharedCaptureProducer`／`SharedCaptureConsumer` 新增低完整性 ACL Windows Named Events（`_EvtDShow`／`_EvtPreview`）與 `WaitForNewVideoFrame`；DirectShow `VideoOutputPin::PushLoop` 改為事件相位鎖定喚醒，消除 OBS 端 0–16.7ms 相位抖動（畫面靜止 VFR 期間維持穩定 60fps CFR）；音訊環狀緩衝改為 1–2 次連續 `memcpy`，並於 `WasapiAudioRouter::WorkerLoop` 補上 MMCSS `Pro Audio`（`TIME_CRITICAL`）優先權。
+- **消除預覽與獨立監視器 GDI 記憶體震盪與 `WM_TIMER(16)` 瓶頸**：新增 `CachedGdiBackbuffer` 持續重用離屏 `HDC`/`HBITMAP`（消除全螢幕 2K 60–120fps 每秒 0.8–1.6 GB 的 GDI 點陣圖反覆配置）並改以 `SetDIBitsToDevice` 與零配置 `PatBlt` 繪製黑邊；`LiveMonitorWindow` 將 `NV12→BGRA32` 縮放移至事件驅動背景執行緒 `sampler_thread_`，徹底擺脫 Windows 15.6ms `WM_TIMER` 量化抖動並解鎖 Android 90/120fps 高更新率獨立監視器輸出。
+
+---
+
 ## [v3.0.0] - 2026-12-03
 
 ### Added

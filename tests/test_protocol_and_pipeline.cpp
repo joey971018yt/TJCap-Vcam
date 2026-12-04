@@ -13,7 +13,9 @@
 #include "ios_vcam/shared_ipc.h"
 #include "ios_vcam/usb_android_probe.h"
 #include "ios_vcam/usb_ios_transport.h"
+#include "ios_vcam/video_decode_queue.h"
 
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -23,6 +25,7 @@
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifdef _WIN32
@@ -1915,8 +1918,8 @@ bool TestAndroidProtocolAdbAoaAndSafety() {
     ASSERT_TRUE(default_adb_cfg.enable_audio &&
                     default_adb_cfg.audio_mode == AdbAudioCaptureMode::MutePhoneSmartPlayback,
                 "Default Android audio policy must be PC-only Smart Playback loopback");
-    ASSERT_TRUE(std::string(IOS_VCAM_VER_DISPLAY_STR) == "3.0.0",
-                "Unified TJCap version must be 3.0.0");
+    ASSERT_TRUE(IOS_VCAM_VER_MAJOR >= 3 && std::string(IOS_VCAM_VER_DISPLAY_STR) == "3.0.1",
+                "Unified TJCap version must be 3.0.1");
 
     return true;
 }
@@ -2143,6 +2146,270 @@ bool TestBatch1SmoothnessOptimizations() {
     return true;
 }
 
+bool TestBatch2PerformanceOptimizations() {
+    auto scalar_bt709_bgra = [](uint8_t y_byte, uint8_t u_byte, uint8_t v_byte, uint8_t out[4]) {
+        int u = static_cast<int>(u_byte) - 128;
+        int v = static_cast<int>(v_byte) - 128;
+        int c = std::max(0, static_cast<int>(y_byte) - 16);
+        int y_scaled = (298 * c + 128) >> 8;
+        out[0] = static_cast<uint8_t>(std::clamp(y_scaled + ((541 * u) >> 8), 0, 255));
+        out[1] = static_cast<uint8_t>(std::clamp(y_scaled - ((55 * u + 136 * v) >> 8), 0, 255));
+        out[2] = static_cast<uint8_t>(std::clamp(y_scaled + ((459 * v) >> 8), 0, 255));
+        out[3] = 255U;
+    };
+
+    // 1. Bit-exact SSE2 ConvertNV12ToYUY2, ConvertNV12ToBGRA32TopDown, ConvertNV12ToRGB24BottomUp & SampleNV12ToBGRA32Bilinear
+    {
+        const uint32_t kW = 38, kH = 10;  // 38 = 2*16 + 6 tail for YUY2, 4*8 + 6 tail for BGRA/RGB24
+        std::vector<uint8_t> nv12(static_cast<size_t>(kW) * kH * 3U / 2U);
+        for (uint32_t y = 0; y < kH; ++y) {
+            for (uint32_t x = 0; x < kW; ++x) {
+                nv12[y * kW + x] = static_cast<uint8_t>((x * 17U + y * 31U) & 0xFFU);
+            }
+        }
+        uint8_t* uv = nv12.data() + static_cast<size_t>(kW) * kH;
+        for (uint32_t y = 0; y < kH / 2U; ++y) {
+            for (uint32_t x = 0; x < kW; x += 2U) {
+                uv[y * kW + x] = static_cast<uint8_t>((x * 13U + y * 53U) & 0xFFU);
+                uv[y * kW + x + 1U] = static_cast<uint8_t>((255U - x * 7U + y * 41U) & 0xFFU);
+            }
+        }
+        // Boundary Y/U/V values (0, 16, 128, 235, 255)
+        nv12[0] = 0; nv12[1] = 16; nv12[2] = 128; nv12[3] = 235; nv12[4] = 255; nv12[5] = 255;
+        uv[0] = 0; uv[1] = 0; uv[2] = 255; uv[3] = 255; uv[4] = 0; uv[5] = 255;
+
+        std::vector<uint8_t> yuy2(static_cast<size_t>(kW) * kH * 2U, 0xCC);
+        ConvertNV12ToYUY2(nv12.data(), kW, kH, yuy2.data());
+        for (uint32_t y = 0; y < kH; ++y) {
+            for (uint32_t x = 0; x < kW; x += 2U) {
+                size_t o = (static_cast<size_t>(y) * kW + x) * 2U;
+                ASSERT_TRUE(
+                    yuy2[o + 0] == nv12[y * kW + x] &&
+                    yuy2[o + 1] == uv[(y / 2U) * kW + x] &&
+                    yuy2[o + 2] == nv12[y * kW + x + 1U] &&
+                    yuy2[o + 3] == uv[(y / 2U) * kW + x + 1U],
+                    "SSE2 ConvertNV12ToYUY2 must match scalar bit-for-bit including tail");
+            }
+        }
+
+        std::vector<uint8_t> bgra(static_cast<size_t>(kW) * kH * 4U, 0);
+        ConvertNV12ToBGRA32TopDown(nv12.data(), kW, kH, bgra.data());
+        for (uint32_t y = 0; y < kH; ++y) {
+            for (uint32_t x = 0; x < kW; ++x) {
+                uint8_t ref[4]{};
+                uint32_t ux = x & ~1U;
+                scalar_bt709_bgra(nv12[y * kW + x], uv[(y / 2U) * kW + ux], uv[(y / 2U) * kW + ux + 1U], ref);
+                size_t o = (static_cast<size_t>(y) * kW + x) * 4U;
+                ASSERT_TRUE(
+                    bgra[o + 0] == ref[0] && bgra[o + 1] == ref[1] &&
+                    bgra[o + 2] == ref[2] && bgra[o + 3] == 255U,
+                    "SSE2 ConvertNV12ToBGRA32TopDown must match scalar BT.709 bit-for-bit");
+            }
+        }
+
+        std::vector<uint8_t> rgb24(static_cast<size_t>(kW) * kH * 3U, 0);
+        ConvertNV12ToRGB24BottomUp(nv12.data(), kW, kH, rgb24.data());
+        for (uint32_t y = 0; y < kH; ++y) {
+            for (uint32_t x = 0; x < kW; ++x) {
+                uint8_t ref[4]{};
+                uint32_t ux = x & ~1U;
+                scalar_bt709_bgra(nv12[y * kW + x], uv[(y / 2U) * kW + ux], uv[(y / 2U) * kW + ux + 1U], ref);
+                size_t o = (static_cast<size_t>(kH - 1U - y) * kW + x) * 3U;
+                ASSERT_TRUE(
+                    rgb24[o + 0] == ref[0] && rgb24[o + 1] == ref[1] && rgb24[o + 2] == ref[2],
+                    "SSE2 ConvertNV12ToRGB24BottomUp must match scalar BT.709 bit-for-bit");
+            }
+        }
+
+        const uint32_t kDW = 35, kDH = 19;  // Non-multiple-of-8 odd width exercises SSE2 + tail
+        std::vector<uint8_t> scaled_bgra(static_cast<size_t>(kDW) * kDH * 4U, 0);
+        SampleNV12ToBGRA32Bilinear(nv12.data(), kW, kH, scaled_bgra.data(), kDW, kDH);
+        const uint32_t uv_max_x = (kW - 2U) & ~1U;
+        const uint32_t uv_max_y = (kH / 2U) - 1U;
+        const uint64_t x_step = (static_cast<uint64_t>(kW - 1U) << 8) / (kDW - 1U);
+        const uint64_t y_step = (static_cast<uint64_t>(kH - 1U) << 8) / (kDH - 1U);
+        uint64_t sy_fp = 0;
+        for (uint32_t dy = 0; dy < kDH; ++dy, sy_fp += y_step) {
+            uint32_t sy0 = std::min(static_cast<uint32_t>(sy_fp >> 8), kH - 1U);
+            uint32_t sy1 = std::min(sy0 + 1U, kH - 1U);
+            uint32_t wy = static_cast<uint32_t>(sy_fp & 0xFFU);
+            const uint8_t* y0 = nv12.data() + static_cast<size_t>(sy0) * kW;
+            const uint8_t* y1 = nv12.data() + static_cast<size_t>(sy1) * kW;
+            const uint8_t* uvr = uv + static_cast<size_t>(std::min(sy0 >> 1, uv_max_y)) * kW;
+            uint64_t sx_fp = 0;
+            for (uint32_t dx = 0; dx < kDW; ++dx, sx_fp += x_step) {
+                uint32_t sx0 = std::min(static_cast<uint32_t>(sx_fp >> 8), kW - 1U);
+                uint32_t sx1 = std::min(sx0 + 1U, kW - 1U);
+                uint32_t wx = static_cast<uint32_t>(sx_fp & 0xFFU);
+                uint32_t top = y0[sx0] * (256U - wx) + y0[sx1] * wx;
+                uint32_t bot = y1[sx0] * (256U - wx) + y1[sx1] * wx;
+                uint8_t yv = static_cast<uint8_t>((top * (256U - wy) + bot * wy + 32768U) >> 16);
+                uint32_t ux = std::min(sx0 & ~1U, uv_max_x);
+                uint8_t ref[4]{};
+                scalar_bt709_bgra(yv, uvr[ux], uvr[ux + 1U], ref);
+                size_t o = (static_cast<size_t>(dy) * kDW + dx) * 4U;
+                ASSERT_TRUE(
+                    scaled_bgra[o + 0] == ref[0] && scaled_bgra[o + 1] == ref[1] &&
+                    scaled_bgra[o + 2] == ref[2] && scaled_bgra[o + 3] == 255U,
+                    "SSE2+LUT SampleNV12ToBGRA32Bilinear must match scalar BT.709 bit-for-bit");
+            }
+        }
+    }
+
+    // 2. ScaleAndLetterboxNV12 margin-only clear & aspect-matched LUT scaling
+    {
+        const uint32_t kSW = 64, kSH = 36;
+        std::vector<uint8_t> src(static_cast<size_t>(kSW) * kSH * 3U / 2U);
+        std::fill(src.begin(), src.begin() + static_cast<size_t>(kSW) * kSH, 200U);
+        std::fill(src.begin() + static_cast<size_t>(kSW) * kSH, src.end(), 90U);
+
+        std::vector<uint8_t> dst_full(128U * 72U * 3U / 2U, 0x55U);
+        ResizeNV12Fast(src.data(), kSW, kSH, dst_full.data(), 128U, 72U);
+        ASSERT_TRUE(dst_full[0] == 200U && dst_full[128U * 72U - 1U] == 200U &&
+                        dst_full[128U * 72U] == 90U && dst_full.back() == 90U,
+                    "Aspect-matched ScaleAndLetterboxNV12 must fill entire Y and UV planes cleanly");
+
+        std::vector<uint8_t> dst_lb(100U * 100U * 3U / 2U, 0x77U);
+        ResizeNV12Fast(src.data(), kSW, kSH, dst_lb.data(), 100U, 100U);
+        ASSERT_TRUE(dst_lb[0] == 16U && dst_lb[99U * 100U + 50U] == 16U &&
+                        dst_lb[50U * 100U + 50U] == 200U &&
+                        dst_lb[100U * 100U] == 128U && dst_lb[100U * 100U + 25U * 100U + 50U] == 90U,
+                    "Letterboxed ScaleAndLetterboxNV12 must fill studio black margins accurately");
+    }
+
+    // 3. Zero-copy ParseSampleBufferView points directly into input buffer
+    {
+        std::vector<uint8_t> payload = {0x00, 0x00, 0x00, 0x04, 0x65, 0xDE, 0xAD, 0xBE};
+        std::vector<uint8_t> sdat;
+        CoreMediaCodec::WriteU32LE(sdat, static_cast<uint32_t>(8 + payload.size()));
+        CoreMediaCodec::WriteU32LE(sdat, magic::kSdat);
+        sdat.insert(sdat.end(), payload.begin(), payload.end());
+        std::vector<uint8_t> sbuf;
+        CoreMediaCodec::WriteU32LE(sbuf, static_cast<uint32_t>(8 + sdat.size()));
+        CoreMediaCodec::WriteU32LE(sbuf, magic::kSbuf);
+        sbuf.insert(sbuf.end(), sdat.begin(), sdat.end());
+
+        auto view = CoreMediaCodec::ParseSampleBufferView(sbuf, magic::kVide);
+        ASSERT_TRUE(view.has_value() && view->sample_data.size() == payload.size(),
+                    "ParseSampleBufferView failed to parse sbuf/sdat");
+        ASSERT_TRUE(view->sample_data.data() == sbuf.data() + 16U &&
+                        std::memcmp(view->sample_data.data(), payload.data(), payload.size()) == 0,
+                    "ParseSampleBufferView must be true zero-copy pointing into input buffer");
+    }
+
+    // 4. BoundedVideoDecodeQueue IDR-preserving anti-latency drop policy for both iOS and Android packets
+    {
+        BoundedVideoDecodeQueue<EncodedVideoPacket> q(2U);
+        auto make_pkt = [](uint8_t tag, bool idr) {
+            EncodedVideoPacket p;
+            p.annexb_data = {0, 0, 0, 1, tag};
+            p.pts_ns = tag;
+            p.is_keyframe = idr;
+            return p;
+        };
+
+        ASSERT_TRUE(!q.Push(make_pkt(1, true)), "Push #1 should not drop");
+        ASSERT_TRUE(!q.Push(make_pkt(2, false)), "Push #2 should not drop");
+        ASSERT_TRUE(q.Push(make_pkt(3, false)), "Push #3 into full queue must evict one frame");
+        ASSERT_TRUE(q.DroppedCount() == 1U && q.PendingCount() == 2U, "Drop count mismatch");
+
+        QueuedVideoFrame<EncodedVideoPacket> f1, f2;
+        ASSERT_TRUE(q.Pop(f1) && q.Pop(f2), "Pop failed");
+        ASSERT_TRUE(f1.packet.pts_ns == 1U && f1.packet.is_keyframe && f2.packet.pts_ns == 3U,
+                    "Queue eviction must drop non-IDR (#2) and preserve IDR (#1) + newest (#3)");
+
+        q.Push(make_pkt(10, true));
+        q.Push(make_pkt(11, true));
+        ASSERT_TRUE(q.Push(make_pkt(12, false)), "Push into full all-IDR queue must evict oldest IDR");
+        ASSERT_TRUE(q.Pop(f1) && q.Pop(f2) && f1.packet.pts_ns == 11U && f2.packet.pts_ns == 12U,
+                    "All-IDR eviction must preserve freshest IDR (#11) and newest frame (#12)");
+
+        bool popped_after_stop = true;
+        std::thread waiter([&]() {
+            QueuedVideoFrame<EncodedVideoPacket> tmp;
+            popped_after_stop = q.Pop(tmp);
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        q.Stop(true);
+        waiter.join();
+        ASSERT_TRUE(!popped_after_stop, "Stop(true) must wake blocked consumer and return false");
+
+        // Verify AndroidEncodedVideoPacket instantiation works identically
+        BoundedVideoDecodeQueue<AndroidEncodedVideoPacket> aq(2U);
+        AndroidEncodedVideoPacket ap1;
+        ap1.annexb_data = {0, 0, 0, 1, 0x65};
+        ap1.is_keyframe = true;
+        ap1.pts_ns = 100ULL;
+        AndroidEncodedVideoPacket ap2;
+        ap2.annexb_data = {0, 0, 0, 1, 0x41};
+        ap2.is_keyframe = false;
+        ap2.pts_ns = 200ULL;
+        AndroidEncodedVideoPacket ap3;
+        ap3.annexb_data = {0, 0, 0, 1, 0x41};
+        ap3.is_keyframe = false;
+        ap3.pts_ns = 300ULL;
+        aq.Push(std::move(ap1));
+        aq.Push(std::move(ap2));
+        ASSERT_TRUE(aq.Push(std::move(ap3)), "Android decode queue must evict when full");
+        QueuedVideoFrame<AndroidEncodedVideoPacket> af1, af2;
+        ASSERT_TRUE(aq.Pop(af1) && aq.Pop(af2) && af1.packet.pts_ns == 100ULL && af2.packet.pts_ns == 300ULL,
+                    "Android decode queue must preserve IDR and drop stale delta frame");
+    }
+
+    // 5. Audio ring buffer wraparound memcpy test across kAudioRingFrames (65536) + WaitForNewVideoFrame
+    {
+        const std::string shm_name = "IosUsbVcamTestBatch2_" + std::to_string(MonotonicMillisNow());
+        SharedCaptureProducer prod;
+        SharedCaptureConsumer cons;
+        ASSERT_TRUE(prod.Open(shm_name) && cons.Open(shm_name), "Failed opening SHM for Batch 2 test");
+
+        constexpr size_t kChunk = 4000;
+        std::vector<int16_t> in_chunk(kChunk * 2);
+        std::vector<int16_t> out_chunk(kChunk * 2);
+
+        std::vector<int16_t> init_pcm(500 * 2, 0);
+        prod.PushAudioPcmS16LE(init_pcm.data(), 500);
+        cons.ReadAudioPcmS16LE(out_chunk.data(), 500);
+
+        for (uint32_t c = 0; c < 18U; ++c) {
+            for (size_t i = 0; i < kChunk; ++i) {
+                int16_t lv = static_cast<int16_t>(((c * 131U + i * 7U) % 20000U) - 10000);
+                int16_t rv = static_cast<int16_t>(((c * 257U + i * 11U) % 20000U) - 10000);
+                in_chunk[i * 2] = lv;
+                in_chunk[i * 2 + 1] = rv;
+            }
+            prod.PushAudioPcmS16LE(in_chunk.data(), kChunk);
+            size_t got = cons.ReadAudioPcmS16LE(out_chunk.data(), kChunk);
+            ASSERT_TRUE(got == kChunk, "Audio ring wraparound read count mismatch");
+            ASSERT_TRUE(std::memcmp(in_chunk.data(), out_chunk.data(), kChunk * kAudioBytesPerFrame) == 0,
+                        "Contiguous memcpy audio ring corrupted samples across 65536 wraparound boundary");
+        }
+
+        ASSERT_TRUE(!cons.WaitForNewVideoFrame(0ULL, 20U, FrameWaitChannel::DShow),
+                    "WaitForNewVideoFrame must return false on timeout when no frames published");
+
+        std::vector<uint8_t> frame(160U * 90U * 3U / 2U, 0x33U);
+        auto t0 = std::chrono::steady_clock::now();
+        std::thread pub([&]() {
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            prod.PublishNV12Frame(frame.data(), 160U, 90U, 5000ULL);
+        });
+        bool woke = cons.WaitForNewVideoFrame(0ULL, 250U, FrameWaitChannel::DShow);
+        auto dt_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                         std::chrono::steady_clock::now() - t0)
+                         .count();
+        pub.join();
+        ASSERT_TRUE(woke && dt_ms < 180, "WaitForNewVideoFrame must wake promptly when producer publishes");
+        ASSERT_TRUE(!cons.WaitForNewVideoFrame(1ULL, 20U, FrameWaitChannel::Preview),
+                    "WaitForNewVideoFrame must time out when seq == last_seen_seq");
+
+        cons.Close();
+        prod.Close();
+    }
+
+    return true;
+}
+
 }  // namespace
 
 int main() {
@@ -2177,6 +2444,8 @@ int main() {
     std::cout << "  [PASS] TestPipelineStageTraceAndPinpoint\n";
     if (!TestBatch1SmoothnessOptimizations()) return EXIT_FAILURE;
     std::cout << "  [PASS] TestBatch1SmoothnessOptimizations\n";
+    if (!TestBatch2PerformanceOptimizations()) return EXIT_FAILURE;
+    std::cout << "  [PASS] TestBatch2PerformanceOptimizations\n";
     std::cout << "[TJCap] All tests passed successfully!\n";
     return EXIT_SUCCESS;
 }

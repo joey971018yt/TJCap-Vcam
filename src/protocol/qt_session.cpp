@@ -361,7 +361,7 @@ bool QtStreamSession::HandleAsynPacket(std::span<const uint8_t> pkt) {
             return true;
         }
         ++feed_packets_count_;
-        auto sbuf = CoreMediaCodec::ParseSampleBuffer(pkt.subspan(20), magic::kVide);
+        auto sbuf = CoreMediaCodec::ParseSampleBufferView(pkt.subspan(20), magic::kVide);
         if (!sbuf.has_value()) {
             ++feed_parse_fail_count_;
         }
@@ -448,7 +448,7 @@ bool QtStreamSession::HandleAsynPacket(std::span<const uint8_t> pkt) {
                     vpkt.pts_ns = static_cast<uint64_t>(sbuf->pts.Seconds() * 1e9);
                     vpkt.is_keyframe = is_idr;
                     ++video_packets_count_;
-                    on_video_(vpkt);
+                    on_video_(std::move(vpkt));
                 }
             }
             return need_ok;
@@ -465,10 +465,10 @@ bool QtStreamSession::HandleAsynPacket(std::span<const uint8_t> pkt) {
         if (pkt.size() <= 20) {
             return true;
         }
-        auto sbuf = CoreMediaCodec::ParseSampleBuffer(pkt.subspan(20), magic::kSoun);
+        auto sbuf = CoreMediaCodec::ParseSampleBufferView(pkt.subspan(20), magic::kSoun);
         if (sbuf.has_value() && !sbuf->sample_data.empty() && on_audio_) {
             DecodedPcmPacket apkt;
-            apkt.pcm_s16le = std::move(sbuf->sample_data);
+            apkt.pcm_s16le.assign(sbuf->sample_data.begin(), sbuf->sample_data.end());
             apkt.sample_rate = audio_format_.sample_rate > 0.0
                                    ? static_cast<uint32_t>(audio_format_.sample_rate)
                                    : 48000U;

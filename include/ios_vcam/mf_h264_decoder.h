@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <span>
 #include <string>
 
@@ -38,7 +39,7 @@ public:
         uint32_t hint_height,
         const OnDecodedFrameFn& on_frame);
 
-    bool IsHardwareAccelerated() const { return hw_accelerated_; }
+    bool IsHardwareAccelerated() const { return hw_accelerated_.load(std::memory_order_acquire); }
     uint64_t DecodedFrameCount() const { return decoded_frames_.load(std::memory_order_relaxed); }
 
     // One-line snapshot of decoder state (HW/SW, GPU adapter, dims, last HRESULTs, counters)
@@ -47,7 +48,8 @@ public:
 private:
     struct Impl;
     Impl* impl_ = nullptr;
-    bool hw_accelerated_ = false;
+    std::atomic<bool> hw_accelerated_{false};
+    mutable std::mutex diag_mtx_;
     std::string gpu_adapter_name_;
     std::string init_stage_note_;
     std::atomic<uint64_t> input_samples_{0};

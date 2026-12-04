@@ -802,6 +802,52 @@ std::optional<SampleBufferData> CoreMediaCodec::ParseSampleBuffer(
     return sb;
 }
 
+std::optional<SampleBufferView> CoreMediaCodec::ParseSampleBufferView(
+    std::span<const uint8_t> data,
+    uint32_t media_type) {
+    if (data.size() < 8) {
+        return std::nullopt;
+    }
+    uint32_t total_len = ReadU32LE(data, 0);
+    uint32_t m = ReadU32LE(data, 4);
+    if (m != magic::kSbuf || total_len < 8 || total_len > data.size()) {
+        return std::nullopt;
+    }
+    SampleBufferView sb;
+    size_t pos = 8;
+    while (pos + 8 <= total_len) {
+        uint32_t atom_len = ReadU32LE(data, pos);
+        uint32_t atom_magic = ReadU32LE(data, pos + 4);
+        if (atom_len < 8 || pos + atom_len > total_len) {
+            break;
+        }
+        if (atom_magic == magic::kOpts && atom_len >= 32) {
+            auto t = ParseCMTime(data.subspan(pos + 8, 24));
+            if (t.has_value()) {
+                sb.pts = *t;
+            }
+        } else if (atom_magic == magic::kStia && atom_len >= 8 + 72) {
+            auto pts = ParseCMTime(data.subspan(pos + 8 + 24, 24));
+            if (pts.has_value() && sb.pts.value == 0) {
+                sb.pts = *pts;
+            }
+        } else if (atom_magic == magic::kNsmp && atom_len >= 12) {
+            sb.num_samples = ReadU32LE(data, pos + 8);
+        } else if (atom_magic == magic::kFdsc) {
+            auto fd = ParseFormatDescription(data.subspan(pos, atom_len));
+            if (fd.has_value()) {
+                sb.has_format_description = true;
+                sb.format_description = std::move(*fd);
+            }
+        } else if (atom_magic == magic::kSdat) {
+            sb.sample_data = data.subspan(pos + 8, atom_len - 8);
+        }
+        pos += atom_len;
+    }
+    (void)media_type;
+    return sb;
+}
+
 std::vector<uint8_t> CoreMediaCodec::BuildPingPacket() {
     std::vector<uint8_t> out;
     out.reserve(16);

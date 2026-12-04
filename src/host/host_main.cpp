@@ -9,6 +9,7 @@
 #include "ios_vcam/usb_android_probe.h"
 #include "ios_vcam/usb_aoa_session.h"
 #include "ios_vcam/usb_ios_transport.h"
+#include "ios_vcam/video_decode_queue.h"
 #include "ios_vcam/wasapi_renderer.h"
 
 #include <algorithm>
@@ -30,6 +31,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <mmsystem.h>
+#include <objbase.h>
 #include <shellapi.h>
 #endif
 
@@ -396,24 +398,11 @@ int RunIosCaptureLoop(SharedCaptureProducer& producer, const HostOptions& opts) 
 
         std::atomic<bool> got_any_frame{false};
         std::atomic<bool> session_done{false};
+        std::atomic<uint64_t> pending_console_video_bytes{0};
+        std::atomic<uint64_t> pending_fast_video_bytes{0};
+        std::atomic<uint32_t> decode_drops{0};
 
-        uint64_t console_frames = 0;
-        uint64_t console_video_bytes = 0;
-        auto console_timer = std::chrono::steady_clock::now();
-
-        uint64_t fast_frames = 0;
-        uint64_t fast_video_bytes = 0;
-        auto fast_timer = console_timer;
-
-        uint32_t latest_kbps = 0;
-        uint32_t latest_fps_x100 = 6000U;
-        uint32_t ema_dec_us = 0;
-        uint32_t ema_pipe_us = 0;
-        uint32_t decode_drops = 0;
-        uint32_t consecutive_dec_failures = 0;
-        bool warned_high_latency = false;
-        bool latency_seeded = false;
-        uint32_t last_src_w = 0, last_src_h = 0;
+        BoundedVideoDecodeQueue<EncodedVideoPacket> decode_queue(2U);
 
         QtSessionConfig qcfg;
         qcfg.valeria_clean_status_bar = !opts.clean_status_bar;
@@ -438,11 +427,58 @@ int RunIosCaptureLoop(SharedCaptureProducer& producer, const HostOptions& opts) 
         QtStreamSession session(
             qcfg,
             [&](std::span<const uint8_t> out_pkt) { return usb.SendBulk(out_pkt); },
-            [&](const EncodedVideoPacket& vpkt) {
-                auto pkt_t0 = std::chrono::steady_clock::now();
-                producer.AddEncodedVideoBytes(vpkt.annexb_data.size());
-                console_video_bytes += vpkt.annexb_data.size();
-                fast_video_bytes += vpkt.annexb_data.size();
+            [&](EncodedVideoPacket&& vpkt) {
+                const size_t pkt_bytes = vpkt.annexb_data.size();
+                producer.AddEncodedVideoBytes(pkt_bytes);
+                pending_console_video_bytes.fetch_add(pkt_bytes, std::memory_order_relaxed);
+                pending_fast_video_bytes.fetch_add(pkt_bytes, std::memory_order_relaxed);
+                if (decode_queue.Push(std::move(vpkt), std::chrono::steady_clock::now())) {
+                    decode_drops.fetch_add(1U, std::memory_order_relaxed);
+                }
+            },
+            [&](const DecodedPcmPacket& apkt) {
+                size_t stereo_frames = apkt.pcm_s16le.size() / kAudioBytesPerFrame;
+                if (stereo_frames > 0) {
+                    producer.PushAudioPcmS16LE(
+                        reinterpret_cast<const int16_t*>(apkt.pcm_s16le.data()), stereo_frames);
+                    producer.SetAudioPacketCount(session.AudioPacketsReceived());
+                }
+            });
+
+        std::thread video_decode_worker([&]() {
+#ifdef _WIN32
+            HRESULT co_hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            struct ScopedCoUninit {
+                bool active = false;
+                ~ScopedCoUninit() {
+                    if (active) CoUninitialize();
+                }
+            } co_guard{SUCCEEDED(co_hr)};
+            ScopedMmcssPriority dec_mmcss(L"Playback", THREAD_PRIORITY_ABOVE_NORMAL);
+#else
+            ScopedMmcssPriority dec_mmcss(L"Playback", 1);
+#endif
+
+            uint64_t console_frames = 0;
+            auto console_timer = std::chrono::steady_clock::now();
+
+            uint64_t fast_frames = 0;
+            auto fast_timer = console_timer;
+
+            uint32_t latest_kbps = 0;
+            uint32_t latest_fps_x100 = 6000U;
+            uint32_t ema_dec_us = 0;
+            uint32_t ema_pipe_us = 0;
+            uint32_t consecutive_dec_failures = 0;
+            bool warned_high_latency = false;
+            bool latency_seeded = false;
+            uint32_t last_src_w = 0, last_src_h = 0;
+
+            QueuedVideoFrame<EncodedVideoPacket> qf;
+            while (decode_queue.Pop(qf)) {
+                const EncodedVideoPacket& vpkt = qf.packet;
+                const auto pkt_t0 = qf.enqueue_tp;
+                const auto dec_t0 = std::chrono::steady_clock::now();
 
                 bool emitted_frame = false;
                 bool dec_ok = decoder.DecodeAnnexB(
@@ -467,7 +503,7 @@ int RunIosCaptureLoop(SharedCaptureProducer& producer, const HostOptions& opts) 
 
                         auto dec_t1 = std::chrono::steady_clock::now();
                         uint32_t cur_dec_us = static_cast<uint32_t>(
-                            std::chrono::duration_cast<std::chrono::microseconds>(dec_t1 - pkt_t0).count());
+                            std::chrono::duration_cast<std::chrono::microseconds>(dec_t1 - dec_t0).count());
 
                         uint32_t out_w = 0, out_h = 0;
                         if (opts.res_mode == ResolutionMode::NativeAdaptive) {
@@ -504,12 +540,12 @@ int RunIosCaptureLoop(SharedCaptureProducer& producer, const HostOptions& opts) 
                         auto now = std::chrono::steady_clock::now();
                         double fast_dt = std::chrono::duration<double>(now - fast_timer).count();
                         if (fast_dt >= 0.45) {
+                            uint64_t fbytes = pending_fast_video_bytes.exchange(0, std::memory_order_relaxed);
                             double inst_fps = static_cast<double>(fast_frames) / fast_dt;
-                            double inst_mbps = (static_cast<double>(fast_video_bytes) * 8.0) / (fast_dt * 1e6);
+                            double inst_mbps = (static_cast<double>(fbytes) * 8.0) / (fast_dt * 1e6);
                             latest_fps_x100 = static_cast<uint32_t>(inst_fps * 100.0 + 0.5);
                             latest_kbps = static_cast<uint32_t>(inst_mbps * 1000.0 + 0.5);
                             fast_frames = 0;
-                            fast_video_bytes = 0;
                             fast_timer = now;
                         }
 
@@ -551,7 +587,7 @@ int RunIosCaptureLoop(SharedCaptureProducer& producer, const HostOptions& opts) 
                             meta.decode_latency_us = ema_dec_us;
                             meta.pipeline_latency_us = ema_pipe_us;
                             meta.stream_flags = session_flags.load(std::memory_order_relaxed);
-                            meta.dropped_frames = decode_drops;
+                            meta.dropped_frames = decode_drops.load(std::memory_order_relaxed);
 
                             producer.PublishBackbufferSlot(
                                 slot, out_w, out_h, view.pts_ns, view.width, view.height, latest_kbps, meta);
@@ -559,8 +595,9 @@ int RunIosCaptureLoop(SharedCaptureProducer& producer, const HostOptions& opts) 
 
                         double elapsed = std::chrono::duration<double>(now - console_timer).count();
                         if (elapsed >= 4.0) {
+                            uint64_t cbytes = pending_console_video_bytes.exchange(0, std::memory_order_relaxed);
                             double fps = static_cast<double>(console_frames) / elapsed;
-                            double mbps = (static_cast<double>(console_video_bytes) * 8.0) / (elapsed * 1e6);
+                            double mbps = (static_cast<double>(cbytes) * 8.0) / (elapsed * 1e6);
                             std::printf(
                                 "[Stream] %.1f fps | Bitrate: %.1f Mbps | Decode: %.2f ms (Total %.2f ms) | Output: %ux%u (Source %ux%u) | Audio pkts: %llu\n",
                                 fps, mbps, ema_dec_us / 1000.0, ema_pipe_us / 1000.0,
@@ -568,13 +605,12 @@ int RunIosCaptureLoop(SharedCaptureProducer& producer, const HostOptions& opts) 
                                 static_cast<unsigned long long>(session.AudioPacketsReceived()));
                             std::fflush(stdout);
                             console_frames = 0;
-                            console_video_bytes = 0;
                             console_timer = now;
                         }
                     });
 
                 if (!dec_ok) {
-                    ++decode_drops;
+                    decode_drops.fetch_add(1U, std::memory_order_relaxed);
                     ++consecutive_dec_failures;
                     if (consecutive_dec_failures == 1U) {
                         std::cout << "[Decoder] Warning: H.264 MFT rejected video packet #"
@@ -598,15 +634,8 @@ int RunIosCaptureLoop(SharedCaptureProducer& producer, const HostOptions& opts) 
                 } else if (emitted_frame) {
                     consecutive_dec_failures = 0;
                 }
-            },
-            [&](const DecodedPcmPacket& apkt) {
-                size_t stereo_frames = apkt.pcm_s16le.size() / kAudioBytesPerFrame;
-                if (stereo_frames > 0) {
-                    producer.PushAudioPcmS16LE(
-                        reinterpret_cast<const int16_t*>(apkt.pcm_s16le.data()), stereo_frames);
-                    producer.SetAudioPacketCount(session.AudioPacketsReceived());
-                }
-            });
+            }
+        });
 
         std::thread session_watchdog([&]() {
             auto start_tp = std::chrono::steady_clock::now();
@@ -682,6 +711,10 @@ int RunIosCaptureLoop(SharedCaptureProducer& producer, const HostOptions& opts) 
         }
 
         session_done.store(true, std::memory_order_release);
+        decode_queue.Stop(true);
+        if (video_decode_worker.joinable()) {
+            video_decode_worker.join();
+        }
         if (session_watchdog.joinable()) {
             session_watchdog.join();
         }
@@ -930,175 +963,203 @@ int RunAndroidCaptureLoop(SharedCaptureProducer& producer, const HostOptions& op
             }
         });
 
-        uint64_t console_frames = 0;
-        uint64_t console_video_bytes = 0;
-        auto console_timer = std::chrono::steady_clock::now();
+        std::atomic<uint64_t> pending_console_video_bytes{0};
+        std::atomic<uint64_t> pending_fast_video_bytes{0};
+        std::atomic<uint32_t> decode_drops{0};
 
-        uint64_t fast_frames = 0;
-        uint64_t fast_video_bytes = 0;
-        auto fast_timer = console_timer;
-
-        uint32_t latest_kbps = 0;
-        uint32_t latest_fps_x100 = opts.max_fps * 100U;
-        uint32_t ema_dec_us = 0;
-        uint32_t ema_pipe_us = 0;
-        uint32_t decode_drops = 0;
-        uint32_t consecutive_dec_failures = 0;
-        bool warned_high_latency = false;
-        bool latency_seeded = false;
-        uint32_t last_src_w = 0, last_src_h = 0;
+        BoundedVideoDecodeQueue<AndroidEncodedVideoPacket> decode_queue(2U);
 
         auto query_audio_pkt_count = [&]() -> uint64_t {
             return use_aoa_this_attempt ? aoa_session.AudioPacketsReceived()
                                         : adb_session.AudioPacketsReceived();
         };
 
-        auto on_video_cb = [&](const AndroidEncodedVideoPacket& vpkt) {
-            auto pkt_t0 = std::chrono::steady_clock::now();
-            producer.AddEncodedVideoBytes(vpkt.annexb_data.size());
-            console_video_bytes += vpkt.annexb_data.size();
-            fast_video_bytes += vpkt.annexb_data.size();
-
-            bool emitted_frame = false;
-            bool dec_ok = decoder.DecodeAnnexB(
-                vpkt.annexb_data,
-                vpkt.pts_ns,
-                vpkt.width,
-                vpkt.height,
-                [&](const DecodedNV12View& view) {
-                    emitted_frame = true;
-                    got_any_frame.store(true, std::memory_order_release);
-                    consecutive_dec_failures = 0;
-
-                    auto dec_t1 = std::chrono::steady_clock::now();
-                    uint32_t cur_dec_us = static_cast<uint32_t>(
-                        std::chrono::duration_cast<std::chrono::microseconds>(dec_t1 - pkt_t0).count());
-
-                    uint32_t out_w = 0, out_h = 0;
-                    if (opts.res_mode == ResolutionMode::NativeAdaptive) {
-                        ClampAdaptiveDimensionsToMax(view.width, view.height, locked_max_dim, out_w, out_h);
-                    } else if (opts.res_mode == ResolutionMode::Fixed1440p) {
-                        out_w = 2560U;
-                        out_h = 1440U;
-                    } else if (opts.res_mode == ResolutionMode::Fixed720p) {
-                        out_w = 1280U;
-                        out_h = 720U;
-                    } else {
-                        out_w = 1920U;
-                        out_h = 1080U;
-                    }
-
-                    if (view.width != last_src_w || view.height != last_src_h) {
-                        last_src_w = view.width;
-                        last_src_h = view.height;
-                        uint32_t g = std::gcd(last_src_w, last_src_h);
-                        double aspect = (last_src_h > 0)
-                                            ? (static_cast<double>(last_src_w) / static_cast<double>(last_src_h))
-                                            : 1.777;
-                        std::printf(
-                            "[Video] Android native resolution: %ux%u (ratio %.2f:1, %u:%u) -> Output %ux%u\n",
-                            last_src_w, last_src_h, aspect,
-                            g ? (last_src_w / g) : last_src_w,
-                            g ? (last_src_h / g) : last_src_h,
-                            out_w, out_h);
-                        std::fflush(stdout);
-                    }
-
-                    ++console_frames;
-                    ++fast_frames;
-                    auto now = std::chrono::steady_clock::now();
-                    double fast_dt = std::chrono::duration<double>(now - fast_timer).count();
-                    if (fast_dt >= 0.45) {
-                        double inst_fps = static_cast<double>(fast_frames) / fast_dt;
-                        double inst_mbps = (static_cast<double>(fast_video_bytes) * 8.0) / (fast_dt * 1e6);
-                        latest_fps_x100 = static_cast<uint32_t>(inst_fps * 100.0 + 0.5);
-                        latest_kbps = static_cast<uint32_t>(inst_mbps * 1000.0 + 0.5);
-                        fast_frames = 0;
-                        fast_video_bytes = 0;
-                        fast_timer = now;
-                    }
-
-                    uint32_t slot = 0;
-                    uint8_t* dst_nv12 = producer.AcquireBackbufferSlot(slot);
-                    if (dst_nv12) {
-                        ScaleAndLetterboxNV12(
-                            view.y_plane, view.y_stride,
-                            view.uv_plane, view.uv_stride,
-                            view.width, view.height,
-                            dst_nv12, out_w, out_h);
-                        auto pipe_t1 = std::chrono::steady_clock::now();
-                        uint32_t cur_pipe_us = static_cast<uint32_t>(
-                            std::chrono::duration_cast<std::chrono::microseconds>(pipe_t1 - pkt_t0).count());
-
-                        if (!latency_seeded) {
-                            ema_dec_us = cur_dec_us;
-                            ema_pipe_us = cur_pipe_us;
-                            latency_seeded = true;
-                        } else {
-                            ema_dec_us = (ema_dec_us * 3U + cur_dec_us) / 4U;
-                            ema_pipe_us = (ema_pipe_us * 3U + cur_pipe_us) / 4U;
-                        }
-
-                        if (!warned_high_latency && console_frames > 90 && ema_pipe_us > 17500U) {
-                            warned_high_latency = true;
-                            char lbuf[160] = {0};
-                            std::snprintf(
-                                lbuf, sizeof(lbuf),
-                                "解碼管線平均耗時 %.1f ms 超過 60fps 預算 (16.7 ms)，建議確認開啟 GPU D3D11VA 硬解或調降解析度上限。",
-                                ema_pipe_us / 1000.0);
-                            std::cout << FormatHostDiagLine(
-                                             DiagCode::E403_HighDecodeLatency, DiagSeverity::Warning, lbuf)
-                                      << "\n";
-                        }
-
-                        FrameTelemetryMeta meta{};
-                        meta.fps_x100 = latest_fps_x100;
-                        meta.decode_latency_us = ema_dec_us;
-                        meta.pipeline_latency_us = ema_pipe_us;
-                        meta.stream_flags = session_flags.load(std::memory_order_relaxed);
-                        meta.dropped_frames = decode_drops;
-
-                        producer.PublishBackbufferSlot(
-                            slot, out_w, out_h, view.pts_ns, view.width, view.height, latest_kbps, meta);
-                    }
-
-                    double elapsed = std::chrono::duration<double>(now - console_timer).count();
-                    if (elapsed >= 4.0) {
-                        double fps = static_cast<double>(console_frames) / elapsed;
-                        double mbps = (static_cast<double>(console_video_bytes) * 8.0) / (elapsed * 1e6);
-                        std::printf(
-                            "[Stream] %.1f fps | Bitrate: %.1f Mbps | Decode: %.2f ms (Total %.2f ms) | Output: %ux%u (Source %ux%u) | Audio pkts: %llu\n",
-                            fps, mbps, ema_dec_us / 1000.0, ema_pipe_us / 1000.0,
-                            out_w, out_h, last_src_w, last_src_h,
-                            static_cast<unsigned long long>(query_audio_pkt_count()));
-                        std::fflush(stdout);
-                        console_frames = 0;
-                        console_video_bytes = 0;
-                        console_timer = now;
-                    }
-                });
-
-            if (!dec_ok) {
-                ++decode_drops;
-                ++consecutive_dec_failures;
-                if (decoder.IsHardwareAccelerated() && consecutive_dec_failures >= 15U) {
-                    decoder.Shutdown();
-                    std::string fb_err;
-                    if (decoder.Initialize(false, &fb_err)) {
-                        consecutive_dec_failures = 0;
-                        uint32_t prev_f = session_flags.load(std::memory_order_relaxed);
-                        session_flags.store(prev_f & ~kStreamFlagHwAccelerated, std::memory_order_release);
-                        std::cout << FormatHostDiagLine(
-                                         DiagCode::E402_GpuFallbackToSoftware,
-                                         DiagSeverity::Warning,
-                                         "偵測到顯示卡 D3D11VA 硬體解碼連續異常，已自動熱切換至 CPU 軟體解碼維持輸出。")
-                                  << "\n";
-                    }
-                }
-            } else if (emitted_frame) {
-                consecutive_dec_failures = 0;
+        auto on_video_cb = [&](AndroidEncodedVideoPacket&& vpkt) {
+            const size_t pkt_bytes = vpkt.annexb_data.size();
+            producer.AddEncodedVideoBytes(pkt_bytes);
+            pending_console_video_bytes.fetch_add(pkt_bytes, std::memory_order_relaxed);
+            pending_fast_video_bytes.fetch_add(pkt_bytes, std::memory_order_relaxed);
+            if (decode_queue.Push(std::move(vpkt), std::chrono::steady_clock::now())) {
+                decode_drops.fetch_add(1U, std::memory_order_relaxed);
             }
         };
+
+        std::thread video_decode_worker([&]() {
+#ifdef _WIN32
+            HRESULT co_hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            struct ScopedCoUninit {
+                bool active = false;
+                ~ScopedCoUninit() {
+                    if (active) CoUninitialize();
+                }
+            } co_guard{SUCCEEDED(co_hr)};
+            ScopedMmcssPriority dec_mmcss(L"Playback", THREAD_PRIORITY_ABOVE_NORMAL);
+#else
+            ScopedMmcssPriority dec_mmcss(L"Playback", 1);
+#endif
+
+            uint64_t console_frames = 0;
+            auto console_timer = std::chrono::steady_clock::now();
+
+            uint64_t fast_frames = 0;
+            auto fast_timer = console_timer;
+
+            uint32_t latest_kbps = 0;
+            uint32_t latest_fps_x100 = opts.max_fps * 100U;
+            uint32_t ema_dec_us = 0;
+            uint32_t ema_pipe_us = 0;
+            uint32_t consecutive_dec_failures = 0;
+            bool warned_high_latency = false;
+            bool latency_seeded = false;
+            uint32_t last_src_w = 0, last_src_h = 0;
+
+            QueuedVideoFrame<AndroidEncodedVideoPacket> qf;
+            while (decode_queue.Pop(qf)) {
+                const AndroidEncodedVideoPacket& vpkt = qf.packet;
+                const auto pkt_t0 = qf.enqueue_tp;
+                const auto dec_t0 = std::chrono::steady_clock::now();
+
+                bool emitted_frame = false;
+                bool dec_ok = decoder.DecodeAnnexB(
+                    vpkt.annexb_data,
+                    vpkt.pts_ns,
+                    vpkt.width,
+                    vpkt.height,
+                    [&](const DecodedNV12View& view) {
+                        emitted_frame = true;
+                        got_any_frame.store(true, std::memory_order_release);
+                        consecutive_dec_failures = 0;
+
+                        auto dec_t1 = std::chrono::steady_clock::now();
+                        uint32_t cur_dec_us = static_cast<uint32_t>(
+                            std::chrono::duration_cast<std::chrono::microseconds>(dec_t1 - dec_t0).count());
+
+                        uint32_t out_w = 0, out_h = 0;
+                        if (opts.res_mode == ResolutionMode::NativeAdaptive) {
+                            ClampAdaptiveDimensionsToMax(view.width, view.height, locked_max_dim, out_w, out_h);
+                        } else if (opts.res_mode == ResolutionMode::Fixed1440p) {
+                            out_w = 2560U;
+                            out_h = 1440U;
+                        } else if (opts.res_mode == ResolutionMode::Fixed720p) {
+                            out_w = 1280U;
+                            out_h = 720U;
+                        } else {
+                            out_w = 1920U;
+                            out_h = 1080U;
+                        }
+
+                        if (view.width != last_src_w || view.height != last_src_h) {
+                            last_src_w = view.width;
+                            last_src_h = view.height;
+                            uint32_t g = std::gcd(last_src_w, last_src_h);
+                            double aspect = (last_src_h > 0)
+                                                ? (static_cast<double>(last_src_w) / static_cast<double>(last_src_h))
+                                                : 1.777;
+                            std::printf(
+                                "[Video] Android native resolution: %ux%u (ratio %.2f:1, %u:%u) -> Output %ux%u\n",
+                                last_src_w, last_src_h, aspect,
+                                g ? (last_src_w / g) : last_src_w,
+                                g ? (last_src_h / g) : last_src_h,
+                                out_w, out_h);
+                            std::fflush(stdout);
+                        }
+
+                        ++console_frames;
+                        ++fast_frames;
+                        auto now = std::chrono::steady_clock::now();
+                        double fast_dt = std::chrono::duration<double>(now - fast_timer).count();
+                        if (fast_dt >= 0.45) {
+                            uint64_t fbytes = pending_fast_video_bytes.exchange(0, std::memory_order_relaxed);
+                            double inst_fps = static_cast<double>(fast_frames) / fast_dt;
+                            double inst_mbps = (static_cast<double>(fbytes) * 8.0) / (fast_dt * 1e6);
+                            latest_fps_x100 = static_cast<uint32_t>(inst_fps * 100.0 + 0.5);
+                            latest_kbps = static_cast<uint32_t>(inst_mbps * 1000.0 + 0.5);
+                            fast_frames = 0;
+                            fast_timer = now;
+                        }
+
+                        uint32_t slot = 0;
+                        uint8_t* dst_nv12 = producer.AcquireBackbufferSlot(slot);
+                        if (dst_nv12) {
+                            ScaleAndLetterboxNV12(
+                                view.y_plane, view.y_stride,
+                                view.uv_plane, view.uv_stride,
+                                view.width, view.height,
+                                dst_nv12, out_w, out_h);
+                            auto pipe_t1 = std::chrono::steady_clock::now();
+                            uint32_t cur_pipe_us = static_cast<uint32_t>(
+                                std::chrono::duration_cast<std::chrono::microseconds>(pipe_t1 - pkt_t0).count());
+
+                            if (!latency_seeded) {
+                                ema_dec_us = cur_dec_us;
+                                ema_pipe_us = cur_pipe_us;
+                                latency_seeded = true;
+                            } else {
+                                ema_dec_us = (ema_dec_us * 3U + cur_dec_us) / 4U;
+                                ema_pipe_us = (ema_pipe_us * 3U + cur_pipe_us) / 4U;
+                            }
+
+                            if (!warned_high_latency && console_frames > 90 && ema_pipe_us > 17500U) {
+                                warned_high_latency = true;
+                                char lbuf[160] = {0};
+                                std::snprintf(
+                                    lbuf, sizeof(lbuf),
+                                    "解碼管線平均耗時 %.1f ms 超過 60fps 預算 (16.7 ms)，建議確認開啟 GPU D3D11VA 硬解或調降解析度上限。",
+                                    ema_pipe_us / 1000.0);
+                                std::cout << FormatHostDiagLine(
+                                                 DiagCode::E403_HighDecodeLatency, DiagSeverity::Warning, lbuf)
+                                          << "\n";
+                            }
+
+                            FrameTelemetryMeta meta{};
+                            meta.fps_x100 = latest_fps_x100;
+                            meta.decode_latency_us = ema_dec_us;
+                            meta.pipeline_latency_us = ema_pipe_us;
+                            meta.stream_flags = session_flags.load(std::memory_order_relaxed);
+                            meta.dropped_frames = decode_drops.load(std::memory_order_relaxed);
+
+                            producer.PublishBackbufferSlot(
+                                slot, out_w, out_h, view.pts_ns, view.width, view.height, latest_kbps, meta);
+                        }
+
+                        double elapsed = std::chrono::duration<double>(now - console_timer).count();
+                        if (elapsed >= 4.0) {
+                            uint64_t cbytes = pending_console_video_bytes.exchange(0, std::memory_order_relaxed);
+                            double fps = static_cast<double>(console_frames) / elapsed;
+                            double mbps = (static_cast<double>(cbytes) * 8.0) / (elapsed * 1e6);
+                            std::printf(
+                                "[Stream] %.1f fps | Bitrate: %.1f Mbps | Decode: %.2f ms (Total %.2f ms) | Output: %ux%u (Source %ux%u) | Audio pkts: %llu\n",
+                                fps, mbps, ema_dec_us / 1000.0, ema_pipe_us / 1000.0,
+                                out_w, out_h, last_src_w, last_src_h,
+                                static_cast<unsigned long long>(query_audio_pkt_count()));
+                            std::fflush(stdout);
+                            console_frames = 0;
+                            console_timer = now;
+                        }
+                    });
+
+                if (!dec_ok) {
+                    decode_drops.fetch_add(1U, std::memory_order_relaxed);
+                    ++consecutive_dec_failures;
+                    if (decoder.IsHardwareAccelerated() && consecutive_dec_failures >= 15U) {
+                        decoder.Shutdown();
+                        std::string fb_err;
+                        if (decoder.Initialize(false, &fb_err)) {
+                            consecutive_dec_failures = 0;
+                            uint32_t prev_f = session_flags.load(std::memory_order_relaxed);
+                            session_flags.store(prev_f & ~kStreamFlagHwAccelerated, std::memory_order_release);
+                            std::cout << FormatHostDiagLine(
+                                             DiagCode::E402_GpuFallbackToSoftware,
+                                             DiagSeverity::Warning,
+                                             "偵測到顯示卡 D3D11VA 硬體解碼連續異常，已自動熱切換至 CPU 軟體解碼維持輸出。")
+                                      << "\n";
+                        }
+                    }
+                } else if (emitted_frame) {
+                    consecutive_dec_failures = 0;
+                }
+            }
+        });
 
         auto on_audio_cb = [&](const AndroidPcmAudioPacket& apkt) {
             size_t stereo_frames = apkt.pcm_s16le.size() / kAudioBytesPerFrame;
@@ -1136,6 +1197,10 @@ int RunAndroidCaptureLoop(SharedCaptureProducer& producer, const HostOptions& op
         }
 
         session_done.store(true, std::memory_order_release);
+        decode_queue.Stop(true);
+        if (video_decode_worker.joinable()) {
+            video_decode_worker.join();
+        }
         if (session_watchdog.joinable()) {
             session_watchdog.join();
         }

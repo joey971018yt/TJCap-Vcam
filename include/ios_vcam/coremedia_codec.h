@@ -155,6 +155,15 @@ struct SampleBufferData {
     std::vector<uint32_t> sample_sizes;
 };
 
+// Zero-copy view into an incoming USB sbuf atom (sample_data points directly into the RX buffer)
+struct SampleBufferView {
+    CMTime pts;
+    uint32_t num_samples = 0;
+    bool has_format_description = false;
+    FormatDescription format_description;
+    std::span<const uint8_t> sample_data;
+};
+
 struct StringDictEntry;
 
 struct StringDict {
@@ -198,6 +207,7 @@ public:
 
     static std::optional<FormatDescription> ParseFormatDescription(std::span<const uint8_t> data);
     static std::optional<SampleBufferData> ParseSampleBuffer(std::span<const uint8_t> data, uint32_t media_type);
+    static std::optional<SampleBufferView> ParseSampleBufferView(std::span<const uint8_t> data, uint32_t media_type);
 
     // H.264 avcC / SPS / AVCC-to-AnnexB helpers
     static std::optional<AvcDecoderConfig> ParseAvcC(std::span<const uint8_t> data);

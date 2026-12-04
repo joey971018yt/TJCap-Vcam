@@ -37,21 +37,26 @@ void WriteBe64(std::vector<uint8_t>& out, uint64_t v) {
 }
 
 bool ContainsH264SpsNalu(std::span<const uint8_t> data) {
-    for (size_t i = 0; i + 4 < data.size(); ++i) {
-        if (data[i] == 0x00 && data[i + 1] == 0x00) {
-            size_t nal_idx = 0;
-            if (data[i + 2] == 0x01) {
-                nal_idx = i + 3;
-            } else if (data[i + 2] == 0x00 && i + 4 < data.size() && data[i + 3] == 0x01) {
-                nal_idx = i + 4;
+    const uint8_t* p = data.data();
+    const uint8_t* const end = p + data.size();
+    while (p + 4 < end) {
+        const void* found = std::memchr(p, 0x00, static_cast<size_t>((end - 4) - p));
+        if (!found) {
+            return false;
+        }
+        p = static_cast<const uint8_t*>(found);
+        if (p[1] == 0x00) {
+            const uint8_t* nal = nullptr;
+            if (p[2] == 0x01) {
+                nal = p + 3;
+            } else if (p[2] == 0x00 && p + 4 < end && p[3] == 0x01) {
+                nal = p + 4;
             }
-            if (nal_idx > 0 && nal_idx < data.size()) {
-                uint8_t nal_type = data[nal_idx] & 0x1FU;
-                if (nal_type == 7U) {
-                    return true;
-                }
+            if (nal && nal < end && ((*nal & 0x1FU) == 7U)) {
+                return true;
             }
         }
+        ++p;
     }
     return false;
 }
@@ -223,7 +228,7 @@ bool ScrcpyVideoStreamParser::FeedBytes(std::span<const uint8_t> chunk, std::str
 
             ++frames_parsed_;
             if (on_video_packet_) {
-                on_video_packet_(pkt);
+                on_video_packet_(std::move(pkt));
             }
             continue;
         }
@@ -514,7 +519,7 @@ bool TJCapAoaStreamParser::FeedUsbBulkBytes(std::span<const uint8_t> chunk, std:
 
                     ++video_frames_;
                     if (on_video_) {
-                        on_video_(vpkt);
+                        on_video_(std::move(vpkt));
                     }
                     break;
                 }

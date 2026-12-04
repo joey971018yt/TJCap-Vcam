@@ -1,4 +1,5 @@
 #include "ios_vcam/adb_stream_session.h"
+#include "ios_vcam/mmcss_guard.h"
 
 #include <algorithm>
 #include <chrono>
@@ -541,6 +542,7 @@ bool AdbStreamSession::RunStreamLoop(
 
     if (impl_->audio_sock != INVALID_SOCKET) {
         audio_thr = std::thread([&]() {
+            ScopedMmcssPriority audio_mmcss(L"Pro Audio", THREAD_PRIORITY_ABOVE_NORMAL);
             ScrcpyAudioStreamParser aparser(
                 [&](bool is_err) {
                     if (on_audio_disabled) {

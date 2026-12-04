@@ -795,7 +795,9 @@ void VideoOutputPin::PushLoop() {
     uint64_t last_live_seq = 0;
 
     uint64_t frame_num = 0;
-    auto next_deadline = std::chrono::steady_clock::now();
+    auto last_push = std::chrono::steady_clock::now();
+    auto next_deadline = last_push;
+    const auto min_live_interval = (frame_interval * 3) / 5;  // ~10ms @ 60fps prevents back-to-back bursts
 
     while (streaming_.load(std::memory_order_relaxed)) {
         IMediaSample* sample = nullptr;
@@ -804,6 +806,8 @@ void VideoOutputPin::PushLoop() {
             break;
         }
 
+        SharedCaptureConsumer::VideoReadStatus read_status =
+            SharedCaptureConsumer::VideoReadStatus::NoLiveProducer;
         BYTE* dst_ptr = nullptr;
         if (SUCCEEDED(sample->GetPointer(&dst_ptr)) && dst_ptr &&
             static_cast<size_t>(sample->GetSize()) >= out_bytes) {
@@ -811,7 +815,7 @@ void VideoOutputPin::PushLoop() {
                 shm_consumer.Open(kDefaultShmName);
             }
 
-            auto read_status = shm_consumer.VisitLatestNV12Frame(
+            read_status = shm_consumer.VisitLatestNV12Frame(
                 last_live_seq,
                 has_cached_converted,
                 [&](const uint8_t* nv12_data, uint32_t shm_w, uint32_t shm_h, uint64_t, uint64_t) {
@@ -883,12 +887,39 @@ void VideoOutputPin::PushLoop() {
         }
 
         ++frame_num;
-        next_deadline += frame_interval;
-        auto now = std::chrono::steady_clock::now();
-        if (next_deadline < now) {
-            next_deadline = now;
+        if (read_status != SharedCaptureConsumer::VideoReadStatus::NoLiveProducer) {
+            auto now = std::chrono::steady_clock::now();
+            const auto min_next = last_push + min_live_interval;
+            if (now < min_next) {
+                std::this_thread::sleep_until(min_next);
+                now = std::chrono::steady_clock::now();
+            }
+            next_deadline = last_push + frame_interval;
+            if (next_deadline > now && streaming_.load(std::memory_order_relaxed)) {
+                uint32_t rem_ms = static_cast<uint32_t>(
+                    std::chrono::duration_cast<std::chrono::milliseconds>(next_deadline - now).count());
+                bool got_new = false;
+                if (rem_ms > 0) {
+                    got_new = shm_consumer.WaitForNewVideoFrame(
+                        last_live_seq, rem_ms, FrameWaitChannel::DShow);
+                }
+                if (!got_new && streaming_.load(std::memory_order_relaxed)) {
+                    now = std::chrono::steady_clock::now();
+                    if (now < next_deadline) {
+                        std::this_thread::sleep_until(next_deadline);
+                    }
+                }
+            }
+            last_push = std::chrono::steady_clock::now();
         } else {
-            std::this_thread::sleep_until(next_deadline);
+            next_deadline += frame_interval;
+            auto now = std::chrono::steady_clock::now();
+            if (next_deadline < now) {
+                next_deadline = now;
+            } else {
+                std::this_thread::sleep_until(next_deadline);
+            }
+            last_push = std::chrono::steady_clock::now();
         }
     }
 

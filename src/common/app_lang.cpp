@@ -23,6 +23,18 @@ std::string ToLowerAscii(std::string_view sv) {
 
 }  // namespace
 
+const char* PlatformModeToConfigValue(DevicePlatformMode mode) {
+    return (mode == DevicePlatformMode::Android) ? "android" : "ios";
+}
+
+DevicePlatformMode ParsePlatformModeValue(std::string_view value) {
+    std::string low = ToLowerAscii(value);
+    if (low == "android" || low == "adb" || low == "aoa") {
+        return DevicePlatformMode::Android;
+    }
+    return DevicePlatformMode::Ios;
+}
+
 const char* LanguagePrefToConfigValue(AppLanguagePref pref) {
     switch (pref) {
         case AppLanguagePref::ZhTW:
@@ -57,11 +69,13 @@ AppLanguage ResolveEffectiveLanguage(AppLanguagePref pref, uint16_t windows_lang
 
 #ifdef _WIN32
 namespace {
-constexpr const wchar_t* kSettingsRegSubkey = L"Software\\TJCapForiOS";
-constexpr const wchar_t* kLegacySettingsRegSubkey = L"Software\\JCastForiOS";
+constexpr const wchar_t* kSettingsRegSubkey = L"Software\\TJCap";
+constexpr const wchar_t* kLegacyIosRegSubkey = L"Software\\TJCapForiOS";
+constexpr const wchar_t* kLegacyJCastRegSubkey = L"Software\\JCastForiOS";
 constexpr const wchar_t* kLanguageRegValue = L"Language";
+constexpr const wchar_t* kPlatformRegValue = L"PlatformMode";
 
-bool TryReadLanguagePrefFromKey(const wchar_t* subkey, AppLanguagePref& out_pref) {
+bool TryReadAsciiRegValue(const wchar_t* subkey, const wchar_t* val_name, std::string& out_ascii) {
     HKEY key = nullptr;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, subkey, 0, KEY_READ, &key) != ERROR_SUCCESS) {
         return false;
@@ -70,36 +84,23 @@ bool TryReadLanguagePrefFromKey(const wchar_t* subkey, AppLanguagePref& out_pref
     DWORD cb = sizeof(buf) - sizeof(wchar_t);
     DWORD type = 0;
     bool found = false;
-    if (RegQueryValueExW(key, kLanguageRegValue, nullptr, &type, reinterpret_cast<BYTE*>(buf), &cb) == ERROR_SUCCESS &&
+    if (RegQueryValueExW(key, val_name, nullptr, &type, reinterpret_cast<BYTE*>(buf), &cb) == ERROR_SUCCESS &&
         type == REG_SZ) {
-        std::string ascii;
+        out_ascii.clear();
         for (size_t i = 0; i < 63 && buf[i] != L'\0'; ++i) {
-            if (buf[i] < 128) ascii.push_back(static_cast<char>(buf[i]));
+            if (buf[i] < 128) out_ascii.push_back(static_cast<char>(buf[i]));
         }
-        out_pref = ParseLanguagePrefValue(ascii);
         found = true;
     }
     RegCloseKey(key);
     return found;
 }
-}  // namespace
 
-AppLanguagePref LoadSavedLanguagePref() {
-    AppLanguagePref pref = AppLanguagePref::Auto;
-    if (TryReadLanguagePrefFromKey(kSettingsRegSubkey, pref)) {
-        return pref;
-    }
-    if (TryReadLanguagePrefFromKey(kLegacySettingsRegSubkey, pref)) {
-        return pref;
-    }
-    return AppLanguagePref::Auto;
-}
-
-bool SaveLanguagePref(AppLanguagePref pref) {
+bool WriteAsciiRegValue(const wchar_t* subkey, const wchar_t* val_name, const char* val_u8) {
     HKEY key = nullptr;
     if (RegCreateKeyExW(
             HKEY_CURRENT_USER,
-            kSettingsRegSubkey,
+            subkey,
             0,
             nullptr,
             REG_OPTION_NON_VOLATILE,
@@ -109,7 +110,6 @@ bool SaveLanguagePref(AppLanguagePref pref) {
             nullptr) != ERROR_SUCCESS) {
         return false;
     }
-    const char* val_u8 = LanguagePrefToConfigValue(pref);
     std::wstring val_w;
     for (const char* p = val_u8; *p; ++p) {
         val_w.push_back(static_cast<wchar_t>(*p));
@@ -117,13 +117,40 @@ bool SaveLanguagePref(AppLanguagePref pref) {
     DWORD cb = static_cast<DWORD>((val_w.size() + 1) * sizeof(wchar_t));
     LONG rc = RegSetValueExW(
         key,
-        kLanguageRegValue,
+        val_name,
         0,
         REG_SZ,
         reinterpret_cast<const BYTE*>(val_w.c_str()),
         cb);
     RegCloseKey(key);
     return rc == ERROR_SUCCESS;
+}
+}  // namespace
+
+AppLanguagePref LoadSavedLanguagePref() {
+    std::string ascii;
+    if (TryReadAsciiRegValue(kSettingsRegSubkey, kLanguageRegValue, ascii) ||
+        TryReadAsciiRegValue(kLegacyIosRegSubkey, kLanguageRegValue, ascii) ||
+        TryReadAsciiRegValue(kLegacyJCastRegSubkey, kLanguageRegValue, ascii)) {
+        return ParseLanguagePrefValue(ascii);
+    }
+    return AppLanguagePref::Auto;
+}
+
+bool SaveLanguagePref(AppLanguagePref pref) {
+    return WriteAsciiRegValue(kSettingsRegSubkey, kLanguageRegValue, LanguagePrefToConfigValue(pref));
+}
+
+DevicePlatformMode LoadSavedPlatformMode() {
+    std::string ascii;
+    if (TryReadAsciiRegValue(kSettingsRegSubkey, kPlatformRegValue, ascii)) {
+        return ParsePlatformModeValue(ascii);
+    }
+    return DevicePlatformMode::Ios;
+}
+
+bool SavePlatformMode(DevicePlatformMode mode) {
+    return WriteAsciiRegValue(kSettingsRegSubkey, kPlatformRegValue, PlatformModeToConfigValue(mode));
 }
 
 AppLanguage DetectSystemDefaultLanguage() {

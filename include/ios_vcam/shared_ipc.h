@@ -79,13 +79,14 @@ inline constexpr const char* kDefaultShmName = "IosUsbVcamSharedMemV2";
 inline constexpr uint32_t kStreamFlagHwAccelerated = 1U << 0;
 inline constexpr uint32_t kStreamFlagMockSource    = 1U << 1;
 inline constexpr uint32_t kStreamFlagAdaptiveRes   = 1U << 2;
+inline constexpr uint32_t kStreamFlagHighRefresh   = 1U << 3;
 // Bits 8..11 encode static_cast<uint32_t>(UsbLinkSpeed) & 0xFU
 
 enum class StreamHealthGrade : uint8_t {
     Idle = 0,           // Capture host not running
-    WaitingStream = 1,  // Host running, waiting for iPhone/iPad frames
+    WaitingStream = 1,  // Host running, waiting for iOS/Android frames
     Excellent = 2,      // Smooth low-latency streaming
-    StaticVfr = 3,      // Normal iOS VFR power-saving on untouched static screen
+    StaticVfr = 3,      // Normal mobile VFR power-saving on untouched static screen
     Warning = 4,        // High decode latency (>14ms) or bandwidth/frame drop bottleneck
 };
 
@@ -122,6 +123,7 @@ struct StreamHealthSnapshot {
     bool hw_accelerated = false;
     bool mock_source = false;
     bool adaptive_res = false;
+    bool high_refresh = false;
     uint8_t usb_speed_code = 0;
 };
 

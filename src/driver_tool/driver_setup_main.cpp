@@ -1,4 +1,5 @@
 #include "ios_vcam/dshow_guids.h"
+#include "ios_vcam/usb_android_probe.h"
 #include "ios_vcam/usb_ios_transport.h"
 
 #include <algorithm>
@@ -464,8 +465,180 @@ bool ManageDirectShowDll(const std::filesystem::path& dll_path, bool register_se
         return false;
     }
     std::cout << "[DirectShow] " << (register_server ? "Registered" : "Unregistered")
-              << " Video & Audio virtual capture cards (" << WideToUtf8(dll_path.filename().wstring()) << ").\n";
+              << " 'TJCap (Video)' & 'TJCap (Audio)' (" << WideToUtf8(dll_path.filename().wstring()) << ").\n";
     return true;
+}
+
+void UnblockRuntimeFiles(const std::filesystem::path& base_dir) {
+    const wchar_t* kRelFiles[] = {
+        L"TJCap.exe",
+        L"ios_vcam_gui.exe",
+        L"ios_vcam_dshow.dll",
+        L"ios_vcam_host.exe",
+        L"ios_vcam_driver_setup.exe",
+        L"ios_vcam_tests.exe",
+        L"libusb-1.0.dll",
+        L"drivers\\libusb0.sys",
+        L"drivers\\libusb0.dll",
+        L"runtime\\adb.exe",
+        L"runtime\\AdbWinApi.dll",
+        L"runtime\\AdbWinUsbApi.dll",
+        L"runtime\\tjcap-server.jar",
+        L"companion\\TJCap-Companion-v1.0.0.apk",
+    };
+    for (const wchar_t* rel : kRelFiles) {
+        std::wstring ads = (base_dir / rel).wstring() + L":Zone.Identifier";
+        DeleteFileW(ads.c_str());
+    }
+}
+
+void RunQuietAdbAction(const std::filesystem::path& adb_exe, const std::wstring& arg) {
+    std::error_code ec;
+    if (!std::filesystem::exists(adb_exe, ec)) return;
+
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+
+    std::wstring cmd = L"\"" + adb_exe.wstring() + L"\" " + arg;
+    std::vector<wchar_t> cmd_buf(cmd.begin(), cmd.end());
+    cmd_buf.push_back(L'\0');
+
+    std::wstring work_dir = adb_exe.parent_path().wstring();
+    PROCESS_INFORMATION pi{};
+    if (CreateProcessW(
+            adb_exe.c_str(),
+            cmd_buf.data(),
+            nullptr,
+            nullptr,
+            FALSE,
+            CREATE_NO_WINDOW,
+            nullptr,
+            work_dir.empty() ? nullptr : work_dir.c_str(),
+            &si,
+            &pi)) {
+        WaitForSingleObject(pi.hProcess, 3500U);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+}
+
+// Safely sweeps non-Apple USB nodes (including phantom/unplugged nodes) for stale libusb0 UpperFilters
+// left by legacy Android v1.0.0/v1.0.1 tools. NEVER touches Apple iOS parent nodes and NEVER calls
+// RestartUsbDeviceNode so onboard Wi-Fi/BT/hubs/HID peripherals stay completely unaffected.
+int SweepStaleNonAppleLibUsb0Filters() {
+    int removed = 0;
+    HDEVINFO usb_set = SetupDiGetClassDevsW(nullptr, L"USB", nullptr, DIGCF_ALLCLASSES);
+    if (usb_set == INVALID_HANDLE_VALUE) return 0;
+
+    SP_DEVINFO_DATA dev_data{};
+    dev_data.cbSize = sizeof(dev_data);
+    for (DWORD idx = 0; SetupDiEnumDeviceInfo(usb_set, idx, &dev_data); ++idx) {
+        BYTE hwid_buf[2048] = {0};
+        DWORD reg_type = 0, req_size = 0;
+        if (SetupDiGetDeviceRegistryPropertyW(
+                usb_set, &dev_data, SPDRP_HARDWAREID, &reg_type, hwid_buf, sizeof(hwid_buf), &req_size)) {
+            bool is_apple_ios = false;
+            for (const auto& id : ParseMultiSz(hwid_buf, req_size)) {
+                if (ios_vcam::IsAppleIosParentHardwareId(WideToUtf8(id))) {
+                    is_apple_ios = true;
+                    break;
+                }
+            }
+            if (is_apple_ios) continue;
+        }
+
+        BYTE filt_buf[2048] = {0};
+        DWORD filt_size = 0;
+        if (!SetupDiGetDeviceRegistryPropertyW(
+                usb_set, &dev_data, SPDRP_UPPERFILTERS, &reg_type, filt_buf, sizeof(filt_buf), &filt_size)) {
+            continue;
+        }
+        auto filters = ParseMultiSz(filt_buf, filt_size);
+        size_t before = filters.size();
+        filters.erase(
+            std::remove_if(
+                filters.begin(),
+                filters.end(),
+                [](const std::wstring& f) { return ToLowerWide(f) == L"libusb0"; }),
+            filters.end());
+        if (filters.size() == before) continue;
+
+        if (WriteUpperFiltersProperty(usb_set, dev_data, filters)) {
+            ++removed;
+        }
+    }
+    SetupDiDestroyDeviceInfoList(usb_set);
+    return removed;
+}
+
+// Strict opt-in Android AOA filter attachment: ONLY invoked with --enable-aoa-filter.
+int AttachStrictOptInAoaUpperFilters() {
+    HDEVINFO dev_info = SetupDiGetClassDevsW(nullptr, L"USB", nullptr, DIGCF_ALLCLASSES | DIGCF_PRESENT);
+    if (dev_info == INVALID_HANDLE_VALUE) return 0;
+
+    int attached = 0;
+    SP_DEVINFO_DATA dev_data{};
+    dev_data.cbSize = sizeof(dev_data);
+    for (DWORD idx = 0; SetupDiEnumDeviceInfo(dev_info, idx, &dev_data); ++idx) {
+        BYTE hwid_buf[2048] = {0};
+        DWORD reg_type = 0, req_size = 0;
+        if (!SetupDiGetDeviceRegistryPropertyW(
+                dev_info, &dev_data, SPDRP_HARDWAREID, &reg_type, hwid_buf, sizeof(hwid_buf), &req_size)) {
+            continue;
+        }
+        auto hwids = ParseMultiSz(hwid_buf, req_size);
+
+        BYTE compat_buf[2048] = {0};
+        DWORD compat_size = 0;
+        std::vector<std::wstring> compats;
+        if (SetupDiGetDeviceRegistryPropertyW(
+                dev_info, &dev_data, SPDRP_COMPATIBLEIDS, &reg_type, compat_buf, sizeof(compat_buf), &compat_size)) {
+            compats = ParseMultiSz(compat_buf, compat_size);
+        }
+
+        wchar_t svc_buf[128] = {0};
+        SetupDiGetDeviceRegistryPropertyW(
+            dev_info, &dev_data, SPDRP_SERVICE, nullptr,
+            reinterpret_cast<BYTE*>(svc_buf), sizeof(svc_buf) - sizeof(wchar_t), nullptr);
+
+        wchar_t cls_buf[128] = {0};
+        SetupDiGetDeviceRegistryPropertyW(
+            dev_info, &dev_data, SPDRP_CLASS, nullptr,
+            reinterpret_cast<BYTE*>(cls_buf), sizeof(cls_buf) - sizeof(wchar_t), nullptr);
+
+        if (!ios_vcam::IsStrictAoaCandidateUsbNode(hwids, compats, svc_buf, cls_buf)) {
+            continue;
+        }
+
+        BYTE filt_buf[1024] = {0};
+        DWORD filt_size = 0;
+        std::vector<std::wstring> filters;
+        if (SetupDiGetDeviceRegistryPropertyW(
+                dev_info, &dev_data, SPDRP_UPPERFILTERS, &reg_type, filt_buf, sizeof(filt_buf), &filt_size)) {
+            filters = ParseMultiSz(filt_buf, filt_size);
+        }
+        bool has_libusb0 = false;
+        for (const auto& f : filters) {
+            if (ToLowerWide(f) == L"libusb0") {
+                has_libusb0 = true;
+                break;
+            }
+        }
+        if (!has_libusb0) {
+            filters.push_back(L"libusb0");
+            if (WriteUpperFiltersProperty(dev_info, dev_data, filters)) {
+                std::cout << "[AOA Driver] Attached opt-in UpperFilter=libusb0 to verified Android phone node.\n";
+                RestartUsbDeviceNode(dev_info, dev_data);
+                ++attached;
+            }
+        } else {
+            ++attached;
+        }
+    }
+    SetupDiDestroyDeviceInfoList(dev_info);
+    return attached;
 }
 #endif
 
@@ -479,6 +652,7 @@ int main(int argc, char** argv) {
 
     bool do_install = true;
     bool do_uninstall = false;
+    bool enable_aoa_filter = false;
     bool status_only = false;
     std::filesystem::path base_dir = ExeDirectory();
 
@@ -490,15 +664,20 @@ int main(int argc, char** argv) {
         } else if (arg == "--install" || arg == "/i") {
             do_install = true;
             do_uninstall = false;
+        } else if (arg == "--enable-aoa-filter") {
+            enable_aoa_filter = true;
+            do_install = false;
+            do_uninstall = false;
         } else if (arg == "--status") {
             status_only = true;
         } else if (arg == "--help" || arg == "-h") {
             std::cout
-                << "TJCap for iOS — Safe Driver & DirectShow Setup (ios_vcam_driver_setup.exe)\n"
+                << "TJCap — Safe Driver, ADB & DirectShow Setup (ios_vcam_driver_setup.exe)\n"
                 << "Usage:\n"
-                << "  ios_vcam_driver_setup.exe --install     Register DirectShow DLL & attach libusb0 UpperFilter\n"
-                << "  ios_vcam_driver_setup.exe --uninstall   Remove libusb0 UpperFilter & unregister DirectShow DLL\n"
-                << "  ios_vcam_driver_setup.exe --status      Inspect Apple USB driver & filter status\n";
+                << "  ios_vcam_driver_setup.exe --install            Register TJCap DirectShow DLL, attach iOS libusb0 filter & refresh ADB\n"
+                << "  ios_vcam_driver_setup.exe --uninstall          Remove libusb0 UpperFilters, stop ADB & unregister DirectShow DLL\n"
+                << "  ios_vcam_driver_setup.exe --enable-aoa-filter  Opt-in: attach libusb0 UpperFilter ONLY to verified Android phone node\n"
+                << "  ios_vcam_driver_setup.exe --status             Inspect iOS & Android USB driver / ADB status\n";
             return 0;
         }
     }
@@ -507,6 +686,19 @@ int main(int argc, char** argv) {
         auto r = ConfigureAppleUpperFilters(false, true);
         if (r.matched_devices == 0) {
             std::cout << "[Status] No Apple iOS USB device currently plugged in.\n";
+        }
+        bool any_android = false;
+        bool adb_iface = false;
+        uint32_t android_prob = 0;
+        std::string adesc;
+        auto sp = ios_vcam::ProbeConnectedAndroidLinkSpeed(nullptr, &any_android, &adb_iface, &adesc, &android_prob);
+        if (!any_android) {
+            std::cout << "[Status] No Android USB device currently plugged in.\n";
+        } else {
+            std::cout << "[Status] Android USB Device: " << (adesc.empty() ? "Detected" : adesc)
+                      << " | Speed: " << ios_vcam::UsbLinkSpeedName(sp)
+                      << " | ADB Interface: " << (adb_iface ? "YES" : "NO")
+                      << (android_prob != 0 ? (" | CM_PROB=" + std::to_string(android_prob)) : "") << "\n";
         }
         return 0;
     }
@@ -519,19 +711,45 @@ int main(int argc, char** argv) {
 
     std::filesystem::path dshow_dll = base_dir / L"ios_vcam_dshow.dll";
     std::filesystem::path drivers_dir = base_dir / L"drivers";
+    std::filesystem::path adb_exe = ios_vcam::ResolveBundledAdbPath(base_dir);
+
+    if (enable_aoa_filter) {
+        std::cout << "=== Enabling Opt-In Android USB AOA Filter (Strict Phone Verification) ===\n";
+        UnblockRuntimeFiles(base_dir);
+        if (!InstallLibUsb0KernelService(drivers_dir)) {
+            std::cerr << "[AOA Driver] Failed to register libusb0 kernel service.\n";
+            return 1;
+        }
+        int attached = AttachStrictOptInAoaUpperFilters();
+        if (attached <= 0) {
+            std::cerr << "[AOA Driver] No verified Android smartphone USB node is currently plugged in.\n";
+            return 3;
+        }
+        std::cout << "[AOA Driver] Opt-in AOA filter ready on " << attached << " verified Android node(s).\n";
+        return 0;
+    }
 
     if (do_install) {
-        std::cout << "=== Installing TJCap for iOS Virtual Capture Card ===\n";
+        std::cout << "=== Installing TJCap Virtual Capture Card (iOS & Android) ===\n";
+        UnblockRuntimeFiles(base_dir);
         bool dshow_ok = ManageDirectShowDll(dshow_dll, true);
+        int cleaned_non_apple = SweepStaleNonAppleLibUsb0Filters();
+        if (cleaned_non_apple > 0) {
+            std::cout << "[USB Cleanup] Removed stale libusb0 UpperFilters from " << cleaned_non_apple
+                      << " non-Apple USB node(s).\n";
+        }
         bool svc_ready = InstallLibUsb0KernelService(drivers_dir);
         FilterConfigResult r{};
         if (svc_ready) {
             r = ConfigureAppleUpperFilters(true, false);
             if (r.matched_devices == 0) {
                 std::cout << "[Notice] No iPhone/iPad currently plugged in via USB. "
-                             "Plug in your unlocked iPhone and re-run to attach the UpperFilter to its USB node.\n";
+                             "Plug in your unlocked iOS device and re-run to attach the UpperFilter to its USB node.\n";
             }
         }
+        RunQuietAdbAction(adb_exe, L"kill-server");
+        RunQuietAdbAction(adb_exe, L"start-server");
+        std::cout << "[Setup] TJCap DirectShow virtual capture card & bundled ADB service ready.\n";
         if (!dshow_ok) return 1;
         if (r.rollback_devices > 0) return 2;
         if (r.conflict_devices > 0) return 3;
@@ -539,8 +757,14 @@ int main(int argc, char** argv) {
     }
 
     if (do_uninstall) {
-        std::cout << "=== Uninstalling TJCap for iOS Virtual Capture Card ===\n";
+        std::cout << "=== Uninstalling TJCap Virtual Capture Card ===\n";
         ConfigureAppleUpperFilters(false, false);
+        int cleaned_non_apple = SweepStaleNonAppleLibUsb0Filters();
+        if (cleaned_non_apple > 0) {
+            std::cout << "[USB Cleanup] Removed libusb0 UpperFilters from " << cleaned_non_apple
+                      << " non-Apple USB node(s).\n";
+        }
+        RunQuietAdbAction(adb_exe, L"kill-server");
         ManageDirectShowDll(dshow_dll, false);
         return 0;
     }

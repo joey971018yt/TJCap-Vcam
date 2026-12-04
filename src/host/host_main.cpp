@@ -1,12 +1,16 @@
+#include "ios_vcam/adb_stream_session.h"
 #include "ios_vcam/coremedia_codec.h"
 #include "ios_vcam/diagnostics.h"
 #include "ios_vcam/image_convert.h"
 #include "ios_vcam/mf_h264_decoder.h"
 #include "ios_vcam/qt_session.h"
 #include "ios_vcam/shared_ipc.h"
+#include "ios_vcam/usb_android_probe.h"
+#include "ios_vcam/usb_aoa_session.h"
 #include "ios_vcam/usb_ios_transport.h"
 #include "ios_vcam/wasapi_renderer.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -15,6 +19,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <iostream>
 #include <numeric>
 #include <string>
@@ -24,6 +29,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <mmsystem.h>
+#include <shellapi.h>
 #endif
 
 namespace {
@@ -40,11 +46,39 @@ BOOL WINAPI ConsoleCtrlHandler(DWORD ctrl_type) {
     }
     return FALSE;
 }
+
+std::filesystem::path HostExeDir() {
+    wchar_t buf[MAX_PATH * 2] = {0};
+    GetModuleFileNameW(nullptr, buf, MAX_PATH * 2 - 1);
+    return std::filesystem::path(buf).parent_path();
+}
+
+std::string WideArgToUtf8(const wchar_t* wstr) {
+    if (!wstr || !*wstr) {
+        return {};
+    }
+    int len = WideCharToMultiByte(CP_UTF8, 0, wstr, -1, nullptr, 0, nullptr, nullptr);
+    if (len <= 1) {
+        return {};
+    }
+    std::string out(static_cast<size_t>(len - 1), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wstr, -1, out.data(), len, nullptr, nullptr);
+    return out;
+}
 #else
 void SignalHandler(int) {
     g_stop_flag.store(true, std::memory_order_release);
 }
+
+std::filesystem::path HostExeDir() {
+    return std::filesystem::current_path();
+}
 #endif
+
+enum class CapturePlatform {
+    Ios,
+    Android,
+};
 
 enum class ResolutionMode {
     NativeAdaptive,  // Device-native aspect ratio clamped to session max_dim (zero black bars)
@@ -53,52 +87,84 @@ enum class ResolutionMode {
     Fixed720p,       // Fixed 1280x720  (16:9 HD)  letterboxed canvas
 };
 
+enum class AndroidConnectionMode {
+    AdbZeroApk,       // Default: USB Debugging (ADB + app_process, zero APK)
+    UsbAoaCompanion,  // Fallback: No USB Debugging (TJCap Companion APK + MediaProjection + USB AOA)
+    SmartAuto,        // Auto: Prefer ADB if USB Debugging active, else switch to USB AOA Companion
+};
+
 struct HostOptions {
+    CapturePlatform platform = CapturePlatform::Ios;
     bool mock_mode = false;
-    bool clean_status_bar = false;
+    bool clean_status_bar = false;  // iOS status bar mode
+    bool lock_orientation = true;   // Android orientation lock
     bool prefer_hw_decode = true;
+    bool enable_device_audio = true;
+    AdbAudioCaptureMode adb_audio_mode = AdbAudioCaptureMode::MutePhoneSmartPlayback;
     bool enable_audio_route = true;
     bool list_audio_only = false;
+    AndroidConnectionMode android_conn = AndroidConnectionMode::AdbZeroApk;
     ResolutionMode res_mode = ResolutionMode::NativeAdaptive;
     uint32_t explicit_max_dim = 0;  // 0 = determine once from USB port speed before session starts
-    std::string preferred_udid;
+    uint32_t max_fps = 60U;         // Android target FPS (60 / 90 / 120)
+    uint32_t explicit_bitrate_mbps = 0;
+    std::string preferred_serial;
     std::string audio_out_match;
     std::string stop_event_name;
 };
 
 void PrintUsage() {
     std::cout
-        << "TJCap for iOS — Core Capture Host (ios_vcam_host.exe)\n"
+        << "TJCap — Unified iOS & Android Core Capture Host (ios_vcam_host.exe)\n"
         << "Usage: ios_vcam_host.exe [options]\n\n"
-        << "Options:\n"
-        << "  --res <mode>           Resolution & aspect mode (default: native):\n"
-        << "                           native     : Device-native aspect ratio (zero black bars)\n"
-        << "                           native1080 : 1080p-capped device-native aspect ratio\n"
-        << "                           1440p      : Fixed 2560x1440 (2K 16:9) letterboxed canvas\n"
-        << "                           1080p      : Fixed 1920x1080 (FHD 16:9) letterboxed canvas\n"
-        << "                           720p       : Fixed 1280x720  (HD 16:9) letterboxed canvas\n"
-        << "  --max-dim <px>         Lock max transmission long-edge (960 / 1280 / 1920 / 2560 / 3840)\n"
-        << "  --mock                 Run self-test pipeline (color bars + 48kHz stereo tone)\n"
-        << "  --mode <valeria|clean> Status bar mode: 'valeria' (9:41 clean bar, default) or 'clean' (real bar)\n"
-        << "  --udid <serial>        Connect to a specific iPhone/iPad serial/UDID substring\n"
-        << "  --audio-out <name>     Route 48kHz audio via WASAPI to endpoint matching <name>\n"
-        << "  --no-audio-route       Disable automatic WASAPI virtual cable audio routing\n"
-        << "  --list-audio           List active Windows audio playback endpoints and exit\n"
-        << "  --sw-decode            Force CPU H.264 decoding instead of D3D11VA hardware acceleration\n"
-        << "  --stop-event <name>    Win32 named event for graceful GUI stop signaling\n"
-        << "  --help                 Show this help message\n";
+        << "General Options:\n"
+        << "  --platform <ios|android>  Target mobile platform (default: ios)\n"
+        << "  --res <mode>              Resolution & aspect mode (native / native1080 / 1440p / 1080p / 720p)\n"
+        << "  --max-dim <px>            Lock max transmission long-edge (960 / 1280 / 1920 / 2560 / 3840)\n"
+        << "  --mock                    Run self-test pipeline (color bars + 48kHz stereo tone)\n"
+        << "  --audio-out <name|id>     Route 48kHz audio via WASAPI (__default__, <name>, or id:<guid>)\n"
+        << "  --no-audio-route          Disable WASAPI PC audio monitoring/routing\n"
+        << "  --list-audio              List active Windows audio playback endpoints and exit\n"
+        << "  --sw-decode               Force CPU H.264 decoding instead of D3D11VA hardware acceleration\n"
+        << "  --stop-event <name>       Win32 named event for graceful GUI stop signaling\n"
+        << "\niOS Options:\n"
+        << "  --mode <valeria|clean>    Status bar mode: 'valeria' (9:41 clean bar) or 'clean' (real bar)\n"
+        << "  --udid <serial>           Connect to a specific iPhone/iPad serial/UDID substring\n"
+        << "\nAndroid Options:\n"
+        << "  --conn <adb|aoa|auto>     Transport mode: adb (default), aoa (Companion APK), or auto\n"
+        << "  --fps <60|90|120>         Target maximum frame rate (default: 60)\n"
+        << "  --orient <lock|auto>      Orientation policy: 'lock' (default) or 'auto'\n"
+        << "  --bitrate-mbps <mbps>     Explicit H.264 target bitrate in Mbps\n"
+        << "  --serial <id>             Connect to a specific Android device serial substring\n"
+        << "  --mute-phone-audio        PC/OBS audio only, auto-mute phone speaker (Android 13+ smart playback)\n"
+        << "  --mute-phone-audio-output PC/OBS audio only via REMOTE_SUBMIX output (compatibility fallback)\n"
+        << "  --phone-audio-dup         Keep audio playing on both phone speaker and PC/OBS (Android 13+)\n"
+        << "  --no-device-audio         Disable Android audio capture completely (video-only stream)\n"
+        << "  --help                    Show this help message\n";
 }
 
-bool ParseArgs(int argc, char** argv, HostOptions& opts) {
-    for (int i = 1; i < argc; ++i) {
-        std::string arg = argv[i];
+bool ParseArgs(const std::vector<std::string>& args, HostOptions& opts) {
+    for (size_t i = 1; i < args.size(); ++i) {
+        const std::string& arg = args[i];
         if (arg == "--help" || arg == "-h") {
             PrintUsage();
             return false;
+        } else if (arg == "--platform" && i + 1 < args.size()) {
+            const std::string& p = args[++i];
+            opts.platform = (p == "android") ? CapturePlatform::Android : CapturePlatform::Ios;
         } else if (arg == "--mock") {
             opts.mock_mode = true;
-        } else if (arg == "--res" && i + 1 < argc) {
-            std::string r = argv[++i];
+        } else if (arg == "--conn" && i + 1 < args.size()) {
+            const std::string& c = args[++i];
+            if (c == "aoa" || c == "companion") {
+                opts.android_conn = AndroidConnectionMode::UsbAoaCompanion;
+            } else if (c == "auto") {
+                opts.android_conn = AndroidConnectionMode::SmartAuto;
+            } else {
+                opts.android_conn = AndroidConnectionMode::AdbZeroApk;
+            }
+        } else if (arg == "--res" && i + 1 < args.size()) {
+            const std::string& r = args[++i];
             if (r == "native1080") {
                 opts.res_mode = ResolutionMode::NativeAdaptive;
                 if (opts.explicit_max_dim == 0) opts.explicit_max_dim = 1920U;
@@ -111,26 +177,44 @@ bool ParseArgs(int argc, char** argv, HostOptions& opts) {
             } else {
                 opts.res_mode = ResolutionMode::NativeAdaptive;
             }
-        } else if (arg == "--max-dim" && i + 1 < argc) {
-            int v = std::atoi(argv[++i]);
-            if (v >= 320 && v <= 3840) {
-                opts.explicit_max_dim = static_cast<uint32_t>(v);
-            }
-        } else if (arg == "--mode" && i + 1 < argc) {
-            std::string m = argv[++i];
+        } else if (arg == "--max-dim" && i + 1 < args.size()) {
+            int v = std::atoi(args[++i].c_str());
+            if (v >= 320 && v <= 3840) opts.explicit_max_dim = static_cast<uint32_t>(v);
+        } else if (arg == "--fps" && i + 1 < args.size()) {
+            int f = std::atoi(args[++i].c_str());
+            if (f >= 30 && f <= 144) opts.max_fps = static_cast<uint32_t>(f);
+        } else if (arg == "--orient" && i + 1 < args.size()) {
+            const std::string& o = args[++i];
+            opts.lock_orientation = (o != "auto" && o != "unlocked");
+        } else if (arg == "--bitrate-mbps" && i + 1 < args.size()) {
+            int b = std::atoi(args[++i].c_str());
+            if (b >= 2 && b <= 80) opts.explicit_bitrate_mbps = static_cast<uint32_t>(b);
+        } else if (arg == "--mode" && i + 1 < args.size()) {
+            const std::string& m = args[++i];
             opts.clean_status_bar = (m == "clean" || m == "native");
-        } else if (arg == "--udid" && i + 1 < argc) {
-            opts.preferred_udid = argv[++i];
-        } else if (arg == "--audio-out" && i + 1 < argc) {
-            opts.audio_out_match = argv[++i];
+        } else if ((arg == "--udid" || arg == "--serial") && i + 1 < args.size()) {
+            opts.preferred_serial = args[++i];
+        } else if (arg == "--mute-phone-audio") {
+            opts.enable_device_audio = true;
+            opts.adb_audio_mode = AdbAudioCaptureMode::MutePhoneSmartPlayback;
+        } else if (arg == "--mute-phone-audio-output") {
+            opts.enable_device_audio = true;
+            opts.adb_audio_mode = AdbAudioCaptureMode::MutePhoneDirectOutput;
+        } else if (arg == "--phone-audio-dup") {
+            opts.enable_device_audio = true;
+            opts.adb_audio_mode = AdbAudioCaptureMode::PhoneAndPcDual;
+        } else if (arg == "--no-device-audio") {
+            opts.enable_device_audio = false;
+        } else if (arg == "--audio-out" && i + 1 < args.size()) {
+            opts.audio_out_match = args[++i];
         } else if (arg == "--no-audio-route") {
             opts.enable_audio_route = false;
         } else if (arg == "--list-audio") {
             opts.list_audio_only = true;
         } else if (arg == "--sw-decode") {
             opts.prefer_hw_decode = false;
-        } else if (arg == "--stop-event" && i + 1 < argc) {
-            opts.stop_event_name = argv[++i];
+        } else if (arg == "--stop-event" && i + 1 < args.size()) {
+            opts.stop_event_name = args[++i];
         }
     }
     return true;
@@ -150,7 +234,7 @@ int RunMockPipeline(SharedCaptureProducer& producer, const HostOptions& opts) {
 
     std::cout << "[Host] Starting --mock self-test generator (" << mock_w << "x" << mock_h
               << "@60fps NV12 + 48kHz Stereo LPCM)...\n"
-              << "[Host] Open OBS / Discord / Zoom and select 'TJCap for iOS (Video)'!\n"
+              << "[Host] Open OBS / Discord / Zoom and select 'TJCap (Video)'!\n"
               << "[Host] Press Ctrl+C to stop.\n";
 
     constexpr uint64_t kFrameIntervalNs = 16666667ULL;  // 60.00 fps
@@ -161,7 +245,7 @@ int RunMockPipeline(SharedCaptureProducer& producer, const HostOptions& opts) {
     double phase_l = 0.0;
     double phase_r = 0.0;
     constexpr double kTwoPi = 6.28318530717958647692;
-    constexpr uint64_t kMockSynthBytesPerFrame = 37500ULL;  // Simulated 18.0 Mbps @ 60fps test stream
+    constexpr uint64_t kMockSynthBytesPerFrame = 37500ULL;
     uint32_t ema_pipe_us = 450U;
 
     auto next_tick = std::chrono::steady_clock::now();
@@ -212,157 +296,13 @@ int RunMockPipeline(SharedCaptureProducer& producer, const HostOptions& opts) {
     return EXIT_SUCCESS;
 }
 
-}  // namespace
-
-int main(int argc, char** argv) {
-    std::setvbuf(stdout, nullptr, _IONBF, 0);
-    std::setvbuf(stderr, nullptr, _IONBF, 0);
-    std::cout << std::unitbuf;
-    std::cerr << std::unitbuf;
-
-#ifdef _WIN32
-    SetDllDirectoryW(L"");
-    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
-    SetConsoleOutputCP(CP_UTF8);
-    SetConsoleCtrlHandler(ConsoleCtrlHandler, TRUE);
-    timeBeginPeriod(1);
-#else
-    std::signal(SIGINT, SignalHandler);
-    std::signal(SIGTERM, SignalHandler);
-#endif
-
-    HostOptions opts;
-    if (!ParseArgs(argc, argv, opts)) {
-#ifdef _WIN32
-        timeEndPeriod(1);
-#endif
-        return EXIT_SUCCESS;
-    }
-
-#ifdef _WIN32
-    struct ScopedStopEventWatcher {
-        HANDLE stop_evt = nullptr;
-        HANDLE exit_evt = nullptr;
-        std::thread thr;
-        ~ScopedStopEventWatcher() {
-            if (exit_evt) SetEvent(exit_evt);
-            if (thr.joinable()) thr.join();
-            if (exit_evt) CloseHandle(exit_evt);
-            if (stop_evt) CloseHandle(stop_evt);
-        }
-    } stop_watcher;
-
-    if (!opts.stop_event_name.empty()) {
-        std::wstring wname(opts.stop_event_name.begin(), opts.stop_event_name.end());
-        stop_watcher.stop_evt = OpenEventW(SYNCHRONIZE, FALSE, wname.c_str());
-        if (stop_watcher.stop_evt) {
-            stop_watcher.exit_evt = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-            stop_watcher.thr = std::thread([hStop = stop_watcher.stop_evt, hExit = stop_watcher.exit_evt]() {
-                HANDLE handles[2] = {hStop, hExit};
-                DWORD rc = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
-                if (rc == WAIT_OBJECT_0) {
-                    g_stop_flag.store(true, std::memory_order_release);
-                }
-            });
-        }
-    }
-#endif
-
-    if (opts.list_audio_only) {
-        auto endpoints = WasapiAudioRouter::EnumerateRenderEndpoints();
-        std::cout << "Active Windows Audio Render Endpoints (" << endpoints.size() << "):\n";
-        for (const auto& ep : endpoints) {
-            std::cout << "  - " << ep.friendly_name_utf8 << "\n";
-        }
-#ifdef _WIN32
-        timeEndPeriod(1);
-#endif
-        return EXIT_SUCCESS;
-    }
-
-    SharedCaptureProducer producer;
-    if (!producer.Open(kDefaultShmName)) {
-        std::cerr << FormatHostDiagLine(
-                         DiagCode::E502_SharedMemInitFailed,
-                         DiagSeverity::Critical,
-                         "無法建立跨行程共享記憶體 (" + std::string(kDefaultShmName) + ")。")
-                  << "\n";
-#ifdef _WIN32
-        timeEndPeriod(1);
-#endif
-        return EXIT_FAILURE;
-    }
-
-    if (opts.res_mode == ResolutionMode::Fixed720p || (opts.explicit_max_dim > 0 && opts.explicit_max_dim <= 1280U)) {
-        producer.SetAdvertisedDimensions(1280, 720);
-    } else if (opts.res_mode == ResolutionMode::Fixed1080p ||
-               (opts.explicit_max_dim > 0 && opts.explicit_max_dim <= 1920U)) {
-        producer.SetAdvertisedDimensions(1920, 1080);
-    } else {
-        producer.SetAdvertisedDimensions(2560, 1440);
-    }
-
-    WasapiAudioRouter audio_router;
-    if (opts.enable_audio_route) {
-        if (audio_router.StartAutoRoute(kDefaultShmName, opts.audio_out_match)) {
-            std::cout << "[Audio] Low-latency WASAPI router active -> \""
-                      << audio_router.ActiveEndpointName() << "\"\n";
-        } else if (!opts.audio_out_match.empty()) {
-            std::cerr << "[Audio] Warning: No playback endpoint matched \"" << opts.audio_out_match << "\".\n";
-        } else {
-            std::cout << "[Audio] DirectShow 'TJCap for iOS (Audio)' active (48kHz LPCM).\n";
-        }
-    }
-
-    if (opts.mock_mode) {
-        int rc = RunMockPipeline(producer, opts);
-        audio_router.Stop();
-        producer.Close();
-#ifdef _WIN32
-        timeEndPeriod(1);
-#endif
-        return rc;
-    }
-
-#ifdef _WIN32
-    // Exclusive single-instance host lock: prevents two ios_vcam_host processes from fighting over
-    // the same iPhone USB interface (which would cause LIBUSB_ERROR_ACCESS/BUSY or port stalls).
-    struct ScopedHostLock {
-        HANDLE mtx = nullptr;
-        ~ScopedHostLock() {
-            if (mtx) {
-                ReleaseMutex(mtx);
-                CloseHandle(mtx);
-            }
-        }
-    } host_usb_lock;
-    host_usb_lock.mtx = CreateMutexW(nullptr, TRUE, L"Local\\TJCapForIos_UsbCaptureHostLock");
-    if (host_usb_lock.mtx && GetLastError() == ERROR_ALREADY_EXISTS) {
-        CloseHandle(host_usb_lock.mtx);
-        host_usb_lock.mtx = nullptr;
-        std::cerr << FormatHostDiagLine(
-                         DiagCode::E204_UsbInterfaceBusy,
-                         DiagSeverity::Error,
-                         "偵測到另一個 TJCap 擷取背景程序 (ios_vcam_host.exe) 正在使用 USB 接口，已阻止重複搶佔以避免接口衝突。")
-                  << "\n";
-        audio_router.Stop();
-        producer.Close();
-        timeEndPeriod(1);
-        return EXIT_FAILURE;
-    }
-#endif
-
+int RunIosCaptureLoop(SharedCaptureProducer& producer, const HostOptions& opts) {
     UsbIosTransport usb;
     std::string usb_err;
     if (!usb.Initialize(&usb_err)) {
         DiagCode ucode = ClassifyUsbOrTransportError(usb_err);
         if (ucode == DiagCode::None) ucode = DiagCode::E101_MissingCoreFiles;
         std::cerr << FormatHostDiagLine(ucode, DiagSeverity::Critical, usb_err) << "\n";
-        audio_router.Stop();
-        producer.Close();
-#ifdef _WIN32
-        timeEndPeriod(1);
-#endif
         return EXIT_FAILURE;
     }
 
@@ -383,7 +323,7 @@ int main(int argc, char** argv) {
         producer.TouchHeartbeat(false);
 
         UsbTransportConfig ucfg;
-        ucfg.preferred_udid = opts.preferred_udid;
+        ucfg.preferred_udid = opts.preferred_serial;
         ucfg.on_status_log = [&producer](std::string_view msg) {
             producer.TouchHeartbeat(false);
             std::cout << msg << "\n";
@@ -415,7 +355,6 @@ int main(int argc, char** argv) {
         }
         last_open_diag = DiagCode::None;
 
-        // Determine maximum resolution ceiling ONCE at session start (never auto-modified during streaming!)
         const UsbLinkSpeed conn_speed = usb.ConnectedLinkSpeed();
         const uint32_t locked_max_dim =
             (opts.explicit_max_dim > 0)
@@ -438,11 +377,6 @@ int main(int argc, char** argv) {
                 std::cerr << FormatHostDiagLine(DiagCode::E401_DecoderInitFailed, DiagSeverity::Critical, dec_err)
                           << "\n";
                 usb.CloseAndRestoreUsbMux();
-                audio_router.Stop();
-                producer.Close();
-#ifdef _WIN32
-                timeEndPeriod(1);
-#endif
                 return EXIT_FAILURE;
             }
         }
@@ -562,14 +496,11 @@ int main(int argc, char** argv) {
                                                 ? (static_cast<double>(last_src_w) / static_cast<double>(last_src_h))
                                                 : 1.777;
                             std::printf(
-                                "[Video] Device native resolution: %ux%u (ratio %.2f:1, %u:%u) -> Output %ux%u\n",
-                                last_src_w,
-                                last_src_h,
-                                aspect,
+                                "[Video] iOS native resolution: %ux%u (ratio %.2f:1, %u:%u) -> Output %ux%u\n",
+                                last_src_w, last_src_h, aspect,
                                 g ? (last_src_w / g) : last_src_w,
                                 g ? (last_src_h / g) : last_src_h,
-                                out_w,
-                                out_h);
+                                out_w, out_h);
                             std::fflush(stdout);
                         }
 
@@ -591,15 +522,10 @@ int main(int argc, char** argv) {
                         uint8_t* dst_nv12 = producer.AcquireBackbufferSlot(slot);
                         if (dst_nv12) {
                             ScaleAndLetterboxNV12(
-                                view.y_plane,
-                                view.y_stride,
-                                view.uv_plane,
-                                view.uv_stride,
-                                view.width,
-                                view.height,
-                                dst_nv12,
-                                out_w,
-                                out_h);
+                                view.y_plane, view.y_stride,
+                                view.uv_plane, view.uv_stride,
+                                view.width, view.height,
+                                dst_nv12, out_w, out_h);
                             auto pipe_t1 = std::chrono::steady_clock::now();
                             uint32_t cur_pipe_us = static_cast<uint32_t>(
                                 std::chrono::duration_cast<std::chrono::microseconds>(pipe_t1 - pkt_t0).count());
@@ -617,8 +543,7 @@ int main(int argc, char** argv) {
                                 warned_high_latency = true;
                                 char lbuf[160] = {0};
                                 std::snprintf(
-                                    lbuf,
-                                    sizeof(lbuf),
+                                    lbuf, sizeof(lbuf),
                                     "解碼管線平均耗時 %.1f ms 超過 60fps 預算 (16.7 ms)，建議確認開啟 GPU D3D11VA 硬解或調降解析度上限。",
                                     ema_pipe_us / 1000.0);
                                 std::cout << FormatHostDiagLine(
@@ -643,14 +568,8 @@ int main(int argc, char** argv) {
                             double mbps = (static_cast<double>(console_video_bytes) * 8.0) / (elapsed * 1e6);
                             std::printf(
                                 "[Stream] %.1f fps | Bitrate: %.1f Mbps | Decode: %.2f ms (Total %.2f ms) | Output: %ux%u (Source %ux%u) | Audio pkts: %llu\n",
-                                fps,
-                                mbps,
-                                ema_dec_us / 1000.0,
-                                ema_pipe_us / 1000.0,
-                                out_w,
-                                out_h,
-                                last_src_w,
-                                last_src_h,
+                                fps, mbps, ema_dec_us / 1000.0, ema_pipe_us / 1000.0,
+                                out_w, out_h, last_src_w, last_src_h,
                                 static_cast<unsigned long long>(session.AudioPacketsReceived()));
                             std::fflush(stdout);
                             console_frames = 0;
@@ -672,7 +591,7 @@ int main(int argc, char** argv) {
                             std::cout << FormatHostDiagLine(
                                              DiagCode::E402_GpuFallbackToSoftware,
                                              DiagSeverity::Warning,
-                                             "偵測到顯示卡 D3D11VA 硬體解碼連續異常，已自動熱切換至 CPU 軟體解碼維持直播不中斷！")
+                                             "偵測到顯示卡 D3D11VA 硬體解碼連續異常，已自動熱切換至 CPU 軟體解碼維持輸出。")
                                       << "\n";
                         }
                     }
@@ -728,10 +647,598 @@ int main(int argc, char** argv) {
     }
 
     std::cout << "[Host] Shutting down cleanly and restoring iPhone standard USBMux configuration.\n";
+    return EXIT_SUCCESS;
+}
+
+int RunAndroidCaptureLoop(SharedCaptureProducer& producer, const HostOptions& opts) {
+    std::filesystem::path base_dir = HostExeDir();
+    std::filesystem::path adb_exe = ResolveBundledAdbPath(base_dir);
+    std::filesystem::path server_jar = ResolveBundledServerJarPath(base_dir);
+
+    const char* conn_label = "ADB Zero-APK Direct";
+    if (opts.android_conn == AndroidConnectionMode::UsbAoaCompanion) {
+        conn_label = "USB AOA Companion APK (No USB Debugging)";
+    } else if (opts.android_conn == AndroidConnectionMode::SmartAuto) {
+        conn_label = "Smart Auto (ADB -> USB AOA Fallback)";
+    }
+
+    std::cout << "[Host] Waiting for Android device over USB-C (Transport: " << conn_label
+              << ", Target FPS: " << opts.max_fps << ")...\n";
+
+    DiagCode last_open_diag = DiagCode::None;
+
+    while (!g_stop_flag.load(std::memory_order_relaxed)) {
+        producer.TouchHeartbeat(false);
+
+        bool any_usb = false;
+        bool adb_iface = false;
+        uint32_t usb_prob = 0;
+        UsbLinkSpeed pre_speed = ProbeConnectedAndroidLinkSpeed(nullptr, &any_usb, &adb_iface, nullptr, &usb_prob);
+        if (usb_prob != 0 && last_open_diag != DiagCode::E205_UsbDriverBlockedOrCodeError) {
+            last_open_diag = DiagCode::E205_UsbDriverBlockedOrCodeError;
+            std::cout << FormatHostDiagLine(
+                             DiagCode::E205_UsbDriverBlockedOrCodeError,
+                             DiagSeverity::Error,
+                             "Windows 裝置管理員回報 Android USB 節點異常 (CM_PROB=" + std::to_string(usb_prob) +
+                                 ")，請點擊「修復驅動」清理舊版過濾層或更換 USB-C 線材改插主機板後方原生孔。")
+                      << "\n";
+        }
+
+        uint32_t locked_max_dim =
+            (opts.explicit_max_dim > 0)
+                ? opts.explicit_max_dim
+                : MaxSelectableDimForUsbSpeed(pre_speed);
+        if (opts.res_mode == ResolutionMode::Fixed1440p) {
+            locked_max_dim = std::min<uint32_t>(2560U, locked_max_dim);
+        } else if (opts.res_mode == ResolutionMode::Fixed1080p) {
+            locked_max_dim = std::min<uint32_t>(1920U, locked_max_dim);
+        } else if (opts.res_mode == ResolutionMode::Fixed720p) {
+            locked_max_dim = 1280U;
+        }
+
+        const uint32_t target_bps =
+            (opts.explicit_bitrate_mbps > 0)
+                ? (opts.explicit_bitrate_mbps * 1000000U)
+                : RecommendedBitrateBps(locked_max_dim, opts.max_fps, pre_speed);
+
+        bool use_aoa_this_attempt = (opts.android_conn == AndroidConnectionMode::UsbAoaCompanion);
+        if (opts.android_conn == AndroidConnectionMode::SmartAuto && any_usb && !adb_iface) {
+            use_aoa_this_attempt = true;
+        }
+
+        AdbStreamSession adb_session;
+        UsbAoaSession aoa_session;
+        ConnectedAndroidInfo dev_info;
+        std::string conn_err;
+        bool connected = false;
+
+        if (!use_aoa_this_attempt) {
+            AdbSessionConfig acfg;
+            acfg.adb_exe_path = adb_exe;
+            acfg.server_jar_path = server_jar;
+            acfg.preferred_serial = opts.preferred_serial;
+            acfg.max_size = locked_max_dim;
+            acfg.max_fps = opts.max_fps;
+            acfg.video_bit_rate = target_bps;
+            acfg.lock_initial_orientation = opts.lock_orientation;
+            acfg.enable_audio = opts.enable_device_audio;
+            acfg.audio_mode = opts.adb_audio_mode;
+            connected = adb_session.ConnectAndStart(acfg, dev_info, &conn_err);
+        } else {
+            UsbAoaSessionConfig ucfg;
+            ucfg.base_dir = base_dir;
+            ucfg.max_size = locked_max_dim;
+            ucfg.max_fps = opts.max_fps;
+            ucfg.video_bit_rate = target_bps;
+            ucfg.lock_initial_orientation = opts.lock_orientation;
+            ucfg.enable_audio = opts.enable_device_audio;
+            connected = aoa_session.OpenAndNegotiateAoa(ucfg, dev_info, &conn_err);
+        }
+
+        if (!connected) {
+            static auto last_log = std::chrono::steady_clock::now() - std::chrono::seconds(10);
+            auto now = std::chrono::steady_clock::now();
+            DiagCode cur_diag = ClassifyUsbOrTransportError(conn_err);
+            if (cur_diag != DiagCode::None && cur_diag != last_open_diag) {
+                last_open_diag = cur_diag;
+                DiagSeverity sev =
+                    (cur_diag == DiagCode::E305_AndroidUsbDebugUnauthorized ||
+                     cur_diag == DiagCode::E206_AndroidUsbDebugMissing)
+                        ? DiagSeverity::Warning
+                        : DiagSeverity::Error;
+                std::cout << FormatHostDiagLine(cur_diag, sev, conn_err) << "\n";
+                last_log = now;
+            } else if (now - last_log >= std::chrono::seconds(5)) {
+                std::cout << (use_aoa_this_attempt ? "[AOA] " : "[ADB] ") << conn_err << "\n";
+                last_log = now;
+            }
+
+            for (int i = 0; i < 15 && !g_stop_flag.load(std::memory_order_relaxed); ++i) {
+                producer.TouchHeartbeat(false);
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+            continue;
+        }
+        last_open_diag = DiagCode::None;
+
+        const UsbLinkSpeed conn_speed =
+            (dev_info.usb_speed != UsbLinkSpeed::Unknown) ? dev_info.usb_speed : pre_speed;
+
+        const char* audio_mode_desc = "Video-Only (No Device Audio)";
+        if (opts.enable_device_audio) {
+            if (use_aoa_this_attempt) {
+                audio_mode_desc = "AOA Playback Capture";
+            } else if (opts.adb_audio_mode == AdbAudioCaptureMode::PhoneAndPcDual && dev_info.android_sdk >= 33) {
+                audio_mode_desc = "Phone + PC Dual Output (Playback Dup)";
+            } else if (opts.adb_audio_mode == AdbAudioCaptureMode::MutePhoneDirectOutput || dev_info.android_sdk < 33) {
+                audio_mode_desc = "PC/OBS Only (Direct Output)";
+            } else {
+                audio_mode_desc = "PC/OBS Only (Smart Playback Loopback, Phone Muted)";
+            }
+        }
+
+        std::cout << (use_aoa_this_attempt ? "[USB-AOA] Connected: " : "[USB-ADB] Connected: ")
+                  << dev_info.display_model
+                  << " | Link: " << UsbLinkSpeedName(conn_speed)
+                  << " | Locked Max Edge: " << locked_max_dim << "px"
+                  << " | Target: " << (target_bps / 1000000U) << " Mbps @ " << opts.max_fps << "fps"
+                  << " | Audio: " << audio_mode_desc << "\n";
+        if (use_aoa_this_attempt) {
+            std::cout << "[AOA] 請在手機彈出的「TJCap Companion」點擊開始螢幕錄製。\n";
+        }
+
+        MfH264Decoder decoder;
+        std::string dec_err;
+        if (!decoder.Initialize(opts.prefer_hw_decode, &dec_err)) {
+            if (opts.prefer_hw_decode && decoder.Initialize(false, &dec_err)) {
+                std::cout << FormatHostDiagLine(
+                                 DiagCode::E402_GpuFallbackToSoftware,
+                                 DiagSeverity::Warning,
+                                 "GPU D3D11VA 硬體解碼初始化失敗，已自動切換為 CPU 軟體解碼模式。")
+                          << "\n";
+            } else {
+                std::cerr << FormatHostDiagLine(DiagCode::E401_DecoderInitFailed, DiagSeverity::Critical, dec_err)
+                          << "\n";
+                adb_session.StopAndCleanup();
+                aoa_session.StopAndClose();
+                return EXIT_FAILURE;
+            }
+        }
+        std::cout << "[Decoder] Windows Media Foundation H.264 MFT initialized ("
+                  << (decoder.IsHardwareAccelerated() ? "D3D11VA Hardware GPU" : "CPU Software Fallback")
+                  << ")\n";
+
+        std::atomic<uint32_t> session_flags{
+            (decoder.IsHardwareAccelerated() ? kStreamFlagHwAccelerated : 0U) |
+            ((opts.res_mode == ResolutionMode::NativeAdaptive) ? kStreamFlagAdaptiveRes : 0U) |
+            ((opts.max_fps >= 90U) ? kStreamFlagHighRefresh : 0U) |
+            ((static_cast<uint32_t>(conn_speed) & 0xFU) << 8)};
+
+        std::atomic<bool> got_any_frame{false};
+        std::atomic<bool> session_done{false};
+        const double no_frame_warn_sec = use_aoa_this_attempt ? 16.0 : 8.5;
+        std::thread session_watchdog([&]() {
+            auto start_tp = std::chrono::steady_clock::now();
+            bool warned_no_frames = false;
+            while (!session_done.load(std::memory_order_acquire) &&
+                   !g_stop_flag.load(std::memory_order_relaxed)) {
+                producer.TouchHeartbeat(got_any_frame.load(std::memory_order_acquire));
+                if (!warned_no_frames && !got_any_frame.load(std::memory_order_acquire)) {
+                    double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - start_tp).count();
+                    if (sec >= no_frame_warn_sec) {
+                        warned_no_frames = true;
+                        std::cout << FormatHostDiagLine(
+                                         DiagCode::E303_HandshakeNoFrames,
+                                         DiagSeverity::Warning,
+                                         use_aoa_this_attempt
+                                             ? "AOA 配件通道已連通但尚未收到畫面：請確認手機已安裝 TJCap Companion APK 並點擊開始螢幕錄製。"
+                                             : "USB-C 影音通道已建立但超過 8 秒未收到畫面封包：請確認手機螢幕已點亮解鎖並滑動一下畫面。")
+                                  << "\n";
+                    }
+                }
+                for (int k = 0; k < 5 && !session_done.load(std::memory_order_acquire) &&
+                                !g_stop_flag.load(std::memory_order_relaxed);
+                     ++k) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                }
+            }
+        });
+
+        uint64_t console_frames = 0;
+        uint64_t console_video_bytes = 0;
+        auto console_timer = std::chrono::steady_clock::now();
+
+        uint64_t fast_frames = 0;
+        uint64_t fast_video_bytes = 0;
+        auto fast_timer = console_timer;
+
+        uint32_t latest_kbps = 0;
+        uint32_t latest_fps_x100 = opts.max_fps * 100U;
+        uint32_t ema_dec_us = 0;
+        uint32_t ema_pipe_us = 0;
+        uint32_t decode_drops = 0;
+        uint32_t consecutive_dec_failures = 0;
+        bool warned_high_latency = false;
+        bool latency_seeded = false;
+        uint32_t last_src_w = 0, last_src_h = 0;
+
+        auto query_audio_pkt_count = [&]() -> uint64_t {
+            return use_aoa_this_attempt ? aoa_session.AudioPacketsReceived()
+                                        : adb_session.AudioPacketsReceived();
+        };
+
+        auto on_video_cb = [&](const AndroidEncodedVideoPacket& vpkt) {
+            auto pkt_t0 = std::chrono::steady_clock::now();
+            producer.AddEncodedVideoBytes(vpkt.annexb_data.size());
+            console_video_bytes += vpkt.annexb_data.size();
+            fast_video_bytes += vpkt.annexb_data.size();
+
+            bool emitted_frame = false;
+            bool dec_ok = decoder.DecodeAnnexB(
+                vpkt.annexb_data,
+                vpkt.pts_ns,
+                vpkt.width,
+                vpkt.height,
+                [&](const DecodedNV12View& view) {
+                    emitted_frame = true;
+                    got_any_frame.store(true, std::memory_order_release);
+                    consecutive_dec_failures = 0;
+
+                    auto dec_t1 = std::chrono::steady_clock::now();
+                    uint32_t cur_dec_us = static_cast<uint32_t>(
+                        std::chrono::duration_cast<std::chrono::microseconds>(dec_t1 - pkt_t0).count());
+
+                    uint32_t out_w = 0, out_h = 0;
+                    if (opts.res_mode == ResolutionMode::NativeAdaptive) {
+                        ClampAdaptiveDimensionsToMax(view.width, view.height, locked_max_dim, out_w, out_h);
+                    } else if (opts.res_mode == ResolutionMode::Fixed1440p) {
+                        out_w = 2560U;
+                        out_h = 1440U;
+                    } else if (opts.res_mode == ResolutionMode::Fixed720p) {
+                        out_w = 1280U;
+                        out_h = 720U;
+                    } else {
+                        out_w = 1920U;
+                        out_h = 1080U;
+                    }
+
+                    if (view.width != last_src_w || view.height != last_src_h) {
+                        last_src_w = view.width;
+                        last_src_h = view.height;
+                        uint32_t g = std::gcd(last_src_w, last_src_h);
+                        double aspect = (last_src_h > 0)
+                                            ? (static_cast<double>(last_src_w) / static_cast<double>(last_src_h))
+                                            : 1.777;
+                        std::printf(
+                            "[Video] Android native resolution: %ux%u (ratio %.2f:1, %u:%u) -> Output %ux%u\n",
+                            last_src_w, last_src_h, aspect,
+                            g ? (last_src_w / g) : last_src_w,
+                            g ? (last_src_h / g) : last_src_h,
+                            out_w, out_h);
+                        std::fflush(stdout);
+                    }
+
+                    ++console_frames;
+                    ++fast_frames;
+                    auto now = std::chrono::steady_clock::now();
+                    double fast_dt = std::chrono::duration<double>(now - fast_timer).count();
+                    if (fast_dt >= 0.45) {
+                        double inst_fps = static_cast<double>(fast_frames) / fast_dt;
+                        double inst_mbps = (static_cast<double>(fast_video_bytes) * 8.0) / (fast_dt * 1e6);
+                        latest_fps_x100 = static_cast<uint32_t>(inst_fps * 100.0 + 0.5);
+                        latest_kbps = static_cast<uint32_t>(inst_mbps * 1000.0 + 0.5);
+                        fast_frames = 0;
+                        fast_video_bytes = 0;
+                        fast_timer = now;
+                    }
+
+                    uint32_t slot = 0;
+                    uint8_t* dst_nv12 = producer.AcquireBackbufferSlot(slot);
+                    if (dst_nv12) {
+                        ScaleAndLetterboxNV12(
+                            view.y_plane, view.y_stride,
+                            view.uv_plane, view.uv_stride,
+                            view.width, view.height,
+                            dst_nv12, out_w, out_h);
+                        auto pipe_t1 = std::chrono::steady_clock::now();
+                        uint32_t cur_pipe_us = static_cast<uint32_t>(
+                            std::chrono::duration_cast<std::chrono::microseconds>(pipe_t1 - pkt_t0).count());
+
+                        if (!latency_seeded) {
+                            ema_dec_us = cur_dec_us;
+                            ema_pipe_us = cur_pipe_us;
+                            latency_seeded = true;
+                        } else {
+                            ema_dec_us = (ema_dec_us * 3U + cur_dec_us) / 4U;
+                            ema_pipe_us = (ema_pipe_us * 3U + cur_pipe_us) / 4U;
+                        }
+
+                        if (!warned_high_latency && console_frames > 90 && ema_pipe_us > 17500U) {
+                            warned_high_latency = true;
+                            char lbuf[160] = {0};
+                            std::snprintf(
+                                lbuf, sizeof(lbuf),
+                                "解碼管線平均耗時 %.1f ms 超過 60fps 預算 (16.7 ms)，建議確認開啟 GPU D3D11VA 硬解或調降解析度上限。",
+                                ema_pipe_us / 1000.0);
+                            std::cout << FormatHostDiagLine(
+                                             DiagCode::E403_HighDecodeLatency, DiagSeverity::Warning, lbuf)
+                                      << "\n";
+                        }
+
+                        FrameTelemetryMeta meta{};
+                        meta.fps_x100 = latest_fps_x100;
+                        meta.decode_latency_us = ema_dec_us;
+                        meta.pipeline_latency_us = ema_pipe_us;
+                        meta.stream_flags = session_flags.load(std::memory_order_relaxed);
+                        meta.dropped_frames = decode_drops;
+
+                        producer.PublishBackbufferSlot(
+                            slot, out_w, out_h, view.pts_ns, view.width, view.height, latest_kbps, meta);
+                    }
+
+                    double elapsed = std::chrono::duration<double>(now - console_timer).count();
+                    if (elapsed >= 4.0) {
+                        double fps = static_cast<double>(console_frames) / elapsed;
+                        double mbps = (static_cast<double>(console_video_bytes) * 8.0) / (elapsed * 1e6);
+                        std::printf(
+                            "[Stream] %.1f fps | Bitrate: %.1f Mbps | Decode: %.2f ms (Total %.2f ms) | Output: %ux%u (Source %ux%u) | Audio pkts: %llu\n",
+                            fps, mbps, ema_dec_us / 1000.0, ema_pipe_us / 1000.0,
+                            out_w, out_h, last_src_w, last_src_h,
+                            static_cast<unsigned long long>(query_audio_pkt_count()));
+                        std::fflush(stdout);
+                        console_frames = 0;
+                        console_video_bytes = 0;
+                        console_timer = now;
+                    }
+                });
+
+            if (!dec_ok) {
+                ++decode_drops;
+                ++consecutive_dec_failures;
+                if (decoder.IsHardwareAccelerated() && consecutive_dec_failures >= 15U) {
+                    decoder.Shutdown();
+                    std::string fb_err;
+                    if (decoder.Initialize(false, &fb_err)) {
+                        consecutive_dec_failures = 0;
+                        uint32_t prev_f = session_flags.load(std::memory_order_relaxed);
+                        session_flags.store(prev_f & ~kStreamFlagHwAccelerated, std::memory_order_release);
+                        std::cout << FormatHostDiagLine(
+                                         DiagCode::E402_GpuFallbackToSoftware,
+                                         DiagSeverity::Warning,
+                                         "偵測到顯示卡 D3D11VA 硬體解碼連續異常，已自動熱切換至 CPU 軟體解碼維持輸出。")
+                                  << "\n";
+                    }
+                }
+            } else if (emitted_frame) {
+                consecutive_dec_failures = 0;
+            }
+        };
+
+        auto on_audio_cb = [&](const AndroidPcmAudioPacket& apkt) {
+            size_t stereo_frames = apkt.pcm_s16le.size() / kAudioBytesPerFrame;
+            if (stereo_frames > 0) {
+                producer.PushAudioPcmS16LE(
+                    reinterpret_cast<const int16_t*>(apkt.pcm_s16le.data()), stereo_frames);
+                producer.SetAudioPacketCount(query_audio_pkt_count());
+            }
+        };
+
+        auto on_audio_disabled_cb = [&](int android_sdk, bool /*is_err*/) {
+            if (!opts.enable_device_audio) return;
+            char msg[192] = {0};
+            std::snprintf(
+                msg, sizeof(msg),
+                "手機端未提供系統內錄音訊 (API %d)，已自動維持純畫面流暢輸出。",
+                android_sdk);
+            std::cout << FormatHostDiagLine(
+                             DiagCode::E504_DeviceAudioUnsupported, DiagSeverity::Warning, msg)
+                      << "\n";
+        };
+
+        std::string loop_err;
+        if (!use_aoa_this_attempt) {
+            adb_session.RunStreamLoop(g_stop_flag, on_video_cb, on_audio_cb, on_audio_disabled_cb, &loop_err);
+        } else {
+            aoa_session.RunBulkStreamLoop(g_stop_flag, on_video_cb, on_audio_cb, on_audio_disabled_cb, &loop_err);
+        }
+
+        session_done.store(true, std::memory_order_release);
+        if (session_watchdog.joinable()) {
+            session_watchdog.join();
+        }
+
+        decoder.Shutdown();
+        adb_session.StopAndCleanup();
+        aoa_session.StopAndClose();
+
+        if (!g_stop_flag.load(std::memory_order_relaxed)) {
+            DiagCode drop_code = ClassifyUsbOrTransportError(loop_err);
+            if (drop_code != DiagCode::None) {
+                std::cout << FormatHostDiagLine(
+                                 drop_code,
+                                 DiagSeverity::Warning,
+                                 "Android USB 連線中斷 (" + loop_err + ")，正在自動等待重連...")
+                          << "\n";
+            } else {
+                std::cout << "[USB-C] Device disconnected (" << loop_err << "). Waiting for reconnect...\n";
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(800));
+        }
+    }
+
+    std::cout << "[Host] Shutting down cleanly.\n";
+    return EXIT_SUCCESS;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    std::setvbuf(stderr, nullptr, _IONBF, 0);
+    std::cout << std::unitbuf;
+    std::cerr << std::unitbuf;
+
+#ifdef _WIN32
+    SetDllDirectoryW(L"");
+    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+    SetConsoleOutputCP(CP_UTF8);
+    SetConsoleCtrlHandler(ConsoleCtrlHandler, TRUE);
+    timeBeginPeriod(1);
+#else
+    std::signal(SIGINT, SignalHandler);
+    std::signal(SIGTERM, SignalHandler);
+#endif
+
+    std::vector<std::string> utf8_args;
+#ifdef _WIN32
+    int wargc = 0;
+    LPWSTR* wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
+    if (wargv && wargc > 0) {
+        utf8_args.reserve(static_cast<size_t>(wargc));
+        for (int i = 0; i < wargc; ++i) {
+            utf8_args.push_back(WideArgToUtf8(wargv[i]));
+        }
+        LocalFree(wargv);
+    } else
+#endif
+    {
+        utf8_args.reserve(static_cast<size_t>(argc));
+        for (int i = 0; i < argc; ++i) {
+            utf8_args.emplace_back(argv[i] ? argv[i] : "");
+        }
+    }
+
+    HostOptions opts;
+    if (!ParseArgs(utf8_args, opts)) {
+#ifdef _WIN32
+        timeEndPeriod(1);
+#endif
+        return EXIT_SUCCESS;
+    }
+
+#ifdef _WIN32
+    struct ScopedStopEventWatcher {
+        HANDLE stop_evt = nullptr;
+        HANDLE exit_evt = nullptr;
+        std::thread thr;
+        ~ScopedStopEventWatcher() {
+            if (exit_evt) SetEvent(exit_evt);
+            if (thr.joinable()) thr.join();
+            if (exit_evt) CloseHandle(exit_evt);
+            if (stop_evt) CloseHandle(stop_evt);
+        }
+    } stop_watcher;
+
+    if (!opts.stop_event_name.empty()) {
+        std::wstring wname(opts.stop_event_name.begin(), opts.stop_event_name.end());
+        stop_watcher.stop_evt = OpenEventW(SYNCHRONIZE, FALSE, wname.c_str());
+        if (stop_watcher.stop_evt) {
+            stop_watcher.exit_evt = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            stop_watcher.thr = std::thread([hStop = stop_watcher.stop_evt, hExit = stop_watcher.exit_evt]() {
+                HANDLE handles[2] = {hStop, hExit};
+                DWORD rc = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
+                if (rc == WAIT_OBJECT_0) {
+                    g_stop_flag.store(true, std::memory_order_release);
+                }
+            });
+        }
+    }
+#endif
+
+    if (opts.list_audio_only) {
+        auto endpoints = WasapiAudioRouter::EnumerateRenderEndpoints();
+        std::cout << "Active Windows Audio Render Endpoints (" << endpoints.size() << "):\n";
+        for (const auto& ep : endpoints) {
+            std::cout << "  - " << ep.friendly_name_utf8 << "\n";
+        }
+#ifdef _WIN32
+        timeEndPeriod(1);
+#endif
+        return EXIT_SUCCESS;
+    }
+
+    SharedCaptureProducer producer;
+    if (!producer.Open(kDefaultShmName)) {
+        std::cerr << FormatHostDiagLine(
+                         DiagCode::E502_SharedMemInitFailed,
+                         DiagSeverity::Critical,
+                         "無法建立跨行程共享記憶體 (" + std::string(kDefaultShmName) + ")。")
+                  << "\n";
+#ifdef _WIN32
+        timeEndPeriod(1);
+#endif
+        return EXIT_FAILURE;
+    }
+
+    if (opts.res_mode == ResolutionMode::Fixed720p || (opts.explicit_max_dim > 0 && opts.explicit_max_dim <= 1280U)) {
+        producer.SetAdvertisedDimensions(1280, 720);
+    } else if (opts.res_mode == ResolutionMode::Fixed1080p ||
+               (opts.explicit_max_dim > 0 && opts.explicit_max_dim <= 1920U)) {
+        producer.SetAdvertisedDimensions(1920, 1080);
+    } else {
+        producer.SetAdvertisedDimensions(2560, 1440);
+    }
+
+    WasapiAudioRouter audio_router;
+    const bool want_audio = opts.mock_mode || opts.platform == CapturePlatform::Ios || opts.enable_device_audio;
+    if (opts.enable_audio_route && want_audio) {
+        if (audio_router.StartAutoRoute(kDefaultShmName, opts.audio_out_match)) {
+            std::cout << "[Audio] Low-latency WASAPI router active -> \""
+                      << audio_router.ActiveEndpointName() << "\"\n";
+        } else if (!opts.audio_out_match.empty()) {
+            std::cerr << "[Audio] Warning: No playback endpoint matched \"" << opts.audio_out_match << "\".\n";
+        } else {
+            std::cout << "[Audio] DirectShow 'TJCap (Audio)' active (48kHz LPCM).\n";
+        }
+    } else if (!want_audio) {
+        std::cout << "[Audio] Device audio capture disabled (--no-device-audio, video-only mode).\n";
+    }
+
+    if (opts.mock_mode) {
+        int rc = RunMockPipeline(producer, opts);
+        audio_router.Stop();
+        producer.Close();
+#ifdef _WIN32
+        timeEndPeriod(1);
+#endif
+        return rc;
+    }
+
+#ifdef _WIN32
+    // Exclusive single-instance host lock: prevents two host processes from fighting over USB/SHM.
+    struct ScopedHostLock {
+        HANDLE mtx = nullptr;
+        ~ScopedHostLock() {
+            if (mtx) {
+                ReleaseMutex(mtx);
+                CloseHandle(mtx);
+            }
+        }
+    } host_usb_lock;
+    host_usb_lock.mtx = CreateMutexW(nullptr, TRUE, L"Local\\TJCap_UsbCaptureHostLock");
+    if (host_usb_lock.mtx && GetLastError() == ERROR_ALREADY_EXISTS) {
+        CloseHandle(host_usb_lock.mtx);
+        host_usb_lock.mtx = nullptr;
+        std::cerr << FormatHostDiagLine(
+                         DiagCode::E204_UsbInterfaceBusy,
+                         DiagSeverity::Error,
+                         "偵測到另一個 TJCap 擷取背景程序 (ios_vcam_host.exe) 正在使用 USB 接口，已阻止重複搶佔。")
+                  << "\n";
+        audio_router.Stop();
+        producer.Close();
+        timeEndPeriod(1);
+        return EXIT_FAILURE;
+    }
+#endif
+
+    int rc = (opts.platform == CapturePlatform::Android)
+                 ? RunAndroidCaptureLoop(producer, opts)
+                 : RunIosCaptureLoop(producer, opts);
+
     audio_router.Stop();
     producer.Close();
 #ifdef _WIN32
     timeEndPeriod(1);
 #endif
-    return EXIT_SUCCESS;
+    return rc;
 }

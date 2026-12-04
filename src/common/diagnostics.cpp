@@ -25,8 +25,8 @@ const DiagCodeSpec kSpecs[] = {
         DiagCode::E101_MissingCoreFiles,
         DiagSeverity::Critical,
         "TJCAP-E101",
-        "缺少核心執行檔或驅動檔案",
-        "程式目錄缺少必要檔案（如 ios_vcam_host.exe、ios_vcam_dshow.dll、libusb-1.0.dll 或 drivers\\libusb0.sys），常見於未完整解壓縮或遭防毒軟體隔離。",
+        "缺少核心執行檔、驅動或 ADB 元件",
+        "程式目錄缺少必要檔案（如 ios_vcam_host.exe、ios_vcam_dshow.dll、libusb-1.0.dll、drivers\\libusb0.sys、runtime\\adb.exe 或 runtime\\tjcap-server.jar），常見於未完整解壓縮或遭防毒軟體隔離。",
         "1. 請將 Portable.zip 完整解壓縮至一般資料夾後再執行。\n"
         "2. 若遭防毒軟體誤判隔離，請將資料夾加入排除清單或改用 Setup.exe 安裝。",
         false,
@@ -36,7 +36,7 @@ const DiagCodeSpec kSpecs[] = {
         DiagSeverity::Info,
         "TJCAP-E102",
         "未安裝 Apple 服務（已使用內建配對引擎）",
-        "系統未安裝 iTunes 或 Apple 裝置服務；程式已改用內建 usbmux + lockdownd 配對引擎。",
+        "系統未安裝 iTunes 或 Apple 裝置服務；iOS 模式已改用內建 usbmux + lockdownd 配對引擎。",
         "1. 直接連接解鎖狀態的 iPhone / iPad 並點擊「開始擷取」，於手機上點選「信任」並輸入鎖屏密碼即可。\n"
         "2. 若日後安裝 iTunes / Apple 裝置，程式會自動切換為原廠服務共存模式。",
         false,
@@ -58,7 +58,17 @@ const DiagCodeSpec kSpecs[] = {
         "DirectShow 虛擬擷取卡尚未註冊或路徑變更",
         "尚未註冊虛擬擷取卡，或便攜版資料夾在註冊後曾搬移位置。",
         "1. 點擊「修復驅動」重新註冊目前路徑。\n"
-        "2. 若 OBS 已開啟，請重新啟動 OBS 以載入 TJCap for iOS (Video) / (Audio)。",
+        "2. 若 OBS 已開啟，請重新啟動 OBS 以載入 TJCap (Video) / (Audio)。",
+        true,
+    },
+    {
+        DiagCode::E105_AdbDaemonStartFailed,
+        DiagSeverity::Error,
+        "TJCAP-E105",
+        "內建 ADB 服務啟動失敗或 5037 連接埠衝突",
+        "無法啟動內建 runtime\\adb.exe 背景服務，常見於手機助手、Android 模擬器或其他投屏軟體佔用 TCP 5037 埠。",
+        "1. 關閉背景的手機助手、模擬器或其他 ADB 工具。\n"
+        "2. 點擊「修復驅動」重整服務後再啟動擷取。",
         true,
     },
     {
@@ -76,9 +86,9 @@ const DiagCodeSpec kSpecs[] = {
         DiagSeverity::Warning,
         "TJCAP-E202",
         "此裝置尚未掛載 libusb0 過濾層",
-        "首次連接此台 iPhone / iPad 時，裝置節點尚未寫入 UpperFilters=libusb0。",
+        "首次連接此台 iPhone / iPad 時，裝置節點尚未寫入或生效 UpperFilters=libusb0。",
         "1. 保持手機連接，點擊「修復驅動」或「開始擷取」完成掛載。\n"
-        "2. 若仍顯示權限不足，請重新插拔一次 USB 線。",
+        "2. 若仍無法開啟裝置，請重新插拔一次 USB 線。",
         true,
     },
     {
@@ -95,8 +105,8 @@ const DiagCodeSpec kSpecs[] = {
         DiagCode::E204_UsbInterfaceBusy,
         DiagSeverity::Error,
         "TJCAP-E204",
-        "QuickTime 影音介面被佔用 (LIBUSB_ERROR_BUSY)",
-        "其他有線投屏軟體、虛擬機或殘留的 ios_vcam_host.exe 正在佔用 SubClass 0x2A 介面。",
+        "USB 影音介面被佔用 (LIBUSB_ERROR_BUSY)",
+        "其他有線投屏軟體、虛擬機或殘留的 ios_vcam_host.exe 正在佔用 USB 介面。",
         "1. 關閉其他手機投屏軟體或手機管理工具。\n"
         "2. 檢查工作管理員無殘留 ios_vcam_host.exe 後，重新插拔 USB 線再啟動。",
         false,
@@ -105,18 +115,57 @@ const DiagCodeSpec kSpecs[] = {
         DiagCode::E205_UsbDriverBlockedOrCodeError,
         DiagSeverity::Critical,
         "TJCAP-E205",
-        "USB 過濾驅動遭系統核心隔離封鎖（已自動回滾）",
-        "掛載 libusb0 後裝置管理員回報錯誤（如 Code 39 / 52），常見於 Windows 11「記憶體完整性 (HVCI)」攔截過濾驅動；程式已自動移除過濾層以維持 USB 正常運作。",
-        "1. 開啟「Windows 安全性 -> 裝置安全性 -> 核心隔離詳細資料」檢查「記憶體完整性」狀態。\n"
-        "2. 若需使用過濾驅動，請關閉記憶體完整性並重開機後再點「修復驅動」。\n"
-        "3. 若仍有異常，請點「移除驅動」清理殘留設定並重插手機。",
+        "USB 過濾驅動遭系統核心隔離封鎖或 USB 節點異常",
+        "裝置管理員回報 USB 錯誤碼（如 Code 10 / 19 / 39 / 43 / 52），常見於 Windows 11「記憶體完整性 (HVCI)」攔截過濾驅動、殘留舊版過濾層或線材壓降異常。",
+        "1. 點擊「修復驅動」清理異常設定；iOS 若遭 HVCI 攔截，可至「Windows 安全性 -> 核心隔離」檢查記憶體完整性。\n"
+        "2. 更換傳輸線並改插主機板後方原生 USB 接口，必要時重開機一次。",
+        true,
+    },
+    {
+        DiagCode::E206_AndroidUsbDebugMissing,
+        DiagSeverity::Warning,
+        "TJCAP-E206",
+        "Android 尚未開啟「USB 偵錯」或缺少 WinUSB 介面",
+        "已偵測到 Android USB 連線，但尚未暴露 ADB 介面；常見於手機未開啟「開發者選項 -> USB 偵錯」或 USB 用途僅設為充電。",
+        "1. 至手機「設定 -> 關於手機」連點 7 下版本號碼開啟開發者選項，啟用「USB 偵錯」。\n"
+        "2. 將 USB 用途切為「檔案傳輸 (MTP)」，或改用「USB AOA 備援模式 + Companion APK」。",
+        false,
+    },
+    {
+        DiagCode::E207_AdbVersionConflict,
+        DiagSeverity::Warning,
+        "TJCAP-E207",
+        "系統內有其他舊版 ADB 伺服器衝突",
+        "其他軟體啟動的 adb.exe 與內建版本不一致 (adb server version doesn't match)。",
+        "1. 關閉其他投屏軟體、Android Studio 或模擬器。\n"
+        "2. 重新點擊「開始擷取」，程式會自動重啟內建 ADB。",
+        false,
+    },
+    {
+        DiagCode::E208_AdbTunnelForwardFailed,
+        DiagSeverity::Error,
+        "TJCAP-E208",
+        "建立 Android 本機轉發通道 (adb forward) 失敗",
+        "無法建立 127.0.0.1 本機迴路轉發埠，可能遭防火牆攔截或線材瞬間斷開。",
+        "1. 確認防毒或防火牆未封鎖 TJCap 與 runtime\\adb.exe 的 127.0.0.1 連線。\n"
+        "2. 重新插拔 USB-C 線後再試一次。",
+        false,
+    },
+    {
+        DiagCode::E209_AndroidDeviceOffline,
+        DiagSeverity::Error,
+        "TJCAP-E209",
+        "Android 裝置離線 (offline) 或忙碌中",
+        "ADB 回報裝置狀態為 offline，常見於線材接觸不良、外接 Hub 供電不足或 USB 模式切換中。",
+        "1. 拔除 USB-C 線等待 2 秒後改插主機板原生 USB 孔。\n"
+        "2. 在手機「開發者選項」將「USB 偵錯」關閉再重新打開。",
         false,
     },
     {
         DiagCode::E301_IosNotTrustedOrLocked,
         DiagSeverity::Warning,
         "TJCAP-E301",
-        "手機尚未授權信任或處於鎖屏狀態",
+        "iOS 裝置尚未授權信任或處於鎖屏狀態",
         "尚未完成「信任這部電腦」配對、手機螢幕鎖定、曾點選「不信任」，或使用了純充電線。",
         "1. 解鎖手機螢幕，於彈出視窗點選「信任」並輸入鎖屏密碼。\n"
         "2. 若曾誤觸「不信任」，請重新插拔 USB 線再點「開始擷取」，並確認線材支援資料傳輸。",
@@ -137,8 +186,8 @@ const DiagCodeSpec kSpecs[] = {
         DiagSeverity::Warning,
         "TJCAP-E303",
         "影音通道已建立但逾時未收到畫面",
-        "已完成握手但超過 8 秒未收到 H.264 影格，通常因握手瞬間手機鎖屏或 iOS 媒體服務暫停。",
-        "1. 解鎖手機並滑動一下螢幕。\n"
+        "已完成握手但超過 8 秒未收到 H.264 影格，通常因手機鎖屏休眠、未授權錄製或當前 App 啟用 DRM 防錄影保護。",
+        "1. 解鎖手機並滑動一下螢幕；Android AOA 模式請點擊手機端「開始螢幕錄製」。\n"
         "2. 若仍無畫面，點擊停止後重新插拔 USB 線再啟動。",
         false,
     },
@@ -147,9 +196,29 @@ const DiagCodeSpec kSpecs[] = {
         DiagSeverity::Error,
         "TJCAP-E304",
         "USB 傳輸中斷或頻寬溢位",
-        "收到 LIBUSB_ERROR_IO / PIPE / OVERFLOW / NO_DEVICE，多因線材鬆動、前置 USB 孔壓降或 USB 2.0 頻寬不足。",
+        "串流期間連線意外中斷 (IO / PIPE / EOF)，多因線材鬆動、前置 USB 孔壓降或 USB 2.0 頻寬不足。",
         "1. 檢查接頭是否鬆動，建議改插主機板後方原生 USB 接口。\n"
         "2. 使用 USB 2.0 線材時，可先將解析度上限調降至 1080p (1920p)。",
+        false,
+    },
+    {
+        DiagCode::E305_AndroidUsbDebugUnauthorized,
+        DiagSeverity::Warning,
+        "TJCAP-E305",
+        "Android 尚未點擊「允許 USB 偵錯」授權 (unauthorized)",
+        "已連通手機 ADB 介面，正在等待於手機螢幕點擊允許偵錯授權。",
+        "1. 解鎖手機，勾選「一律允許透過這台電腦進行偵錯」並點選「允許」。\n"
+        "2. 若未跳出視窗，請在開發者選項點「撤銷 USB 偵錯授權」後重插 USB 線。",
+        false,
+    },
+    {
+        DiagCode::E306_AndroidAgentStartFailed,
+        DiagSeverity::Error,
+        "TJCAP-E306",
+        "啟動 Android 端編碼微服務 (app_process) 失敗",
+        "推送 tjcap-server.jar 或啟動 app_process 被品牌權限限制攔截（如 OPPO / Realme 權限監控）。",
+        "1. OPPO / OnePlus / Realme 用戶：請在開發者選項關閉「權限監控 (Disable permission monitoring)」。\n"
+        "2. 確認手機剩餘儲存空間足夠，重插 USB 線後再試。",
         false,
     },
     {
@@ -186,10 +255,10 @@ const DiagCodeSpec kSpecs[] = {
         DiagCode::E501_AudioEndpointLost,
         DiagSeverity::Warning,
         "TJCAP-E501",
-        "電腦端音訊監聽裝置已中斷",
-        "耳機或音效裝置在中途拔除 (AUDCLNT_E_DEVICE_INVALIDATED)；OBS 內的 TJCap for iOS (Audio) 不受影響。",
+        "電腦端音訊監聽裝置已中斷（正在自動重連）",
+        "耳機或音效裝置在中途拔除 (AUDCLNT_E_DEVICE_INVALIDATED)；OBS 內的 TJCap (Audio) 不受影響。",
         "1. 僅需 OBS 收音時可忽略此訊息。\n"
-        "2. 若需恢復耳機監聽，請重新接上音訊裝置後重啟一次擷取。",
+        "2. 選用「跟隨 Windows 預設播放裝置」時，插回耳機會自動恢復監聽。",
         false,
     },
     {
@@ -199,7 +268,7 @@ const DiagCodeSpec kSpecs[] = {
         "無法建立共享記憶體 (IosUsbVcamSharedMemV2)",
         "系統分頁檔虛擬記憶體不足，或有殘留行程佔用同名共享區段。",
         "1. 關閉佔用大量記憶體的程式，確認系統未停用虛擬記憶體分頁檔。\n"
-        "2. 重新啟動 TJCap for iOS 與 OBS Studio。",
+        "2. 重新啟動 TJCap 與 OBS Studio。",
         false,
     },
     {
@@ -210,6 +279,16 @@ const DiagCodeSpec kSpecs[] = {
         "背景擷取程序在未手動停止的情況下回傳非零錯誤碼結束。",
         "1. 查看下方程序結束代碼與近期事件紀錄。\n"
         "2. 點擊「複製報告」或「GitHub 回報」提交脫敏診斷資訊。",
+        false,
+    },
+    {
+        DiagCode::E504_DeviceAudioUnsupported,
+        DiagSeverity::Warning,
+        "TJCAP-E504",
+        "此 Android 裝置不支援免 Root 系統內錄，已維持純畫面輸出",
+        "Android 免 Root 系統內錄需要 Android 11 (API 30) 以上；系統已自動維持純畫面流暢輸出。",
+        "1. 視訊擷取不受影響，可繼續使用。\n"
+        "2. 舊版 Android 8–10 如需收音，可改用 3.5mm 音源線接入電腦 Line-In。",
         false,
     },
 };
@@ -229,8 +308,8 @@ const DiagCodeSpec kSpecsEn[] = {
         DiagCode::E101_MissingCoreFiles,
         DiagSeverity::Critical,
         "TJCAP-E101",
-        "Missing Core Executables or Driver Files",
-        "Required files are missing from the app folder (ios_vcam_host.exe, ios_vcam_dshow.dll, libusb-1.0.dll, or drivers\\libusb0.sys), usually from running inside a ZIP viewer or antivirus quarantine.",
+        "Missing Core Executables, Driver, or ADB Files",
+        "Required files are missing from the app folder (ios_vcam_host.exe, ios_vcam_dshow.dll, libusb-1.0.dll, drivers\\libusb0.sys, runtime\\adb.exe, or runtime\\tjcap-server.jar), usually from running inside a ZIP viewer or antivirus quarantine.",
         "1. Extract the entire Portable ZIP to a regular folder before launching.\n"
         "2. If quarantined by antivirus, add an exclusion or reinstall with Setup.exe.",
         false,
@@ -240,7 +319,7 @@ const DiagCodeSpec kSpecsEn[] = {
         DiagSeverity::Info,
         "TJCAP-E102",
         "Apple Service Absent (Standalone Pairing Active)",
-        "Neither iTunes nor Apple Devices is installed; TJCap is using its built-in usbmux + lockdownd pairing engine.",
+        "Neither iTunes nor Apple Devices is installed; iOS mode uses the built-in usbmux + lockdownd pairing engine.",
         "1. Connect an unlocked iPhone / iPad, click 'Start Capture', and tap 'Trust' on the device.\n"
         "2. If iTunes or Apple Devices is installed later, TJCap automatically switches to coexistence mode.",
         false,
@@ -262,7 +341,17 @@ const DiagCodeSpec kSpecsEn[] = {
         "DirectShow Virtual Capture Card Not Registered",
         "The DirectShow filter has not been registered yet, or the portable folder was moved after registration.",
         "1. Click 'Repair Driver' to register the current path.\n"
-        "2. Restart OBS Studio if it is already open.",
+        "2. Restart OBS Studio if it is already open to see TJCap (Video) / (Audio).",
+        true,
+    },
+    {
+        DiagCode::E105_AdbDaemonStartFailed,
+        DiagSeverity::Error,
+        "TJCAP-E105",
+        "Bundled ADB Daemon Failed or Port 5037 Conflict",
+        "Unable to start bundled runtime\\adb.exe, often because a phone manager or emulator holds TCP port 5037.",
+        "1. Close background Android emulators, phone managers, or other ADB tools.\n"
+        "2. Click 'Repair Driver' to refresh services, then start capture again.",
         true,
     },
     {
@@ -280,9 +369,9 @@ const DiagCodeSpec kSpecsEn[] = {
         DiagSeverity::Warning,
         "TJCAP-E202",
         "libusb0 Filter Not Attached to Device",
-        "UpperFilters=libusb0 has not been configured on this iOS device node yet.",
+        "UpperFilters=libusb0 has not been configured or activated on this iOS device node yet.",
         "1. Keep the device connected and click 'Repair Driver' or 'Start Capture'.\n"
-        "2. Replug the USB cable once if access is still denied.",
+        "2. Replug the USB cable once if the device still cannot be opened.",
         true,
     },
     {
@@ -299,8 +388,8 @@ const DiagCodeSpec kSpecsEn[] = {
         DiagCode::E204_UsbInterfaceBusy,
         DiagSeverity::Error,
         "TJCAP-E204",
-        "QuickTime USB Interface Busy (LIBUSB_ERROR_BUSY)",
-        "Another mirroring app, VM USB passthrough, or leftover ios_vcam_host.exe holds SubClass 0x2A.",
+        "USB Media Interface Busy (LIBUSB_ERROR_BUSY)",
+        "Another mirroring app, VM USB passthrough, or leftover ios_vcam_host.exe holds the USB interface.",
         "1. Close other wired mirroring or phone management apps.\n"
         "2. End any leftover ios_vcam_host.exe in Task Manager, replug USB, and start again.",
         false,
@@ -309,18 +398,57 @@ const DiagCodeSpec kSpecsEn[] = {
         DiagCode::E205_UsbDriverBlockedOrCodeError,
         DiagSeverity::Critical,
         "TJCAP-E205",
-        "USB Filter Blocked by HVCI / PnP Error (Rolled Back)",
-        "Device Manager reported a PnP error (Code 39 / 52) after attaching libusb0, typically due to Windows 11 Memory Integrity (HVCI). The filter was rolled back automatically.",
-        "1. Check Windows Security -> Device Security -> Core Isolation -> Memory Integrity.\n"
-        "2. Disable Memory Integrity and reboot if you wish to use the libusb0 filter, then click 'Repair Driver'.\n"
-        "3. Click 'Uninstall' to clear stale filter entries if needed.",
+        "USB Filter Blocked by HVCI or USB Node Fault",
+        "Device Manager reported a PnP error (Code 10 / 19 / 39 / 43 / 52), typically due to Windows 11 Memory Integrity (HVCI), stale filters, or cable voltage drop.",
+        "1. Click 'Repair Driver' to clean stale filters; for iOS, check Windows Security -> Core Isolation -> Memory Integrity.\n"
+        "2. Try a rear motherboard USB port and another data cable, then reboot if needed.",
+        true,
+    },
+    {
+        DiagCode::E206_AndroidUsbDebugMissing,
+        DiagSeverity::Warning,
+        "TJCAP-E206",
+        "Android USB Debugging Disabled or WinUSB Interface Missing",
+        "An Android USB device is connected, but no ADB interface is exposed (USB Debugging off or charge-only mode).",
+        "1. Enable Developer Options -> USB Debugging on your Android device.\n"
+        "2. Set USB mode to File Transfer (MTP), or switch to USB AOA + Companion APK mode.",
+        false,
+    },
+    {
+        DiagCode::E207_AdbVersionConflict,
+        DiagSeverity::Warning,
+        "TJCAP-E207",
+        "External ADB Server Version Conflict",
+        "Another app's adb.exe version differs from TJCap's bundled ADB (adb server version doesn't match).",
+        "1. Close Android Studio, emulators, or other mirroring tools.\n"
+        "2. Click 'Start Capture' again to restart a clean bundled ADB daemon.",
+        false,
+    },
+    {
+        DiagCode::E208_AdbTunnelForwardFailed,
+        DiagSeverity::Error,
+        "TJCAP-E208",
+        "Android Local Tunnel Forward (adb forward) Failed",
+        "Unable to bind 127.0.0.1 loopback forward port, possibly blocked by firewall or cable disconnect.",
+        "1. Allow TJCap and runtime\\adb.exe on local 127.0.0.1 in your firewall/antivirus.\n"
+        "2. Replug the USB-C cable and retry.",
+        false,
+    },
+    {
+        DiagCode::E209_AndroidDeviceOffline,
+        DiagSeverity::Error,
+        "TJCAP-E209",
+        "Android Device Offline or Busy",
+        "ADB reports the device as offline, typically due to a loose USB-C cable, underpowered hub, or USB mode switch.",
+        "1. Unplug the USB-C cable for 2 seconds and connect directly to a rear motherboard USB port.\n"
+        "2. Toggle USB Debugging off and back on in Developer Options.",
         false,
     },
     {
         DiagCode::E301_IosNotTrustedOrLocked,
         DiagSeverity::Warning,
         "TJCAP-E301",
-        "Device Locked or Not Trusted",
+        "iOS Device Locked or Not Trusted",
         "Pairing is incomplete, the screen is locked, 'Don't Trust' was tapped, or a charge-only cable is in use.",
         "1. Unlock your iPhone / iPad and tap 'Trust' + enter your passcode when prompted.\n"
         "2. If 'Don't Trust' was tapped, replug the cable, click 'Start Capture', and verify the cable supports data.",
@@ -341,8 +469,8 @@ const DiagCodeSpec kSpecsEn[] = {
         DiagSeverity::Warning,
         "TJCAP-E303",
         "Timed Out Waiting for Video Frames",
-        "QuickTime handshake succeeded, but no H.264 frames arrived within 8 seconds (often due to screen lock mid-handshake).",
-        "1. Unlock the iPhone / iPad and swipe the screen.\n"
+        "Handshake succeeded, but no H.264 frames arrived within 8 seconds (screen locked, recording not approved, or DRM FLAG_SECURE app).",
+        "1. Unlock the phone and swipe the screen; for Android AOA, tap 'Start Screen Capture' on the phone.\n"
         "2. If still blank, stop capture, replug the USB cable, and start again.",
         false,
     },
@@ -351,9 +479,29 @@ const DiagCodeSpec kSpecsEn[] = {
         DiagSeverity::Error,
         "TJCAP-E304",
         "USB Transfer Interrupted Mid-Stream",
-        "Received LIBUSB_ERROR_IO / PIPE / OVERFLOW / NO_DEVICE, typically caused by a loose connector, front-panel voltage drop, or USB 2.0 bandwidth saturation.",
+        "Stream transfer ended unexpectedly (IO / PIPE / EOF), typically caused by a loose connector, front-panel voltage drop, or USB 2.0 bandwidth saturation.",
         "1. Check the cable connection and prefer a rear motherboard USB port.\n"
         "2. Lower the resolution cap to 1080p (1920p) when using USB 2.0 cables.",
+        false,
+    },
+    {
+        DiagCode::E305_AndroidUsbDebugUnauthorized,
+        DiagSeverity::Warning,
+        "TJCAP-E305",
+        "Android USB Debugging Not Authorized (unauthorized)",
+        "ADB is connected and waiting for you to accept the 'Allow USB debugging' prompt on the phone.",
+        "1. Unlock the Android device, check 'Always allow from this computer', and tap Allow.\n"
+        "2. If no prompt appears, tap 'Revoke USB debugging authorizations' in Developer Options and replug.",
+        false,
+    },
+    {
+        DiagCode::E306_AndroidAgentStartFailed,
+        DiagSeverity::Error,
+        "TJCAP-E306",
+        "Failed to Start Android Capture Server (app_process)",
+        "Pushing tjcap-server.jar or running app_process was blocked by vendor security settings (e.g., OPPO/Realme permission monitoring).",
+        "1. On OPPO / OnePlus / Realme, enable 'Disable permission monitoring' in Developer Options.\n"
+        "2. Check free storage on the phone, replug USB, and retry.",
         false,
     },
     {
@@ -390,10 +538,10 @@ const DiagCodeSpec kSpecsEn[] = {
         DiagCode::E501_AudioEndpointLost,
         DiagSeverity::Warning,
         "TJCAP-E501",
-        "PC Audio Monitoring Device Disconnected",
-        "The selected playback device disconnected mid-stream (AUDCLNT_E_DEVICE_INVALIDATED). OBS 'TJCap for iOS (Audio)' is unaffected.",
+        "PC Audio Monitoring Device Disconnected (Reconnecting)",
+        "The playback device disconnected mid-stream (AUDCLNT_E_DEVICE_INVALIDATED). OBS 'TJCap (Audio)' is unaffected.",
         "1. Ignore this notice if you only capture audio in OBS.\n"
-        "2. Reconnect your headphones and restart capture to resume PC monitoring.",
+        "2. When using 'Follow Windows Default', audio resumes automatically once headphones reconnect.",
         false,
     },
     {
@@ -403,7 +551,7 @@ const DiagCodeSpec kSpecsEn[] = {
         "Shared Memory Allocation Failed (IosUsbVcamSharedMemV2)",
         "Insufficient Windows commit memory (pagefile) or a stale elevated process holding the section.",
         "1. Close memory-heavy applications and ensure the Windows pagefile is enabled.\n"
-        "2. Restart TJCap for iOS and OBS Studio.",
+        "2. Restart TJCap and OBS Studio.",
         false,
     },
     {
@@ -414,6 +562,16 @@ const DiagCodeSpec kSpecsEn[] = {
         "The background capture process exited with a non-zero code without a stop request.",
         "1. Check the exit code details and recent events below.\n"
         "2. Click 'Copy Report' or 'Report on GitHub' to submit the redacted log.",
+        false,
+    },
+    {
+        DiagCode::E504_DeviceAudioUnsupported,
+        DiagSeverity::Warning,
+        "TJCAP-E504",
+        "Android Internal Audio Unsupported — Video-Only Active",
+        "Rootless internal audio capture requires Android 11 (API 30) or later; video capture continues normally.",
+        "1. Video streaming is unaffected.\n"
+        "2. For Android 8-10 devices, use a 3.5mm audio cable to PC Line-In if audio is needed.",
         false,
     },
 };
@@ -504,14 +662,31 @@ DiagCode ParseDiagCodeToken(std::string_view token) {
 
 DiagCode ClassifyUsbOrTransportError(std::string_view raw_err) {
     std::string low = ToLowerCopy(raw_err);
-    if ((low.find("libusb-1.0.dll") != std::string::npos || low.find("libusb0.dll") != std::string::npos) &&
+    if ((low.find("libusb-1.0.dll") != std::string::npos || low.find("libusb0.dll") != std::string::npos ||
+         low.find("adb.exe") != std::string::npos || low.find("tjcap-server.jar") != std::string::npos) &&
         (low.find("missing") != std::string::npos || low.find("not found") != std::string::npos ||
          low.find("failed to load") != std::string::npos || low.find("unable to load") != std::string::npos)) {
         return DiagCode::E101_MissingCoreFiles;
     }
+    if (low.find("server version") != std::string::npos && low.find("doesn't match") != std::string::npos) {
+        return DiagCode::E207_AdbVersionConflict;
+    }
+    if (low.find("cannot bind") != std::string::npos || low.find("5037") != std::string::npos ||
+        low.find("failed to start daemon") != std::string::npos ||
+        low.find("failed to start adb daemon") != std::string::npos) {
+        return DiagCode::E105_AdbDaemonStartFailed;
+    }
+    if (low.find("unauthorized") != std::string::npos || low.find("allow usb debugging") != std::string::npos) {
+        return DiagCode::E305_AndroidUsbDebugUnauthorized;
+    }
+    if (low.find("offline") != std::string::npos || low.find("device busy") != std::string::npos) {
+        return DiagCode::E209_AndroidDeviceOffline;
+    }
     if (low.find("hvci") != std::string::npos || low.find("memory integrity") != std::string::npos ||
-        low.find("rollback") != std::string::npos || low.find("code 39") != std::string::npos ||
-        low.find("code 52") != std::string::npos || low.find("not_supported") != std::string::npos ||
+        low.find("rollback") != std::string::npos || low.find("cm_prob") != std::string::npos ||
+        low.find("code 19") != std::string::npos || low.find("code 39") != std::string::npos ||
+        low.find("code 43") != std::string::npos || low.find("code 52") != std::string::npos ||
+        low.find("not_supported") != std::string::npos ||
         low.find("code -12") != std::string::npos || low.find("(-12)") != std::string::npos) {
         return DiagCode::E205_UsbDriverBlockedOrCodeError;
     }
@@ -521,6 +696,22 @@ DiagCode ClassifyUsbOrTransportError(std::string_view raw_err) {
     }
     if (low.find("set_configuration") != std::string::npos) {
         return DiagCode::E302_SetConfigFailed;
+    }
+    if (low.find("forward") != std::string::npos && low.find("fail") != std::string::npos) {
+        return DiagCode::E208_AdbTunnelForwardFailed;
+    }
+    if (low.find("app_process") != std::string::npos || low.find("permission monitoring") != std::string::npos ||
+        low.find("securityexception") != std::string::npos ||
+        (low.find("push") != std::string::npos && low.find("tjcap-server") != std::string::npos)) {
+        return DiagCode::E306_AndroidAgentStartFailed;
+    }
+    if (low.find("claim aoa") != std::string::npos || low.find("no usb debugging") != std::string::npos ||
+        low.find("no permissions") != std::string::npos ||
+        (low.find("usb debugging") != std::string::npos &&
+         (low.find("disabled") != std::string::npos || low.find("not enabled") != std::string::npos ||
+          low.find("missing") != std::string::npos)) ||
+        (low.find("android") != std::string::npos && low.find("usb driver") != std::string::npos)) {
+        return DiagCode::E206_AndroidUsbDebugMissing;
     }
     if (low.find("entity not found") != std::string::npos ||
         low.find("libusb_error_not_found") != std::string::npos ||
@@ -544,6 +735,9 @@ DiagCode ClassifyUsbOrTransportError(std::string_view raw_err) {
     }
     if (low.find("bulk in") != std::string::npos || low.find("overflow") != std::string::npos ||
         low.find("pipe") != std::string::npos || low.find("libusb_error_io") != std::string::npos ||
+        low.find("socket closed") != std::string::npos || low.find("connection reset") != std::string::npos ||
+        low.find("recv failed") != std::string::npos || low.find("eof") != std::string::npos ||
+        low.find("disconnected") != std::string::npos ||
         low.find("(-1)") != std::string::npos || low.find("(-4)") != std::string::npos ||
         low.find("(-8)") != std::string::npos || low.find("(-9)") != std::string::npos) {
         return DiagCode::E304_UsbTransferIoDrop;
@@ -615,8 +809,8 @@ std::string DescribeProcessExitCode(uint32_t exit_code, AppLanguage lang) {
         case 0U:
             return s + (en ? " — Normal exit" : " — 正常結束");
         case 1U:
-            return s + (en ? " — Initialization error (see TJCAP-E code above, e.g. missing files, USB driver, or shared memory failure)"
-                           : " — 初始化錯誤（請查看上方對應 TJCAP-E 錯誤碼，如缺少檔案、USB 驅動或共享記憶體失敗）");
+            return s + (en ? " — Initialization error (see TJCAP-E code above, e.g. missing files, USB driver, ADB, or shared memory failure)"
+                           : " — 初始化錯誤（請查看上方對應 TJCAP-E 錯誤碼，如缺少檔案、USB 驅動、ADB 或共享記憶體失敗）");
         case 0xC0000135U:
             return s + (en ? " — STATUS_DLL_NOT_FOUND (missing required system DLL or incomplete ZIP extraction)"
                            : " — STATUS_DLL_NOT_FOUND（系統缺少必要系統 DLL 或未完整解壓縮程式資料夾）");
@@ -637,7 +831,7 @@ std::string DescribeProcessExitCode(uint32_t exit_code, AppLanguage lang) {
 std::string RedactSensitiveReportText(std::string_view raw_utf8) {
     std::string s(raw_utf8);
 
-    // 1. Mask Windows/macOS/Linux user profile directory names: Users\<name>\ or Users/<name>/
+    // 1. Mask Windows/macOS/Linux user profile directory names: Users\<name>\ or /home/<name>/
     std::string low = ToLowerCopy(s);
     size_t search_pos = 0;
     while (search_pos < s.size()) {
@@ -648,7 +842,6 @@ std::string RedactSensitiveReportText(std::string_view raw_utf8) {
         }
         size_t sep1 = u_pos + 5;
         if (sep1 < s.size() && (s[sep1] == '\\' || s[sep1] == '/')) {
-            char slash = s[sep1];
             size_t name_start = sep1 + 1;
             size_t name_end = name_start;
             while (name_end < s.size() && s[name_end] != '\\' && s[name_end] != '/' &&
@@ -663,32 +856,57 @@ std::string RedactSensitiveReportText(std::string_view raw_utf8) {
                     continue;
                 }
             }
-            (void)slash;
         }
         search_pos = u_pos + 5;
     }
 
-    // 2. Mask explicit "Serial=<value>" fields while keeping first 4 chars for model-family debugging
     search_pos = 0;
     while (search_pos < s.size()) {
-        size_t spos = s.find("Serial=", search_pos);
-        if (spos == std::string::npos) {
-            break;
+        size_t h_pos = s.find("/home/", search_pos);
+        if (h_pos == std::string::npos) break;
+        size_t name_start = h_pos + 6;
+        size_t name_end = name_start;
+        while (name_end < s.size() && s[name_end] != '/' && s[name_end] != '\r' && s[name_end] != '\n') {
+            ++name_end;
         }
-        size_t val_start = spos + 7;
-        size_t val_end = val_start;
-        while (val_end < s.size() &&
-               (std::isalnum(static_cast<unsigned char>(s[val_end])) || s[val_end] == '-')) {
-            ++val_end;
+        if (name_end > name_start && name_end < s.size() && s[name_end] == '/') {
+            std::string token = s.substr(name_start, name_end - name_start);
+            if (token != "<USER>") {
+                s.replace(name_start, name_end - name_start, "<USER>");
+                search_pos = name_start + 6;
+                continue;
+            }
         }
-        size_t len = val_end - val_start;
-        std::string val = s.substr(val_start, len);
-        if (len > 4 && val != "N/A") {
-            std::string masked = val.substr(0, 4) + "****-REDACTED";
-            s.replace(val_start, len, masked);
-            search_pos = val_start + masked.size();
-        } else {
-            search_pos = val_end;
+        search_pos = h_pos + 6;
+    }
+
+    // 2. Mask explicit "Serial=<value>", "serial=<value>", and ADB "-s <serial>" fields
+    const char* kMarkers[] = {"Serial=", "serial=", "-s "};
+    for (const char* marker : kMarkers) {
+        size_t mlen = std::strlen(marker);
+        search_pos = 0;
+        while (search_pos < s.size()) {
+            size_t spos = s.find(marker, search_pos);
+            if (spos == std::string::npos) {
+                break;
+            }
+            size_t val_start = spos + mlen;
+            while (val_start < s.size() && s[val_start] == ' ') ++val_start;
+            size_t val_end = val_start;
+            while (val_end < s.size() &&
+                   (std::isalnum(static_cast<unsigned char>(s[val_end])) ||
+                    s[val_end] == '-' || s[val_end] == '_' || s[val_end] == ':' || s[val_end] == '.')) {
+                ++val_end;
+            }
+            size_t len = val_end - val_start;
+            std::string val = s.substr(val_start, len);
+            if (len > 4 && val != "N/A" && val.find("REDACTED") == std::string::npos) {
+                std::string masked = val.substr(0, 4) + "****-REDACTED";
+                s.replace(val_start, len, masked);
+                search_pos = val_start + masked.size();
+            } else {
+                search_pos = val_end;
+            }
         }
     }
 
@@ -708,7 +926,7 @@ std::string RedactSensitiveReportText(std::string_view raw_utf8) {
                         break;
                     }
                 }
-                if (ok36 && ToLowerCopy(s.substr(i, 8)) != "8e74a2b1") {
+                if (ok36 && ToLowerCopy(s.substr(i, 8)) != "8e74a2b1" && ToLowerCopy(s.substr(i, 8)) != "8e74a2b2") {
                     std::string masked = s.substr(i, 4) + "****-UUID-REDACTED";
                     s.replace(i, 36, masked);
                     i += masked.size() - 1;
@@ -766,7 +984,7 @@ std::string BuildGitHubNewIssueUrl(
     AppLanguage lang) {
     const bool en = (lang == AppLanguage::EnUS);
     const auto& spec = LookupDiagSpec(primary_code, lang);
-    std::string title = (en ? "[Bug Report] TJCap for iOS v" : "[診斷回報] TJCap for iOS v") + std::string(app_version);
+    std::string title = (en ? "[Bug Report] TJCap v" : "[診斷回報] TJCap v") + std::string(app_version);
     if (primary_code != DiagCode::None) {
         title += " — ";
         title += spec.code_str;
@@ -778,7 +996,7 @@ std::string BuildGitHubNewIssueUrl(
     if (en) {
         body =
             "### Summary\n"
-            "(Device model, iOS version, USB cable/port)\n\n"
+            "(Device model, iOS / Android version, USB cable/port)\n\n"
             "### Detected Status\n";
         body += "- Version: `v" + std::string(app_version) + "`\n";
         if (primary_code != DiagCode::None) {
@@ -796,7 +1014,7 @@ std::string BuildGitHubNewIssueUrl(
     } else {
         body =
             "### 問題描述\n"
-            "（請補充裝置型號、iOS 版本與使用線材）\n\n"
+            "（請補充裝置型號、iOS / Android 版本與使用線材）\n\n"
             "### 偵測摘要\n";
         body += "- 版本：`v" + std::string(app_version) + "`\n";
         if (primary_code != DiagCode::None) {

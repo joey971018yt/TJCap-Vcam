@@ -1,6 +1,31 @@
 # Changelog
 
-紀錄 **TJCap for iOS**（原 `JCast for iOS`）各版本的功能與問題修正。
+紀錄 **TJCap**（由 `TJCap for iOS` 與 `TJCap for Android` 合併，原 `JCast for iOS`）各版本的功能與問題修正。
+
+---
+
+## [v3.0.0] - 2026-12-03
+
+### Added
+- **合併 Android 版並更名為 `TJCap`**：將原本的 `TJCap for iOS` 與 `TJCap for Android` 整合為單一 Windows 應用程式（`TJCap.exe`），共用單一 DirectShow 虛擬擷取卡 `TJCap (Video)` 與 `TJCap (Audio)`（沿用原有 COM `CLSID`，既有 OBS 場景無須重新建立）。
+- **非侵入式背景偵測與手動模式切換**：於設定區頂部新增「裝置模式」切換按鈕（`iOS (iPhone / iPad)` / `Android`），背景同步偵測雙平台 USB 裝置並顯示提示文字，但絕不自動誤切模式，避免多裝置誤判；選擇狀態儲存於 `HKCU\Software\TJCap\PlatformMode`。
+- **完整 Android 有線擷取管線**：
+  - 內建零驅動過濾 ADB 直連引擎（`runtime/adb.exe` + `runtime/tjcap-server.jar`），免安裝手機 App，支援最高 `3840p`、`60 / 120 FPS`、鎖定方向 / 自動旋轉，預設手機自動靜音並由電腦與 OBS 發聲（支援智慧攔截、系統混音、雙端同步與純畫面四種模式）。
+  - 內建 `TJCap Companion APK` + USB AOA 免開 USB 偵錯備援通道與「取得 APK」快速定位按鈕。
+- **11 項雙平台系統診斷**：新增 Android 專屬錯誤碼（`TJCAP-E105`、`E206`–`E209`、`E305`–`E306`、`E504`）與雙平台繁中 / 英文診斷報告，脫敏規則新增 `adb -s <serial>` 與 Linux 家目錄路徑遮罩。
+
+### Changed
+- **升級電腦音訊監聽引擎 (`WASAPI`)**：預設選項改為「跟隨 Windows 預設播放裝置」，支援耳機與藍牙裝置熱切換自動重連，並改用 CoreAudio Endpoint GUID（`id:<GUID>`）精準比對多語系裝置名稱；同時保留 OBS 靜音直出與 VB-Audio Virtual Cable 選項。
+- **安裝與修復安全性**：`ios_vcam_driver_setup.exe` 嚴格區分 iOS 與 Android 驅動策略 — 僅於 Apple iOS 父裝置掛載 `libusb0` 過濾層，並主動清除非 Apple 裝置上的殘留過濾層；Android 預設維持零核心過濾層。
+- **CI 發布條件**：`.github/workflows/windows-msvc-build.yml` 改為僅在明確推送版本標籤（`v*`）時發布 GitHub Release，一般分支與 PR 僅執行編譯、測試與封裝驗證。
+
+---
+
+## [v2.2.1] - 2026-11-30
+
+### Fixed
+- **修復 `libusb_open` 報錯 `-5 (Entity not found)`**：在 `usb_ios_transport.cpp` 新增直接呼叫 `libusb0.dll` 的 USB 傳輸後端作為主要路徑，繞過 `libusb-1.0` 在 `usbccgp` 複合裝置上忽略 `UpperFilters=libusb0` 的問題，不需 `libusbK.dll` 或 UsbDk。
+- **修正診斷錯誤分類**：`libusb_open` 的 `code -5 (Entity not found)` 改歸類為 `TJCAP-E202`，不再誤判為 `TJCAP-E203`（權限遭拒）。
 
 ---
 

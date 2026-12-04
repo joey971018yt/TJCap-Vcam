@@ -652,6 +652,7 @@ bool SharedCaptureConsumer::ReadStreamHealth(StreamHealthSnapshot& out_snapshot)
     out_snapshot.hw_accelerated = (hdr.stream_flags & kStreamFlagHwAccelerated) != 0;
     out_snapshot.mock_source = (hdr.stream_flags & kStreamFlagMockSource) != 0;
     out_snapshot.adaptive_res = (hdr.stream_flags & kStreamFlagAdaptiveRes) != 0;
+    out_snapshot.high_refresh = (hdr.stream_flags & kStreamFlagHighRefresh) != 0;
     out_snapshot.usb_speed_code = static_cast<uint8_t>((hdr.stream_flags >> 8) & 0xFU);
     out_snapshot.grade = EvaluateStreamHealthGrade(out_snapshot);
     return true;

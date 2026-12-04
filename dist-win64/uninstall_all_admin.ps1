@@ -13,10 +13,10 @@ if (-not $currentPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Adm
 Set-Location -LiteralPath $PSScriptRoot
 
 Write-Host "=============================================================" -ForegroundColor Cyan
-Write-Host "  TJCap for iOS 驅動與虛擬擷取卡移除程式" -ForegroundColor Cyan
+Write-Host "  TJCap 驅動與虛擬擷取卡移除程式" -ForegroundColor Cyan
 Write-Host "=============================================================" -ForegroundColor Cyan
 
-foreach ($procName in @("TJCap for iOS", "JCast for iOS", "ios_vcam_gui", "ios_vcam_host")) {
+foreach ($procName in @("TJCap", "TJCap for iOS", "TJCap for Android", "JCast for iOS", "ios_vcam_gui", "ios_vcam_host")) {
     $p = Get-Process -Name $procName -ErrorAction SilentlyContinue
     if ($p) {
         Stop-Process -Name $procName -Force -ErrorAction SilentlyContinue
@@ -31,5 +31,5 @@ if (Test-Path ".\ios_vcam_driver_setup.exe") {
 }
 
 Write-Host ""
-Write-Host "[完成] 已移除 USB 過濾層並反註冊 TJCap for iOS 虛擬擷取卡。" -ForegroundColor Green
+Write-Host "[完成] 已移除 USB 過濾層並反註冊 TJCap 虛擬擷取卡。" -ForegroundColor Green
 Read-Host "按 Enter 鍵關閉視窗"

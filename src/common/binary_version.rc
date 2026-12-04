@@ -17,10 +17,10 @@ BEGIN
         BLOCK "040404b0"
         BEGIN
             VALUE "CompanyName", "TJCap Project"
-            VALUE "FileDescription", "TJCap for iOS Core Engine"
+            VALUE "FileDescription", "TJCap Core Engine"
             VALUE "FileVersion", IOS_VCAM_VER_STR
             VALUE "LegalCopyright", "Copyright (C) 2026 TJCap Project"
-            VALUE "ProductName", "TJCap for iOS"
+            VALUE "ProductName", "TJCap"
             VALUE "ProductVersion", IOS_VCAM_VER_STR
         END
     END

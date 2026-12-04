@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ios_usb_vcam VERSION 2.2.1 LANGUAGES CXX)
+project(tjcap VERSION 3.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -19,13 +19,15 @@ else()
     endif()
 endif()
 
-# Core cross-platform protocol, image scaling, shared-memory IPC, updater, screenshot, language, diagnostics, and standalone iTunes-free pairing library
+# Unified cross-platform core library: iOS QuickTime/lockdownd + Android ADB/AOA protocols, USB probe, IPC, updater, screenshots, language, diagnostics
 add_library(ios_vcam_core STATIC
     src/protocol/coremedia_codec.cpp
     src/protocol/qt_session.cpp
     src/protocol/ios_lockdown_plist.cpp
     src/protocol/ios_pair_crypto.cpp
+    src/protocol/android_stream_protocol.cpp
     src/usb/ios_standalone_pair.cpp
+    src/usb/usb_android_probe.cpp
     src/common/image_convert.cpp
     src/common/shared_ipc.cpp
     src/common/app_updater.cpp
@@ -39,23 +41,26 @@ target_include_directories(ios_vcam_core PUBLIC
 if(UNIX AND NOT APPLE)
     target_link_libraries(ios_vcam_core PUBLIC pthread rt)
 endif()
+if(WIN32)
+    target_link_libraries(ios_vcam_core PUBLIC setupapi cfgmgr32)
+endif()
 
-# Automated unit tests (buildable on both Linux and Windows)
+# Automated unit tests (buildable & runnable on both Linux and Windows)
 add_executable(ios_vcam_tests
     tests/test_protocol_and_pipeline.cpp
 )
 target_link_libraries(ios_vcam_tests PRIVATE ios_vcam_core)
 if(WIN32)
-    target_link_libraries(ios_vcam_tests PRIVATE winhttp bcrypt shell32 ole32 advapi32 user32 windowscodecs)
+    target_link_libraries(ios_vcam_tests PRIVATE winhttp bcrypt shell32 ole32 advapi32 user32 windowscodecs setupapi cfgmgr32)
 endif()
 if(MINGW)
     target_link_options(ios_vcam_tests PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
 add_test(NAME protocol_and_pipeline_tests COMMAND ios_vcam_tests)
 
-# Windows-native targets: DirectShow Virtual Capture Card DLL, Host Daemon, Driver Setup, and GUI App
+# Windows-native targets: DirectShow Virtual Capture Card DLL, Unified Host Daemon, Driver Setup, and TJCap GUI App
 if(WIN32)
-    # 1. DirectShow Video + Audio Virtual Capture Card DLL
+    # 1. DirectShow Video + Audio Virtual Capture Card DLL — TJCap (Video) & TJCap (Audio)
     add_library(ios_vcam_dshow SHARED
         src/dshow/dll_main.cpp
         src/dshow/video_capture_filter.cpp
@@ -93,10 +98,12 @@ if(WIN32)
         )
     endif()
 
-    # 2. iOS USB Capture, Hardware H.264 Decoder & WASAPI Audio Router Host Executable
+    # 2. Unified iOS + Android USB Capture, Hardware H.264 Decoder & WASAPI Audio Router Host Executable
     add_executable(ios_vcam_host
         src/host/host_main.cpp
         src/usb/usb_ios_transport.cpp
+        src/usb/adb_stream_session.cpp
+        src/usb/usb_aoa_session.cpp
         src/decoder/mf_h264_decoder.cpp
         src/decoder/wasapi_renderer.cpp
         src/common/binary_version.rc
@@ -106,6 +113,9 @@ if(WIN32)
     )
     target_link_libraries(ios_vcam_host PRIVATE
         ios_vcam_core
+        ws2_32
+        setupapi
+        cfgmgr32
         ole32
         oleaut32
         uuid
@@ -124,7 +134,7 @@ if(WIN32)
         target_link_options(ios_vcam_host PRIVATE -static -static-libgcc -static-libstdc++)
     endif()
 
-    # 3. Safe UpperFilter Driver & DirectShow Registration Tool
+    # 3. Unified Safe UpperFilter Driver, ADB Service & DirectShow Registration Tool
     add_executable(ios_vcam_driver_setup
         src/driver_tool/driver_setup_main.cpp
         src/common/binary_version.rc
@@ -133,6 +143,7 @@ if(WIN32)
         ${CMAKE_CURRENT_SOURCE_DIR}/include
     )
     target_link_libraries(ios_vcam_driver_setup PRIVATE
+        ios_vcam_core
         setupapi
         newdev
         cfgmgr32
@@ -145,7 +156,7 @@ if(WIN32)
         target_link_options(ios_vcam_driver_setup PRIVATE -static -static-libgcc -static-libstdc++)
     endif()
 
-    # 4. One-Click Graphical App (ios_vcam_gui.exe) with custom App Icon, USB Speed Probe & PerMonitorV2 DPI manifest
+    # 4. Unified Graphical App (TJCap.exe / ios_vcam_gui.exe) with custom App Icon & PerMonitorV2 DPI manifest
     set(IOS_VCAM_GUI_EXTRA_SRCS src/gui/ios_vcam_gui.rc)
     if(MSVC)
         list(APPEND IOS_VCAM_GUI_EXTRA_SRCS src/gui/ios_vcam_gui.manifest)

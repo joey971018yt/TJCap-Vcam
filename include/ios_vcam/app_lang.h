@@ -16,6 +16,15 @@ enum class AppLanguagePref : uint8_t {
     EnUS = 2,
 };
 
+enum class DevicePlatformMode : uint8_t {
+    Ios = 0,
+    Android = 1,
+};
+
+// Serializes / parses user-selected platform mode ("ios" / "android")
+const char* PlatformModeToConfigValue(DevicePlatformMode mode);
+DevicePlatformMode ParsePlatformModeValue(std::string_view value);
+
 // Serializes preference for persistent config/registry storage ("auto", "zh-TW", "en-US")
 const char* LanguagePrefToConfigValue(AppLanguagePref pref);
 
@@ -26,11 +35,15 @@ AppLanguagePref ParseLanguagePrefValue(std::string_view value);
 AppLanguage ResolveEffectiveLanguage(AppLanguagePref pref, uint16_t windows_lang_id);
 
 #ifdef _WIN32
-// Loads saved language preference from HKCU\Software\TJCapForiOS (falls back to legacy JCastForiOS if unset)
+// Loads saved language preference from HKCU\Software\TJCap (falls back to legacy TJCapForiOS / JCastForiOS)
 AppLanguagePref LoadSavedLanguagePref();
 
-// Saves language preference to HKCU\Software\TJCapForiOS (no UAC elevation required)
+// Saves language preference to HKCU\Software\TJCap (no UAC elevation required)
 bool SaveLanguagePref(AppLanguagePref pref);
+
+// Loads / saves user-selected capture platform mode (iOS vs Android) in HKCU\Software\TJCap
+DevicePlatformMode LoadSavedPlatformMode();
+bool SavePlatformMode(DevicePlatformMode mode);
 
 // Detects effective language from current Windows user UI language
 AppLanguage DetectSystemDefaultLanguage();

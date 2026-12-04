@@ -1,8 +1,9 @@
-name: Windows x64 MSVC App & Installer Build (TJCap for iOS)
+name: Windows x64 MSVC App & Installer Build (TJCap)
 
 on:
   push:
     branches: [ "**" ]
+    tags: [ "v*" ]
   pull_request:
   workflow_dispatch:
 
@@ -22,15 +23,17 @@ jobs:
       - name: Build Release binaries (MSVC with CFG / CET / High-Entropy ASLR / DEP)
         run: cmake --build build-msvc --config Release --parallel
 
-      - name: Run protocol, USB speed gating, updater & media pipeline unit tests on Windows
+      - name: Run iOS & Android protocol, USB gating, updater & pipeline unit tests on Windows
         run: .\build-msvc\Release\ios_vcam_tests.exe
 
       - name: Stage native MSVC App & Portable bundle
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path "release-msvc-win64\drivers" | Out-Null
+          New-Item -ItemType Directory -Force -Path "release-msvc-win64\runtime" | Out-Null
+          New-Item -ItemType Directory -Force -Path "release-msvc-win64\companion" | Out-Null
           Copy-Item "build-msvc\Release\ios_vcam_gui.exe" "release-msvc-win64\"
-          Copy-Item "build-msvc\Release\ios_vcam_gui.exe" "release-msvc-win64\TJCap for iOS.exe"
+          Copy-Item "build-msvc\Release\ios_vcam_gui.exe" "release-msvc-win64\TJCap.exe"
           Copy-Item "build-msvc\Release\ios_vcam_dshow.dll" "release-msvc-win64\"
           Copy-Item "build-msvc\Release\ios_vcam_host.exe" "release-msvc-win64\"
           Copy-Item "build-msvc\Release\ios_vcam_driver_setup.exe" "release-msvc-win64\"
@@ -48,22 +51,30 @@ jobs:
           if (Test-Path "dist-win64\drivers\*") {
             Copy-Item "dist-win64\drivers\*" "release-msvc-win64\drivers\"
           }
+          if (Test-Path "runtime\*") {
+            Copy-Item "runtime\*" "release-msvc-win64\runtime\"
+          }
+          if (Test-Path "companion\*") {
+            Copy-Item "companion\*" "release-msvc-win64\companion\"
+          }
 
-          # Create clean Portable App ZIP (TJCap-for-iOS-Portable-v2.2.6.zip)
-          New-Item -ItemType Directory -Force -Path "build-installer\TJCap-for-iOS" | Out-Null
-          Copy-Item "release-msvc-win64\TJCap for iOS.exe" "build-installer\TJCap-for-iOS\"
-          Copy-Item "release-msvc-win64\ios_vcam_gui.exe" "build-installer\TJCap-for-iOS\"
-          Copy-Item "release-msvc-win64\ios_vcam_host.exe" "build-installer\TJCap-for-iOS\"
-          Copy-Item "release-msvc-win64\ios_vcam_driver_setup.exe" "build-installer\TJCap-for-iOS\"
-          Copy-Item "release-msvc-win64\ios_vcam_dshow.dll" "build-installer\TJCap-for-iOS\"
-          Copy-Item "release-msvc-win64\libusb-1.0.dll" "build-installer\TJCap-for-iOS\"
-          Copy-Item "release-msvc-win64\README.md" "build-installer\TJCap-for-iOS\"
-          Copy-Item "release-msvc-win64\CHANGELOG.md" "build-installer\TJCap-for-iOS\"
-          Copy-Item "release-msvc-win64\LICENSE" "build-installer\TJCap-for-iOS\"
-          Copy-Item "release-msvc-win64\NOTICE" "build-installer\TJCap-for-iOS\"
-          Copy-Item "release-msvc-win64\THIRD_PARTY_NOTICES.md" "build-installer\TJCap-for-iOS\"
-          Copy-Item -Recurse "release-msvc-win64\drivers" "build-installer\TJCap-for-iOS\drivers"
-          Compress-Archive -Path "build-installer\TJCap-for-iOS" -DestinationPath "build-installer\TJCap-for-iOS-Portable-v2.2.6.zip" -Force
+          # Create clean Portable App ZIP (TJCap-Portable-v3.0.0.zip)
+          New-Item -ItemType Directory -Force -Path "build-installer\TJCap" | Out-Null
+          Copy-Item "release-msvc-win64\TJCap.exe" "build-installer\TJCap\"
+          Copy-Item "release-msvc-win64\ios_vcam_gui.exe" "build-installer\TJCap\"
+          Copy-Item "release-msvc-win64\ios_vcam_host.exe" "build-installer\TJCap\"
+          Copy-Item "release-msvc-win64\ios_vcam_driver_setup.exe" "build-installer\TJCap\"
+          Copy-Item "release-msvc-win64\ios_vcam_dshow.dll" "build-installer\TJCap\"
+          Copy-Item "release-msvc-win64\libusb-1.0.dll" "build-installer\TJCap\"
+          Copy-Item "release-msvc-win64\README.md" "build-installer\TJCap\"
+          Copy-Item "release-msvc-win64\CHANGELOG.md" "build-installer\TJCap\"
+          Copy-Item "release-msvc-win64\LICENSE" "build-installer\TJCap\"
+          Copy-Item "release-msvc-win64\NOTICE" "build-installer\TJCap\"
+          Copy-Item "release-msvc-win64\THIRD_PARTY_NOTICES.md" "build-installer\TJCap\"
+          Copy-Item -Recurse "release-msvc-win64\drivers" "build-installer\TJCap\drivers"
+          Copy-Item -Recurse "release-msvc-win64\runtime" "build-installer\TJCap\runtime"
+          Copy-Item -Recurse "release-msvc-win64\companion" "build-installer\TJCap\companion"
+          Compress-Archive -Path "build-installer\TJCap" -DestinationPath "build-installer\TJCap-Portable-v3.0.0.zip" -Force
 
       - name: Build Windows App Setup.exe via Inno Setup 6
         shell: pwsh
@@ -78,50 +89,51 @@ jobs:
           }
           & $iscc "installer\ios_usb_capture.iss"
 
-      - name: Upload native MSVC binaries & TJCap for iOS App packages
+      - name: Upload native MSVC binaries & TJCap App packages
         uses: actions/upload-artifact@v4
         with:
-          name: tjcap-for-ios-app-packages
+          name: tjcap-win64-packages
           path: |
             release-msvc-win64/
-            build-installer/TJCap-for-iOS-Setup-v2.2.6.exe
-            build-installer/TJCap-for-iOS-Portable-v2.2.6.zip
+            build-installer/TJCap-Setup-v3.0.0.exe
+            build-installer/TJCap-Portable-v3.0.0.zip
 
-      - name: Publish TJCap for iOS Setup.exe & Portable.zip to GitHub Release v2.2.6
-        if: github.event_name != 'pull_request'
+      - name: Publish TJCap Setup.exe & Portable.zip to GitHub Release (Tag only)
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          $notes = @'
-          ## TJCap for iOS v2.2.6
+          $tag = $env:GITHUB_REF_NAME
+          $notes = @"
+          ## TJCap $tag
 
-          ### 流暢度與效能優化（零驅動／協定衝突）/ Smoothness & Performance
-          1. **解除 GUI 每 2 秒定期微卡頓**：將 `ProbeSystemHealth` 與待機 USB 速率探測移至背景執行緒非同步執行，擷取期間停用 2 秒週期性 `SetupDi` 掃描，消除預覽與獨立監視器定期頓挫。
-          2. **降低畫面延遲（`FEED` 先送 `NEED` 再解碼）**：在維持嚴格 1:1 協定流控的前提下，先送出下一幀 `NEED` 再執行 H.264 解碼，讓 USB 傳輸與解碼並行重疊。
-          3. **減少關鍵影格拷貝與緩衝搬移**：IDR 關鍵影格改為單趟條件式補齊 `SPS/PPS`（省掉 50% 分配與拷貝），`rx_buffer_` 改為滑動視窗避免重複線性搬移。
-          4. **DirectShow（OBS 端）免雙重拷貝 + 靜止畫面快取 + 防撕裂校驗**：OBS 原生 1:1 `NV12` 改為單次 `memcpy` 直寫並省下約 14.7 MB 中轉緩衝；縮放／轉色模式在畫面靜止（VFR）時直接重用快取，並加入 `frame_seq` Seqlock 一致性檢查。
-          5. **高負載防掉幀（Windows MMCSS 多媒體執行緒優先權）**：於 `ios_vcam_host` 串流迴圈與 DirectShow 視訊／音訊推流執行緒掛載 `avrt.dll` MMCSS 優先權，遊戲與 OBS 滿載時依然維持穩定 60fps。
-          - 完整保留 `v2.2.5` 的 12 階段 `S01..S12` 深度診斷與 Apple USB PnP X 光掃描功能。
+          ### 主要變更 / What's New
+          - **單一統一版本 (`TJCap`)**：將原本的 TJCap for iOS 與 TJCap for Android 合併為單一 Windows 應用程式，共用 `TJCap (Video)` 與 `TJCap (Audio)` DirectShow 虛擬擷取卡（保留原有 CLSID，OBS 場景無須重建）。
+          - **非侵入式背景偵測 + 手動模式切換**：背景同步偵測 iOS 與 Android USB 裝置並顯示狀態提示，但絕不自動誤切模式，由使用者明確選擇 `iOS (iPhone / iPad)` 或 `Android`。
+          - **完整 Android 有線擷取能力**：內建零驅動過濾 ADB 直連（免裝手機 App，最高 3840p / 120 FPS / 手機靜音僅電腦與 OBS 發聲）與 Companion APK USB AOA 免偵錯備援。
+          - **升級 WASAPI 電腦音訊監聽引擎**：預設跟隨 Windows 預設播放裝置並支援耳機 / 藍牙熱切換自動重連，同步保留 OBS 靜音直出與 VB-Audio Virtual Cable 選項。
 
           ### 下載說明 / Downloads
-          - **安裝版 (Recommended)**：`TJCap-for-iOS-Setup-v2.2.6.exe`
-          - **免安裝便攜版 (Portable)**：`TJCap-for-iOS-Portable-v2.2.6.zip`
-          - 已安裝舊版的使用者可直接在程式內點擊「檢查更新 / 升級」完成更新。
-          '@
-          gh release view v2.2.6 >$null 2>&1
+          - **安裝版 (Recommended)**：`TJCap-Setup-v3.0.0.exe`
+          - **免安裝便攜版 (Portable)**：`TJCap-Portable-v3.0.0.zip`
+          - **Android 免偵錯備援 App（選用）**：`TJCap-Companion-v1.0.0.apk`
+          "@
+          gh release view $tag >$null 2>&1
           if ($LASTEXITCODE -eq 0) {
-            gh release edit v2.2.6 `
-              --title "TJCap for iOS v2.2.6" `
+            gh release edit $tag `
+              --title "TJCap $tag" `
               --notes $notes
-            gh release upload v2.2.6 `
-              "build-installer\TJCap-for-iOS-Setup-v2.2.6.exe" `
-              "build-installer\TJCap-for-iOS-Portable-v2.2.6.zip" `
+            gh release upload $tag `
+              "build-installer\TJCap-Setup-v3.0.0.exe" `
+              "build-installer\TJCap-Portable-v3.0.0.zip" `
+              "companion\TJCap-Companion-v1.0.0.apk" `
               --clobber
           } else {
-            gh release create v2.2.6 `
-              "build-installer\TJCap-for-iOS-Setup-v2.2.6.exe" `
-              "build-installer\TJCap-for-iOS-Portable-v2.2.6.zip" `
-              --title "TJCap for iOS v2.2.6" `
+            gh release create $tag `
+              "build-installer\TJCap-Setup-v3.0.0.exe" `
+              "build-installer\TJCap-Portable-v3.0.0.zip" `
+              "companion\TJCap-Companion-v1.0.0.apk" `
+              --title "TJCap $tag" `
               --notes $notes
           }

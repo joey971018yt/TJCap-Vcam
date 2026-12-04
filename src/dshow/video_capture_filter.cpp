@@ -389,7 +389,7 @@ public:
 
     STDMETHODIMP QueryVendorInfo(LPWSTR* pVendorInfo) override {
         if (!pVendorInfo) return E_POINTER;
-        const wchar_t* v = L"iOS USB 2K+ Adaptive Capture Card";
+        const wchar_t* v = L"TJCap USB 2K+ Adaptive Capture Card";
         size_t bytes = (wcslen(v) + 1) * sizeof(wchar_t);
         *pVendorInfo = static_cast<LPWSTR>(CoTaskMemAlloc(bytes));
         if (!*pVendorInfo) return E_OUTOFMEMORY;

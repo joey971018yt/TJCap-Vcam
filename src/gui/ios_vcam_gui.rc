@@ -21,12 +21,12 @@ BEGIN
         BLOCK "040404b0"
         BEGIN
             VALUE "CompanyName", "TJCap Project"
-            VALUE "FileDescription", "TJCap for iOS (USB Speed Adaptive 2K+ Capture App)"
+            VALUE "FileDescription", "TJCap (iOS & Android USB Virtual Capture Card)"
             VALUE "FileVersion", IOS_VCAM_VER_STR
-            VALUE "InternalName", "TJCapForIos"
+            VALUE "InternalName", "TJCap"
             VALUE "LegalCopyright", "Copyright (C) 2026 TJCap Project"
-            VALUE "OriginalFilename", "TJCap for iOS.exe"
-            VALUE "ProductName", "TJCap for iOS"
+            VALUE "OriginalFilename", "TJCap.exe"
+            VALUE "ProductName", "TJCap"
             VALUE "ProductVersion", IOS_VCAM_VER_STR
         END
     END

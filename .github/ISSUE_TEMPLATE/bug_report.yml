@@ -11,8 +11,8 @@ body:
   - type: input
     id: device_env
     attributes:
-      label: 裝置型號、iOS 版本與線材 (Device, iOS & Cable)
-      placeholder: "例：iPhone 16 Pro (iOS 18.2) / USB-C 3.2 線接主機板後方"
+      label: 裝置型號、系統版本與線材 (Device, iOS / Android & Cable)
+      placeholder: "例：iPhone 16 Pro (iOS 18.2) 或 Pixel 8 Pro (Android 15) / USB-C 3.2 線接主機板後方"
     validations:
       required: true
   - type: textarea

@@ -19,33 +19,41 @@ enum class DiagCode : uint16_t {
     None = 0,
 
     // E1xx: System Environment & Core Files
-    E101_MissingCoreFiles       = 101,
-    E102_MissingAppleService    = 102,
-    E103_MissingMediaFoundation = 103,
-    E104_DshowNotRegistered     = 104,
+    E101_MissingCoreFiles           = 101,
+    E102_MissingAppleService        = 102,
+    E103_MissingMediaFoundation     = 103,
+    E104_DshowNotRegistered         = 104,
+    E105_AdbDaemonStartFailed       = 105,
 
-    // E2xx: USB Driver, Filter & Interface Access
-    E201_ZadigDriverConflict    = 201,
-    E202_UpperFilterMissing     = 202,
-    E203_UsbOpenAccessDenied    = 203,
-    E204_UsbInterfaceBusy       = 204,
+    // E2xx: USB Driver, Filter, ADB & Interface Access
+    E201_ZadigDriverConflict        = 201,
+    E202_UpperFilterMissing         = 202,
+    E203_UsbOpenAccessDenied        = 203,
+    E204_UsbInterfaceBusy           = 204,
     E205_UsbDriverBlockedOrCodeError = 205,
+    E206_AndroidUsbDebugMissing     = 206,
+    E207_AdbVersionConflict         = 207,
+    E208_AdbTunnelForwardFailed     = 208,
+    E209_AndroidDeviceOffline       = 209,
 
-    // E3xx: iOS Pairing, Trust, Handshake & USB Cable I/O
-    E301_IosNotTrustedOrLocked  = 301,
-    E302_SetConfigFailed        = 302,
-    E303_HandshakeNoFrames      = 303,
-    E304_UsbTransferIoDrop      = 304,
+    // E3xx: iOS/Android Pairing, Trust, Handshake & USB Cable I/O
+    E301_IosNotTrustedOrLocked      = 301,
+    E302_SetConfigFailed            = 302,
+    E303_HandshakeNoFrames          = 303,
+    E304_UsbTransferIoDrop          = 304,
+    E305_AndroidUsbDebugUnauthorized = 305,
+    E306_AndroidAgentStartFailed    = 306,
 
     // E4xx: H.264 Video Decoder & GPU Hardware Acceleration
-    E401_DecoderInitFailed      = 401,
-    E402_GpuFallbackToSoftware  = 402,
-    E403_HighDecodeLatency      = 403,
+    E401_DecoderInitFailed          = 401,
+    E402_GpuFallbackToSoftware      = 402,
+    E403_HighDecodeLatency          = 403,
 
     // E5xx: Audio Routing, Shared Memory & Host Process Crash
-    E501_AudioEndpointLost      = 501,
-    E502_SharedMemInitFailed    = 502,
-    E503_HostUnexpectedExit     = 503,
+    E501_AudioEndpointLost          = 501,
+    E502_SharedMemInitFailed        = 502,
+    E503_HostUnexpectedExit         = 503,
+    E504_DeviceAudioUnsupported     = 504,
 };
 
 struct DiagCodeSpec {

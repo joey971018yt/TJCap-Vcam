@@ -1,3 +1,4 @@
+#include "ios_vcam/adb_stream_session.h"
 #include "ios_vcam/app_lang.h"
 #include "ios_vcam/app_resource.h"
 #include "ios_vcam/app_updater.h"
@@ -7,6 +8,7 @@
 #include "ios_vcam/ios_standalone_pair.h"
 #include "ios_vcam/screenshot_util.h"
 #include "ios_vcam/shared_ipc.h"
+#include "ios_vcam/usb_android_probe.h"
 #include "ios_vcam/usb_ios_transport.h"
 #include "ios_vcam/wasapi_renderer.h"
 
@@ -57,6 +59,12 @@ constexpr int kIdChkInlinePreview = 1014;
 constexpr int kIdBtnDiagnostics = 1015;
 constexpr int kIdComboLanguage = 1016;
 constexpr int kIdEditLog = 1020;
+constexpr int kIdBtnModeIos = 1021;
+constexpr int kIdBtnModeAndroid = 1022;
+constexpr int kIdComboAndroidConn = 1023;
+constexpr int kIdBtnOpenApk = 1024;
+constexpr int kIdComboAndroidFps = 1025;
+constexpr int kIdComboAndroidPhoneAudio = 1026;
 
 constexpr UINT kWmAppendLog = WM_APP + 1;
 constexpr UINT kWmHostExited = WM_APP + 2;
@@ -531,6 +539,15 @@ enum class IosUsbState {
     PluggedReady,
 };
 
+enum class AndroidUsbState {
+    Unplugged,
+    PluggedNoUsbDebug,
+    PluggedUnauthorized,
+    PluggedOffline,
+    PluggedHardwareFault,
+    PluggedReady,
+};
+
 struct SystemHealth {
     DshowRegState dshow = DshowRegState::NotRegistered;
     bool libusb_service_ok = false;
@@ -543,7 +560,21 @@ struct SystemHealth {
     ULONG ios_pnp_problem_code = 0;
     IosUsbState ios_usb = IosUsbState::Unplugged;
     std::wstring ios_service_name;
+
+    // Android runtime & USB / ADB status (non-intrusive background probe)
+    bool adb_runtime_ok = false;
+    bool server_jar_ok = false;
+    bool companion_apk_ok = false;
+    bool android_usb_present = false;
+    bool android_adb_iface = false;
+    UsbLinkSpeed android_usb_speed = UsbLinkSpeed::Unknown;
+    uint32_t android_pnp_problem_code = 0;
+    AndroidUsbState android_usb = AndroidUsbState::Unplugged;
+    std::wstring android_device_desc;
+    std::wstring android_serial;
+
     std::vector<std::wstring> missing_core_files;
+    std::vector<std::wstring> missing_android_files;
     std::wstring os_version_desc;
     std::wstring hw_summary_desc;
 };
@@ -671,6 +702,7 @@ std::filesystem::path AppDir() {
 
 void UnblockDownloadedFiles(const std::filesystem::path& base_dir) {
     const wchar_t* rel_files[] = {
+        L"TJCap.exe",
         L"TJCap for iOS.exe",
         L"ios_vcam_gui.exe",
         L"ios_vcam_dshow.dll",
@@ -682,6 +714,11 @@ void UnblockDownloadedFiles(const std::filesystem::path& base_dir) {
         L"uninstall_all_admin.ps1",
         L"drivers\\libusb0.sys",
         L"drivers\\libusb0.dll",
+        L"runtime\\adb.exe",
+        L"runtime\\AdbWinApi.dll",
+        L"runtime\\AdbWinUsbApi.dll",
+        L"runtime\\tjcap-server.jar",
+        L"companion\\TJCap-Companion-v1.0.0.apk",
     };
     for (const wchar_t* rel : rel_files) {
         std::wstring ads = (base_dir / rel).wstring() + L":Zone.Identifier";
@@ -704,7 +741,10 @@ std::vector<std::wstring> ParseMultiSz(const BYTE* raw, DWORD byte_len) {
     return list;
 }
 
-SystemHealth ProbeSystemHealth(const std::filesystem::path& base_dir) {
+SystemHealth ProbeSystemHealth(
+    const std::filesystem::path& base_dir,
+    bool allow_adb_query = false,
+    bool force_adb_query = false) {
     SystemHealth h;
     std::error_code ec;
     h.libusb_dll_present = std::filesystem::exists(base_dir / L"libusb-1.0.dll", ec);
@@ -723,6 +763,25 @@ SystemHealth ProbeSystemHealth(const std::filesystem::path& base_dir) {
             h.missing_core_files.emplace_back(req);
         }
     }
+
+    const std::filesystem::path adb_exe = ResolveBundledAdbPath(base_dir);
+    const std::filesystem::path server_jar = ResolveBundledServerJarPath(base_dir);
+    const wchar_t* kAndroidFiles[] = {
+        L"runtime\\adb.exe",
+        L"runtime\\AdbWinApi.dll",
+        L"runtime\\AdbWinUsbApi.dll",
+        L"runtime\\tjcap-server.jar",
+    };
+    for (const wchar_t* req : kAndroidFiles) {
+        if (!std::filesystem::exists(base_dir / req, ec)) {
+            h.missing_android_files.emplace_back(req);
+        }
+    }
+    h.adb_runtime_ok = std::filesystem::exists(adb_exe, ec) &&
+                       std::filesystem::exists(adb_exe.parent_path() / L"AdbWinApi.dll", ec) &&
+                       std::filesystem::exists(adb_exe.parent_path() / L"AdbWinUsbApi.dll", ec);
+    h.server_jar_ok = std::filesystem::exists(server_jar, ec);
+    h.companion_apk_ok = std::filesystem::exists(base_dir / L"companion\\TJCap-Companion-v1.0.0.apk", ec);
 
     wchar_t sys_dir[MAX_PATH] = {0};
     if (GetSystemDirectoryW(sys_dir, MAX_PATH) > 0) {
@@ -825,6 +884,7 @@ SystemHealth ProbeSystemHealth(const std::filesystem::path& base_dir) {
         h.apple_service_installed = true;
     }
 
+    // 1. Non-intrusive iOS USB probe (Apple VID_05AC parent devices)
     HDEVINFO dev_info = SetupDiGetClassDevsW(nullptr, L"USB", nullptr, DIGCF_ALLCLASSES | DIGCF_PRESENT);
     if (dev_info != INVALID_HANDLE_VALUE) {
         SP_DEVINFO_DATA dev_data{};
@@ -885,6 +945,74 @@ SystemHealth ProbeSystemHealth(const std::filesystem::path& base_dir) {
             break;
         }
         SetupDiDestroyDeviceInfoList(dev_info);
+    }
+
+    // 2. Non-intrusive Android USB + optional ADB probe
+    uint16_t android_bcd = 0;
+    bool any_android = false;
+    bool adb_iface = false;
+    std::string android_hw_desc;
+    uint32_t android_prob = 0;
+    h.android_usb_speed = ProbeConnectedAndroidLinkSpeed(
+        &android_bcd, &any_android, &adb_iface, &android_hw_desc, &android_prob);
+    h.android_usb_present = any_android || adb_iface;
+    h.android_adb_iface = adb_iface;
+    h.android_pnp_problem_code = android_prob;
+    if (!android_hw_desc.empty()) {
+        h.android_device_desc = Utf8ToWide(android_hw_desc);
+    }
+
+    if (android_prob != 0) {
+        h.android_usb = AndroidUsbState::PluggedHardwareFault;
+    } else if (h.adb_runtime_ok && (force_adb_query || (allow_adb_query && (any_android || adb_iface)))) {
+        std::vector<AdbDeviceEntry> devs;
+        if (QueryConnectedAdbDevices(adb_exe, devs, nullptr, 1500U) && !devs.empty()) {
+            const AdbDeviceEntry* chosen = &devs[0];
+            for (const auto& d : devs) {
+                if (!d.is_wireless && d.state == AdbDeviceState::Authorized) {
+                    chosen = &d;
+                    break;
+                }
+            }
+            if (chosen->state != AdbDeviceState::Authorized) {
+                for (const auto& d : devs) {
+                    if (!d.is_wireless) {
+                        chosen = &d;
+                        break;
+                    }
+                }
+            }
+            h.android_usb_present = true;
+            h.android_serial = Utf8ToWide(chosen->serial);
+            if (!chosen->model.empty()) {
+                h.android_device_desc = Utf8ToWide(chosen->model);
+            }
+            switch (chosen->state) {
+                case AdbDeviceState::Authorized:
+                    h.android_usb = AndroidUsbState::PluggedReady;
+                    break;
+                case AdbDeviceState::Unauthorized:
+                    h.android_usb = AndroidUsbState::PluggedUnauthorized;
+                    break;
+                case AdbDeviceState::Offline:
+                    h.android_usb = AndroidUsbState::PluggedOffline;
+                    break;
+                case AdbDeviceState::NoPermissions:
+                    h.android_usb = AndroidUsbState::PluggedHardwareFault;
+                    break;
+                default:
+                    h.android_usb = any_android ? AndroidUsbState::PluggedNoUsbDebug : AndroidUsbState::Unplugged;
+                    break;
+            }
+        } else if (adb_iface) {
+            h.android_usb = AndroidUsbState::PluggedOffline;
+        } else if (any_android) {
+            h.android_usb = AndroidUsbState::PluggedNoUsbDebug;
+        }
+    } else if (adb_iface) {
+        h.android_usb = AndroidUsbState::PluggedReady;
+    } else if (any_android) {
+        h.android_usb = AndroidUsbState::PluggedNoUsbDebug;
     }
 
     return h;
@@ -1007,7 +1135,7 @@ public:
         int pos_y = prc.top + ((prc.bottom - prc.top) - dlg_h) / 2;
 
         std::wstring title =
-            std::wstring(LText(lang_, L"TJCap for iOS — 發現新版本 ", L"TJCap for iOS — Update Available ")) +
+            std::wstring(LText(lang_, L"TJCap — 發現新版本 ", L"TJCap — Update Available ")) +
             Utf8ToWide(info_.latest.tag_name);
         EnableWindow(parent_, FALSE);
 
@@ -1192,7 +1320,7 @@ private:
         wchar_t tmp_buf[MAX_PATH * 2] = {0};
         DWORD n = GetTempPathW(MAX_PATH * 2 - 1, tmp_buf);
         std::filesystem::path tmp_dir = (n > 0) ? std::filesystem::path(tmp_buf) : app_dir_;
-        tmp_dir /= L"TJCap_For_iOS_Update";
+        tmp_dir /= L"TJCap_Update";
         std::filesystem::path safe_leaf = std::filesystem::path(Utf8ToWide(target_asset_.name)).filename();
         if (safe_leaf.empty()) safe_leaf = use_setup_exe_ ? L"TJCap-Update-Setup.exe" : L"TJCap-Update-Portable.zip";
         downloaded_file_ = tmp_dir / safe_leaf;
@@ -1804,7 +1932,9 @@ public:
         HFONT font_title,
         HFONT font_mono,
         HICON icon_small,
-        UsbLinkSpeed usb_speed,
+        DevicePlatformMode platform_mode,
+        UsbLinkSpeed ios_usb_speed,
+        UsbLinkSpeed android_usb_speed,
         const StreamHealthSnapshot& telem,
         std::vector<DiagEventRecord> faults,
         std::wstring raw_log_text,
@@ -1823,7 +1953,9 @@ public:
           font_title_(font_title),
           font_mono_(font_mono),
           icon_small_(icon_small),
-          usb_speed_(usb_speed),
+          platform_mode_(platform_mode),
+          ios_usb_speed_(ios_usb_speed),
+          android_usb_speed_(android_usb_speed),
           telem_(telem),
           faults_(std::move(faults)),
           raw_log_text_(std::move(raw_log_text)),
@@ -1871,8 +2003,8 @@ public:
         hwnd_ = CreateWindowExW(
             WS_EX_DLGMODALFRAME,
             kClassName,
-            T(L"TJCap for iOS — 系統診斷",
-              L"TJCap for iOS — Diagnostics"),
+            T(L"TJCap — 系統診斷",
+              L"TJCap — Diagnostics"),
             WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
             pos_x,
             pos_y,
@@ -1920,7 +2052,7 @@ private:
 
     void RebuildReportAndRefreshUi() {
         const bool en = (lang_ == AppLanguage::EnUS);
-        SystemHealth h = query_health_ ? query_health_() : ProbeSystemHealth(app_dir_);
+        SystemHealth h = query_health_ ? query_health_() : ProbeSystemHealth(app_dir_, true, true);
         primary_code_ = DiagCode::None;
 
         std::vector<DiagCode> active_codes;
@@ -1935,14 +2067,30 @@ private:
         };
 
         if (!h.missing_core_files.empty()) push_unique_code(DiagCode::E101_MissingCoreFiles);
+        if (platform_mode_ == DevicePlatformMode::Android && !h.missing_android_files.empty()) {
+            push_unique_code(DiagCode::E101_MissingCoreFiles);
+        }
         if (!h.mf_h264_ok) push_unique_code(DiagCode::E103_MissingMediaFoundation);
         if (h.dshow != DshowRegState::Ready) push_unique_code(DiagCode::E104_DshowNotRegistered);
-        if (h.ios_usb == IosUsbState::PluggedZadigConflict) {
-            push_unique_code(DiagCode::E201_ZadigDriverConflict);
-        } else if (h.ios_usb == IosUsbState::PluggedDriverProblem) {
-            push_unique_code(DiagCode::E205_UsbDriverBlockedOrCodeError);
-        } else if (h.ios_usb == IosUsbState::PluggedNeedFilter) {
-            push_unique_code(DiagCode::E202_UpperFilterMissing);
+
+        if (platform_mode_ == DevicePlatformMode::Ios) {
+            if (h.ios_usb == IosUsbState::PluggedZadigConflict) {
+                push_unique_code(DiagCode::E201_ZadigDriverConflict);
+            } else if (h.ios_usb == IosUsbState::PluggedDriverProblem) {
+                push_unique_code(DiagCode::E205_UsbDriverBlockedOrCodeError);
+            } else if (h.ios_usb == IosUsbState::PluggedNeedFilter) {
+                push_unique_code(DiagCode::E202_UpperFilterMissing);
+            }
+        } else {
+            if (h.android_usb == AndroidUsbState::PluggedHardwareFault) {
+                push_unique_code(DiagCode::E205_UsbDriverBlockedOrCodeError);
+            } else if (h.android_usb == AndroidUsbState::PluggedNoUsbDebug) {
+                push_unique_code(DiagCode::E206_AndroidUsbDebugMissing);
+            } else if (h.android_usb == AndroidUsbState::PluggedUnauthorized) {
+                push_unique_code(DiagCode::E305_AndroidUsbDebugUnauthorized);
+            } else if (h.android_usb == AndroidUsbState::PluggedOffline) {
+                push_unique_code(DiagCode::E209_AndroidDeviceOffline);
+            }
         }
 
         for (auto it = faults_.rbegin(); it != faults_.rend(); ++it) {
@@ -1960,8 +2108,8 @@ private:
             if (active_codes.empty() && pipeline_trace.failed_stage == 0) {
                 SetWindowTextW(
                     lbl_headline_,
-                    T(L"● 9 項系統與 USB 環境檢查通過（未偵測到錯誤碼）",
-                      L"● All 9 system & USB checks passed (no error codes detected)"));
+                    T(L"● 11 項系統與雙平台 USB 環境檢查通過（未偵測到錯誤碼）",
+                      L"● All 11 system & dual-platform USB checks passed (no error codes)"));
             } else {
                 std::wstring head;
                 if (!active_codes.empty()) {
@@ -1983,16 +2131,17 @@ private:
             }
         }
 
-        // Synthesize full UTF-8 diagnostic report, then redact sensitive user paths & UDIDs
+        // Synthesize full UTF-8 diagnostic report, then redact sensitive user paths & UDIDs/serials
         std::string rpt;
         rpt.reserve(32768);
         rpt += "======================================================================\n";
-        rpt += std::string("  TJCap for iOS v" IOS_VCAM_VER_DISPLAY_STR) +
-               Tu(" — 系統深度診斷報告 (X-Ray)\n", " — Deep Diagnostic Report (X-Ray)\n");
+        rpt += std::string("  TJCap v" IOS_VCAM_VER_DISPLAY_STR) +
+               Tu(" — 系統深度診斷報告 (X-Ray)", " — Deep Diagnostic Report (X-Ray)") +
+               " (" + (platform_mode_ == DevicePlatformMode::Android ? "Android" : "iOS") + ")\n";
         rpt += "======================================================================\n\n";
 
-        rpt += Tu("[1. 系統與 USB 環境檢查]\n",
-                  "[1. System & USB Environment Check]\n");
+        rpt += Tu("[1. 系統與雙平台 USB 環境檢查]\n",
+                  "[1. System & Dual-Platform USB Environment Check]\n");
         rpt += std::string(Tu("1. 作業系統      : ", "1. Operating System : ")) +
                (h.os_version_desc.empty() ? "Windows x64" : WideToUtf8Str(h.os_version_desc)) + "\n";
         rpt += std::string(Tu("2. 硬體摘要      : ", "2. Hardware         : ")) +
@@ -2021,14 +2170,14 @@ private:
             rpt += Tu("5. iOS 配對引擎  : [PASS] 內建免 iTunes 配對引擎待命 (usbmux + lockdownd)\n",
                       "5. iOS Pairing      : [PASS] Standalone pairing engine ready (usbmux + lockdownd)\n");
         }
-        rpt += std::string(Tu("6. USB 過濾服務  : ", "6. USB Filter Svc   : ")) +
+        rpt += std::string(Tu("6. iOS USB 過濾  : ", "6. iOS USB Filter   : ")) +
                (h.libusb_service_ok
                     ? Tu("[PASS] libusb0 服務已就緒\n", "[PASS] libusb0 service ready\n")
-                    : Tu("[WARN] libusb0 尚未安裝（點「修復驅動」安裝）\n",
-                         "[WARN] libusb0 not installed (click 'Repair Driver')\n"));
+                    : Tu("[WARN] libusb0 尚未安裝（iOS 模式點「修復驅動」安裝）\n",
+                         "[WARN] libusb0 not installed (click 'Repair Driver' for iOS)\n"));
         if (h.dshow == DshowRegState::Ready) {
-            rpt += Tu("7. DirectShow 卡 : [PASS] TJCap for iOS (Video/Audio) 已註冊\n",
-                      "7. DirectShow       : [PASS] TJCap for iOS (Video/Audio) registered\n");
+            rpt += Tu("7. DirectShow 卡 : [PASS] TJCap (Video/Audio) 已註冊\n",
+                      "7. DirectShow       : [PASS] TJCap (Video/Audio) registered\n");
         } else if (h.dshow == DshowRegState::PathMismatch) {
             rpt += Tu("7. DirectShow 卡 : [WARN] 資料夾路徑已變更，需重新註冊 (TJCAP-E104)\n",
                       "7. DirectShow       : [WARN] Path changed; re-registration needed (TJCAP-E104)\n");
@@ -2041,7 +2190,7 @@ private:
             case IosUsbState::PluggedReady:
                 rpt += std::string(Tu("8. iOS USB 裝置  : [PASS] 已連接且已掛載 UpperFilter=libusb0 (",
                                       "8. iOS USB Device   : [PASS] Connected with UpperFilter=libusb0 (")) +
-                       std::string(UsbLinkSpeedName(usb_speed_)) + ")\n";
+                       std::string(UsbLinkSpeedName(ios_usb_speed_)) + ")\n";
                 break;
             case IosUsbState::PluggedNeedFilter:
                 rpt += Tu("8. iOS USB 裝置  : [WARN] 已連接但尚未掛載 libusb0 過濾層 (TJCAP-E202)\n",
@@ -2064,15 +2213,74 @@ private:
                 break;
         }
 
-        // Check #9: USB Permissions, Process Elevation & HVCI Core Isolation
-        rpt += Tu("9. 權限與核心隔離: ", "9. Perm & HVCI      : ");
-        if (h.ios_usb == IosUsbState::PluggedDriverProblem) {
+        // Check #9: Android Runtime & Companion APK
+        if (h.adb_runtime_ok && h.server_jar_ok) {
+            rpt += std::string(Tu("9. Android 元件  : [PASS] 內建 ADB + tjcap-server.jar 就緒",
+                                  "9. Android Runtime  : [PASS] Bundled ADB + tjcap-server.jar ready")) +
+                   (h.companion_apk_ok ? Tu(" (含 Companion APK)\n", " (Companion APK present)\n") : "\n");
+        } else {
+            rpt += Tu("9. Android 元件  : [WARN] 缺少 Android runtime 檔案: ",
+                      "9. Android Runtime  : [WARN] Missing Android runtime files: ");
+            for (size_t i = 0; i < h.missing_android_files.size(); ++i) {
+                if (i > 0) rpt += ", ";
+                rpt += WideToUtf8Str(h.missing_android_files[i]);
+            }
+            rpt += " (TJCAP-E101)\n";
+        }
+
+        // Check #10: Android USB & ADB Device Status
+        {
+            const UsbLinkSpeed aspd = (h.android_usb_speed != UsbLinkSpeed::Unknown)
+                                          ? h.android_usb_speed
+                                          : android_usb_speed_;
+            const std::string desc = h.android_device_desc.empty()
+                                         ? ""
+                                         : (" [" + WideToUtf8Str(h.android_device_desc) + "]");
+            switch (h.android_usb) {
+                case AndroidUsbState::PluggedReady:
+                    rpt += std::string(Tu("10. Android 裝置 : [PASS] ADB 已連線授權",
+                                          "10. Android Device  : [PASS] ADB connected & authorized")) +
+                           desc + " (" + std::string(UsbLinkSpeedName(aspd)) + ")\n";
+                    break;
+                case AndroidUsbState::PluggedUnauthorized:
+                    rpt += std::string(Tu("10. Android 裝置 : [WARN] 已連接，等待手機點選「允許 USB 偵錯」",
+                                          "10. Android Device  : [WARN] Connected, awaiting 'Allow USB debugging'")) +
+                           desc + " (TJCAP-E305)\n";
+                    break;
+                case AndroidUsbState::PluggedNoUsbDebug:
+                    rpt += std::string(Tu("10. Android 裝置 : [WARN] 已偵測 USB，尚未開啟「USB 偵錯」",
+                                          "10. Android Device  : [WARN] USB detected, USB Debugging disabled")) +
+                           desc + " (TJCAP-E206)\n";
+                    break;
+                case AndroidUsbState::PluggedOffline:
+                    rpt += std::string(Tu("10. Android 裝置 : [WARN] ADB 裝置離線（建議重插 USB 線）",
+                                          "10. Android Device  : [WARN] ADB device offline (replug USB cable)")) +
+                           desc + " (TJCAP-E209)\n";
+                    break;
+                case AndroidUsbState::PluggedHardwareFault:
+                    rpt += std::string(Tu("10. Android 裝置 : [FAIL] USB 節點異常 Code ",
+                                          "10. Android Device  : [FAIL] USB node fault Code ")) +
+                           std::to_string(h.android_pnp_problem_code) + " (TJCAP-E205)\n";
+                    break;
+                case AndroidUsbState::Unplugged:
+                    rpt += Tu("10. Android 裝置 : [INFO] 未偵測到 USB 連接\n",
+                              "10. Android Device  : [INFO] No device connected via USB\n");
+                    break;
+            }
+        }
+
+        // Check #11: USB Permissions, Process Elevation & HVCI Core Isolation
+        rpt += Tu("11. 權限與隔離   : ", "11. Perm & HVCI     : ");
+        if (h.ios_usb == IosUsbState::PluggedDriverProblem ||
+            h.android_usb == AndroidUsbState::PluggedHardwareFault) {
+            ULONG prob = (h.ios_usb == IosUsbState::PluggedDriverProblem) ? h.ios_pnp_problem_code
+                                                                          : h.android_pnp_problem_code;
             rpt += std::string(Tu("[FAIL] 節點錯誤 Code ", "[FAIL] Node error Code ")) +
-                   std::to_string(h.ios_pnp_problem_code) +
+                   std::to_string(prob) +
                    (h.hvci_enabled ? Tu("（HVCI 記憶體完整性已啟用）\n",
                                         " (HVCI Memory Integrity enabled)\n")
-                                   : Tu("（建議點擊「移除驅動」後重插手機）\n",
-                                        " (Click Uninstall and replug device)\n"));
+                                   : Tu("（建議點擊「修復驅動」後重插手機）\n",
+                                        " (Click Repair Driver and replug device)\n"));
         } else if (h.hvci_enabled) {
             rpt += Tu("[INFO] HVCI 開啟中｜自動回滾保護啟用｜權限：",
                       "[INFO] HVCI ON | Auto-rollback active | Privilege: ");
@@ -2494,7 +2702,9 @@ private:
     HBRUSH bg_brush_ = nullptr;
     HBRUSH input_brush_ = nullptr;
 
-    UsbLinkSpeed usb_speed_ = UsbLinkSpeed::Unknown;
+    DevicePlatformMode platform_mode_ = DevicePlatformMode::Ios;
+    UsbLinkSpeed ios_usb_speed_ = UsbLinkSpeed::Unknown;
+    UsbLinkSpeed android_usb_speed_ = UsbLinkSpeed::Unknown;
     StreamHealthSnapshot telem_{};
     std::vector<DiagEventRecord> faults_;
     std::wstring raw_log_text_;
@@ -3330,6 +3540,7 @@ public:
 
         lang_pref_ = LoadSavedLanguagePref();
         lang_ = ResolveEffectiveLanguage(lang_pref_, static_cast<uint16_t>(GetUserDefaultUILanguage()));
+        platform_mode_ = LoadSavedPlatformMode();
 
         UINT dpi = GetSystemDpiSafe(nullptr);
         icon_big_ = static_cast<HICON>(LoadImageW(
@@ -3351,7 +3562,7 @@ public:
         wc.hIconSm = icon_small_ ? icon_small_ : wc.hIcon;
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
         wc.hbrBackground = nullptr;
-        wc.lpszClassName = L"TJCapForIosGuiWndClass";
+        wc.lpszClassName = L"TJCapGuiWndClass";
         RegisterClassExW(&wc);
 
         brush_canvas_ = CreateSolidBrush(StudioTheme::kBgCanvas);
@@ -3362,15 +3573,15 @@ public:
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
         int work_w = std::max<int>(640, work.right - work.left);
         int work_h = std::max<int>(560, work.bottom - work.top);
-        int win_w = std::min<int>(Scale(860, dpi), work_w);
-        int win_h = std::min<int>(Scale(792, dpi), work_h);
+        int win_w = std::min<int>(Scale(880, dpi), work_w);
+        int win_h = std::min<int>(Scale(856, dpi), work_h);
         int pos_x = work.left + (work_w - win_w) / 2;
         int pos_y = std::max<int>(work.top, work.top + (work_h - win_h) / 2);
 
         hwnd_ = CreateWindowExW(
             0,
             wc.lpszClassName,
-            L"TJCap for iOS v" IOS_VCAM_VER_DISPLAY_WSTR,
+            L"TJCap v" IOS_VCAM_VER_DISPLAY_WSTR,
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN,
             pos_x, pos_y, win_w, win_h,
             nullptr, nullptr, hInst, this);
@@ -3482,10 +3693,148 @@ private:
         InvalidateRect(combo_status_bar_, nullptr, FALSE);
     }
 
-    void BuildControls() {
-        UINT dpi = GetSystemDpiSafe(hwnd_);
-        CreateFonts(dpi);
+    void PopulateAndroidConnCombo(bool preserve_selection) {
+        if (!combo_android_conn_) return;
+        LRESULT prev_sel = preserve_selection ? SendMessageW(combo_android_conn_, CB_GETCURSEL, 0, 0) : 0;
+        if (prev_sel < 0 || prev_sel > 2) prev_sel = 0;
+        SendMessageW(combo_android_conn_, CB_RESETCONTENT, 0, 0);
+        SendMessageW(
+            combo_android_conn_,
+            CB_ADDSTRING,
+            0,
+            reinterpret_cast<LPARAM>(T(
+                L"免裝 App 直連 (ADB 零驅動過濾，推薦)",
+                L"Zero-APK Direct (ADB, Zero Kernel Filter, Recommended)")));
+        SendMessageW(
+            combo_android_conn_,
+            CB_ADDSTRING,
+            0,
+            reinterpret_cast<LPARAM>(T(
+                L"免 USB 偵錯模式 (TJCap Companion APK + AOA)",
+                L"No USB Debugging (TJCap Companion APK + AOA)")));
+        SendMessageW(
+            combo_android_conn_,
+            CB_ADDSTRING,
+            0,
+            reinterpret_cast<LPARAM>(T(
+                L"智慧雙模（優先 ADB，未開偵錯改用 Companion）",
+                L"Smart Auto (Prefer ADB, fallback to Companion)")));
+        SendMessageW(combo_android_conn_, CB_SETCURSEL, static_cast<WPARAM>(prev_sel), 0);
+        InvalidateRect(combo_android_conn_, nullptr, FALSE);
+    }
 
+    void PopulateAndroidFpsCombo(bool preserve_selection) {
+        if (!combo_android_fps_) return;
+        LRESULT prev_sel = preserve_selection ? SendMessageW(combo_android_fps_, CB_GETCURSEL, 0, 0) : 0;
+        if (prev_sel < 0 || prev_sel > 2) prev_sel = 0;
+        SendMessageW(combo_android_fps_, CB_RESETCONTENT, 0, 0);
+        SendMessageW(
+            combo_android_fps_,
+            CB_ADDSTRING,
+            0,
+            reinterpret_cast<LPARAM>(T(L"60 FPS（鎖定方向）", L"60 FPS (Lock Orient)")));
+        SendMessageW(
+            combo_android_fps_,
+            CB_ADDSTRING,
+            0,
+            reinterpret_cast<LPARAM>(T(L"120 FPS 高幀率（鎖定方向）", L"120 FPS High Refresh (Lock)")));
+        SendMessageW(
+            combo_android_fps_,
+            CB_ADDSTRING,
+            0,
+            reinterpret_cast<LPARAM>(T(L"60 FPS（跟隨旋轉）", L"60 FPS (Auto Rotate)")));
+        SendMessageW(combo_android_fps_, CB_SETCURSEL, static_cast<WPARAM>(prev_sel), 0);
+        InvalidateRect(combo_android_fps_, nullptr, FALSE);
+    }
+
+    void PopulateAndroidPhoneAudioCombo(bool preserve_selection) {
+        if (!combo_android_phone_audio_) return;
+        LRESULT prev_sel = preserve_selection ? SendMessageW(combo_android_phone_audio_, CB_GETCURSEL, 0, 0) : 0;
+        if (prev_sel < 0 || prev_sel > 3) prev_sel = 0;
+        SendMessageW(combo_android_phone_audio_, CB_RESETCONTENT, 0, 0);
+        SendMessageW(
+            combo_android_phone_audio_,
+            CB_ADDSTRING,
+            0,
+            reinterpret_cast<LPARAM>(T(
+                L"僅電腦 / OBS 發聲（手機靜音・智慧攔截）",
+                L"PC / OBS Only (Mute Phone · Smart)")));
+        SendMessageW(
+            combo_android_phone_audio_,
+            CB_ADDSTRING,
+            0,
+            reinterpret_cast<LPARAM>(T(
+                L"僅電腦 / OBS 發聲（手機靜音・系統混音）",
+                L"PC / OBS Only (Mute Phone · Submix)")));
+        SendMessageW(
+            combo_android_phone_audio_,
+            CB_ADDSTRING,
+            0,
+            reinterpret_cast<LPARAM>(T(
+                L"手機與電腦同步發聲 (Android 13+)",
+                L"Phone + PC Dual Output (Android 13+)")));
+        SendMessageW(
+            combo_android_phone_audio_,
+            CB_ADDSTRING,
+            0,
+            reinterpret_cast<LPARAM>(T(
+                L"純畫面投影（不擷取手機音訊）",
+                L"Video Only (No Device Audio)")));
+        SendMessageW(combo_android_phone_audio_, CB_SETCURSEL, static_cast<WPARAM>(prev_sel), 0);
+        InvalidateRect(combo_android_phone_audio_, nullptr, FALSE);
+    }
+
+    UsbLinkSpeed ActiveUsbSpeed() const {
+        return (platform_mode_ == DevicePlatformMode::Android) ? android_usb_speed_ : ios_usb_speed_;
+    }
+
+    void UpdateDetectionHintLabel() {
+        if (!lbl_detect_hint_) return;
+        const bool has_ios = (health_.ios_usb != IosUsbState::Unplugged);
+        const bool has_android = (health_.android_usb != AndroidUsbState::Unplugged || health_.android_usb_present);
+
+        std::wstring hint;
+        if (has_ios && has_android) {
+            hint = T(L"偵測到：iOS + Android", L"Detected: iOS + Android");
+            detect_hint_active_ = true;
+        } else if (has_ios) {
+            hint = T(L"偵測到：iPhone / iPad", L"Detected: iPhone / iPad");
+            detect_hint_active_ = true;
+        } else if (has_android) {
+            if (!health_.android_device_desc.empty()) {
+                hint = std::wstring(T(L"偵測到：Android (", L"Detected: Android (")) +
+                       health_.android_device_desc + L")";
+            } else {
+                hint = T(L"偵測到：Android 裝置", L"Detected: Android");
+            }
+            detect_hint_active_ = true;
+        } else {
+            hint = T(L"未偵測到 USB 裝置", L"No USB device");
+            detect_hint_active_ = false;
+        }
+        SetWindowTextW(lbl_detect_hint_, hint.c_str());
+        InvalidateRect(lbl_detect_hint_, nullptr, TRUE);
+    }
+
+    void SwitchPlatformMode(DevicePlatformMode next_mode) {
+        if (host_running_.load(std::memory_order_acquire)) return;
+        if (platform_mode_ == next_mode) return;
+        platform_mode_ = next_mode;
+        SavePlatformMode(platform_mode_);
+        ApplyPlatformModeLayout();
+        PopulateResolutionOptionsForSpeed(ActiveUsbSpeed(), false, true);
+        RefreshHealthAndUi(false);
+        AppendLogLine(
+            platform_mode_ == DevicePlatformMode::Android
+                ? T(L"[模式] 已切換為 Android 模式（ADB 直連 / Companion AOA）。",
+                    L"[Mode] Switched to Android mode (ADB Direct / Companion AOA).")
+                : T(L"[模式] 已切換為 iOS (iPhone / iPad) 模式。",
+                    L"[Mode] Switched to iOS (iPhone / iPad) mode."));
+    }
+
+    void ApplyPlatformModeLayout() {
+        if (!hwnd_) return;
+        UINT dpi = GetSystemDpiSafe(hwnd_);
         RECT rc{};
         GetClientRect(hwnd_, &rc);
         int cw = rc.right - rc.left;
@@ -3494,133 +3843,116 @@ private:
         int content_w = cw - margin * 2;
         int card_pad = Scale(16, dpi);
         int inner_w = content_w - card_pad * 2;
+        int lbl_w = Scale(162, dpi);
+        int combo_x = margin + card_pad + lbl_w + Scale(8, dpi);
+        int combo_w = inner_w - lbl_w - Scale(8, dpi);
+        int combo_drop_h = Scale(220, dpi);
+        int row_h = Scale(28, dpi);
+        int row_step = Scale(33, dpi);
 
-        // 1. Hero Status Banner Card (y = 14 .. 138)
+        const bool is_android = (platform_mode_ == DevicePlatformMode::Android);
+        SetModernButtonVariant(btn_mode_ios_, is_android ? ModernBtnVariant::Secondary : ModernBtnVariant::Primary);
+        SetModernButtonVariant(btn_mode_android_, is_android ? ModernBtnVariant::Primary : ModernBtnVariant::Secondary);
+
+        // 1. Hero Status Banner Card
         banner_rect_ = {margin, Scale(14, dpi), cw - margin, Scale(138, dpi)};
 
-        // 2. Capture, Audio & Language Card (y = 150 .. 314)
-        int pref_y = Scale(150, dpi);
-        int pref_h = Scale(164, dpi);
-        pref_card_rect_ = {margin, pref_y, cw - margin, pref_y + pref_h};
+        // 2. Preferences Card
+        int pref_y = Scale(148, dpi);
+        int cur_y = pref_y + Scale(34, dpi);
 
-        int lbl_w = Scale(162, dpi);
-        int combo_w = inner_w - lbl_w - Scale(8, dpi);
-        int combo_field_h = Scale(22, dpi);
-        int combo_item_h = Scale(24, dpi);
-        int combo_drop_h = Scale(220, dpi);
-        DWORD kComboStyle =
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS;
+        // Row 0: Device Mode Selector (Manual user choice + non-intrusive live detection hint)
+        int ios_btn_w = Scale(164, dpi);
+        int and_btn_w = Scale(112, dpi);
+        int mode_gap = Scale(8, dpi);
+        int hint_x = combo_x + ios_btn_w + mode_gap + and_btn_w + Scale(10, dpi);
+        int hint_w = std::max(Scale(120, dpi), (combo_x + combo_w) - hint_x);
+        MoveWindow(lbl_platform_, margin + card_pad, cur_y, lbl_w, row_h, TRUE);
+        MoveWindow(btn_mode_ios_, combo_x, cur_y, ios_btn_w, row_h, TRUE);
+        MoveWindow(btn_mode_android_, combo_x + ios_btn_w + mode_gap, cur_y, and_btn_w, row_h, TRUE);
+        MoveWindow(lbl_detect_hint_, hint_x, cur_y, hint_w, row_h, TRUE);
+        cur_y += row_step;
 
-        // Row 0: Max Selectable Resolution & Adaptive Aspect Ratio
-        int row0_y = pref_y + Scale(34, dpi);
-        lbl_res_ = CreateWindowExW(
-            0,
-            L"STATIC",
-            T(L"解析度與比例上限", L"Resolution & Aspect"),
-            WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE,
-            margin + card_pad, row0_y, lbl_w, Scale(28, dpi), hwnd_, nullptr, hinst_, nullptr);
-        SendMessageW(lbl_res_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
+        if (is_android) {
+            ShowWindow(lbl_bar_, SW_HIDE);
+            ShowWindow(combo_status_bar_, SW_HIDE);
+            ShowWindow(lbl_android_conn_, SW_SHOW);
+            ShowWindow(combo_android_conn_, SW_SHOW);
+            ShowWindow(btn_open_apk_, SW_SHOW);
+            ShowWindow(lbl_android_av_, SW_SHOW);
+            ShowWindow(combo_android_fps_, SW_SHOW);
+            ShowWindow(combo_android_phone_audio_, SW_SHOW);
 
-        combo_res_mode_ = CreateWindowExW(
-            0, L"COMBOBOX", L"", kComboStyle,
-            margin + card_pad + lbl_w + Scale(8, dpi), row0_y, combo_w, combo_drop_h,
-            hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdComboResMode)), hinst_, nullptr);
-        SendMessageW(combo_res_mode_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
-        AttachModernCombo(combo_res_mode_, combo_item_h, combo_field_h);
-        PopulateResolutionOptionsForSpeed(UsbLinkSpeed::Unknown, true, false);
+            // Row 1 (Android): Connection Mode + Get Companion APK button
+            int apk_w = Scale(104, dpi);
+            int conn_w = std::max(Scale(200, dpi), combo_w - apk_w - Scale(8, dpi));
+            MoveWindow(lbl_android_conn_, margin + card_pad, cur_y, lbl_w, row_h, TRUE);
+            MoveWindow(combo_android_conn_, combo_x, cur_y, conn_w, combo_drop_h, TRUE);
+            MoveWindow(btn_open_apk_, combo_x + conn_w + Scale(8, dpi), cur_y, apk_w, row_h, TRUE);
+            cur_y += row_step;
 
-        // Row 1: Status bar style
-        int row1_y = pref_y + Scale(67, dpi);
-        lbl_bar_ = CreateWindowExW(
-            0,
-            L"STATIC",
-            T(L"頂部狀態列樣式", L"Status Bar Style"),
-            WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE,
-            margin + card_pad, row1_y, lbl_w, Scale(28, dpi), hwnd_, nullptr, hinst_, nullptr);
-        SendMessageW(lbl_bar_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
+            // Row 2 (Android): Resolution & Aspect Ratio
+            MoveWindow(lbl_res_, margin + card_pad, cur_y, lbl_w, row_h, TRUE);
+            MoveWindow(combo_res_mode_, combo_x, cur_y, combo_w, combo_drop_h, TRUE);
+            cur_y += row_step;
 
-        combo_status_bar_ = CreateWindowExW(
-            0, L"COMBOBOX", L"", kComboStyle,
-            margin + card_pad + lbl_w + Scale(8, dpi), row1_y, combo_w, Scale(180, dpi),
-            hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdComboStatusBar)), hinst_, nullptr);
-        SendMessageW(combo_status_bar_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
-        AttachModernCombo(combo_status_bar_, combo_item_h, combo_field_h);
-        PopulateStatusBarCombo(false);
+            // Row 3 (Android): FPS/Orientation + Phone Audio Control
+            int split_g = Scale(8, dpi);
+            int fps_w = (combo_w - split_g) * 44 / 100;
+            int pa_w = combo_w - split_g - fps_w;
+            MoveWindow(lbl_android_av_, margin + card_pad, cur_y, lbl_w, row_h, TRUE);
+            MoveWindow(combo_android_fps_, combo_x, cur_y, fps_w, combo_drop_h, TRUE);
+            MoveWindow(combo_android_phone_audio_, combo_x + fps_w + split_g, cur_y, pa_w, combo_drop_h, TRUE);
+            cur_y += row_step;
+        } else {
+            ShowWindow(lbl_android_conn_, SW_HIDE);
+            ShowWindow(combo_android_conn_, SW_HIDE);
+            ShowWindow(btn_open_apk_, SW_HIDE);
+            ShowWindow(lbl_android_av_, SW_HIDE);
+            ShowWindow(combo_android_fps_, SW_HIDE);
+            ShowWindow(combo_android_phone_audio_, SW_HIDE);
+            ShowWindow(lbl_bar_, SW_SHOW);
+            ShowWindow(combo_status_bar_, SW_SHOW);
 
-        // Row 2: PC Audio Routing / Monitoring
-        int row2_y = pref_y + Scale(100, dpi);
-        lbl_aud_ = CreateWindowExW(
-            0,
-            L"STATIC",
-            T(L"音訊監聽與轉發", L"Audio Output"),
-            WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE,
-            margin + card_pad, row2_y, lbl_w, Scale(28, dpi), hwnd_, nullptr, hinst_, nullptr);
-        SendMessageW(lbl_aud_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
+            // Row 1 (iOS): Resolution & Aspect Ratio
+            MoveWindow(lbl_res_, margin + card_pad, cur_y, lbl_w, row_h, TRUE);
+            MoveWindow(combo_res_mode_, combo_x, cur_y, combo_w, combo_drop_h, TRUE);
+            cur_y += row_step;
 
-        combo_audio_ = CreateWindowExW(
-            0, L"COMBOBOX", L"", kComboStyle,
-            margin + card_pad + lbl_w + Scale(8, dpi), row2_y, combo_w, combo_drop_h,
-            hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdComboAudioOut)), hinst_, nullptr);
-        SendMessageW(combo_audio_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
-        AttachModernCombo(combo_audio_, combo_item_h, combo_field_h);
-        PopulateAudioEndpoints(false);
+            // Row 2 (iOS): Status Bar Style
+            MoveWindow(lbl_bar_, margin + card_pad, cur_y, lbl_w, row_h, TRUE);
+            MoveWindow(combo_status_bar_, combo_x, cur_y, combo_w, Scale(180, dpi), TRUE);
+            cur_y += row_step;
+        }
 
-        // Row 3: Left = GPU Hardware Decode Toggle | Right = Interface Language Selector
-        int row3_y = pref_y + Scale(132, dpi);
+        // Shared Audio Output Row
+        MoveWindow(lbl_aud_, margin + card_pad, cur_y, lbl_w, row_h, TRUE);
+        MoveWindow(combo_audio_, combo_x, cur_y, combo_w, combo_drop_h, TRUE);
+        cur_y += row_step;
+
+        // Shared GPU Hardware Decode + Language Row
         int lang_combo_w = Scale(168, dpi);
         int lang_lbl_w = Scale(122, dpi);
         int lang_gap = Scale(8, dpi);
         int chk_w = std::max(Scale(200, dpi), inner_w - lang_combo_w - lang_lbl_w - lang_gap - Scale(12, dpi));
-
-        chk_hw_decode_ = CreateWindowExW(
-            0,
-            L"BUTTON",
-            T(L"GPU 硬體解碼 (D3D11VA)",
-              L"GPU Hardware Decode (D3D11VA)"),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-            margin + card_pad, row3_y, chk_w, Scale(26, dpi),
-            hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdChkHwDecode)), hinst_, nullptr);
-        SendMessageW(chk_hw_decode_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
-        hw_decode_enabled_ = true;
-        AttachModernButton(chk_hw_decode_, ModernBtnVariant::ToggleCheck, StudioTheme::kBgCard, true);
-
         int lang_combo_x = (margin + card_pad + inner_w) - lang_combo_w;
         int lang_lbl_x = lang_combo_x - lang_gap - lang_lbl_w;
-        lbl_lang_ = CreateWindowExW(
-            0,
-            L"STATIC",
-            L"語言 / Language",
-            WS_CHILD | WS_VISIBLE | SS_RIGHT | SS_CENTERIMAGE,
-            lang_lbl_x, row3_y, lang_lbl_w, Scale(26, dpi),
-            hwnd_, nullptr, hinst_, nullptr);
-        SendMessageW(lbl_lang_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
+        MoveWindow(chk_hw_decode_, margin + card_pad, cur_y, chk_w, Scale(26, dpi), TRUE);
+        MoveWindow(lbl_lang_, lang_lbl_x, cur_y, lang_lbl_w, Scale(26, dpi), TRUE);
+        MoveWindow(combo_language_, lang_combo_x, cur_y - Scale(1, dpi), lang_combo_w, Scale(160, dpi), TRUE);
+        cur_y += Scale(33, dpi);
 
-        combo_language_ = CreateWindowExW(
-            0, L"COMBOBOX", L"", kComboStyle,
-            lang_combo_x, row3_y - Scale(1, dpi), lang_combo_w, Scale(160, dpi),
-            hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdComboLanguage)), hinst_, nullptr);
-        SendMessageW(combo_language_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
-        AttachModernCombo(combo_language_, combo_item_h, combo_field_h);
-        PopulateLanguageCombo();
+        pref_card_rect_ = {margin, pref_y, cw - margin, cur_y};
 
-        // 3. Action Control Dock Card (y = 326 .. 440)
-        int act_y = Scale(326, dpi);
-        int act_h = Scale(114, dpi);
+        // 3. Action Control Dock Card
+        int act_y = pref_card_rect_.bottom + Scale(10, dpi);
+        int act_h = Scale(108, dpi);
         act_card_rect_ = {margin, act_y, cw - margin, act_y + act_h};
 
-        int main_btn_y = act_y + Scale(14, dpi);
-        btn_smart_start_ = CreateWindowExW(
-            0,
-            L"BUTTON",
-            T(L"▶ 開始擷取",
-              L"▶ Start Capture"),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-            margin + card_pad, main_btn_y, inner_w, Scale(42, dpi),
-            hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdBtnSmartStart)), hinst_, nullptr);
-        SendMessageW(btn_smart_start_, WM_SETFONT, reinterpret_cast<WPARAM>(font_bold_), TRUE);
-        AttachModernButton(btn_smart_start_, ModernBtnVariant::Primary);
+        int main_btn_y = act_y + Scale(12, dpi);
+        MoveWindow(btn_smart_start_, margin + card_pad, main_btn_y, inner_w, Scale(40, dpi), TRUE);
 
-        int sub_btn_y = main_btn_y + Scale(50, dpi);
+        int sub_btn_y = main_btn_y + Scale(48, dpi);
         int gap = Scale(8, dpi);
         int avail_btn_w = inner_w - gap * 5;
         int w_mock = avail_btn_w * 17 / 100;
@@ -3629,106 +3961,45 @@ private:
         int w_obs = avail_btn_w * 15 / 100;
         int w_upd = avail_btn_w * 16 / 100;
         int w_uninst = avail_btn_w - w_mock - w_rep - w_diag - w_obs - w_upd;
-
         int cur_x = margin + card_pad;
-        btn_mock_ = CreateWindowExW(
-            0, L"BUTTON", T(L"測試畫面", L"Test Signal"),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-            cur_x, sub_btn_y, w_mock, Scale(34, dpi),
-            hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdBtnMockTest)), hinst_, nullptr);
-        SendMessageW(btn_mock_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
-        AttachModernButton(btn_mock_, ModernBtnVariant::Secondary);
+        MoveWindow(btn_mock_, cur_x, sub_btn_y, w_mock, Scale(34, dpi), TRUE);
         cur_x += w_mock + gap;
-
-        btn_repair_ = CreateWindowExW(
-            0, L"BUTTON", T(L"修復驅動", L"Repair Driver"),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-            cur_x, sub_btn_y, w_rep, Scale(34, dpi),
-            hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdBtnRepairDriver)), hinst_, nullptr);
-        SendMessageW(btn_repair_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
-        AttachModernButton(btn_repair_, ModernBtnVariant::Secondary);
+        MoveWindow(btn_repair_, cur_x, sub_btn_y, w_rep, Scale(34, dpi), TRUE);
         cur_x += w_rep + gap;
-
-        btn_diagnostics_ = CreateWindowExW(
-            0, L"BUTTON", T(L"系統診斷", L"Diagnostics"),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-            cur_x, sub_btn_y, w_diag, Scale(34, dpi),
-            hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdBtnDiagnostics)), hinst_, nullptr);
-        SendMessageW(btn_diagnostics_, WM_SETFONT, reinterpret_cast<WPARAM>(font_bold_), TRUE);
-        AttachModernButton(btn_diagnostics_, ModernBtnVariant::Secondary);
+        MoveWindow(btn_diagnostics_, cur_x, sub_btn_y, w_diag, Scale(34, dpi), TRUE);
         cur_x += w_diag + gap;
-
-        btn_obs_guide_ = CreateWindowExW(
-            0, L"BUTTON", T(L"OBS 設定", L"OBS Setup"),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-            cur_x, sub_btn_y, w_obs, Scale(34, dpi),
-            hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdBtnCopyObsGuide)), hinst_, nullptr);
-        SendMessageW(btn_obs_guide_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
-        AttachModernButton(btn_obs_guide_, ModernBtnVariant::Secondary);
+        MoveWindow(btn_obs_guide_, cur_x, sub_btn_y, w_obs, Scale(34, dpi), TRUE);
         cur_x += w_obs + gap;
-
-        btn_update_ = CreateWindowExW(
-            0, L"BUTTON", T(L"檢查更新", L"Check Update"),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-            cur_x, sub_btn_y, w_upd, Scale(34, dpi),
-            hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdBtnCheckUpdate)), hinst_, nullptr);
-        SendMessageW(btn_update_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
-        AttachModernButton(btn_update_, ModernBtnVariant::Secondary);
+        MoveWindow(btn_update_, cur_x, sub_btn_y, w_upd, Scale(34, dpi), TRUE);
         cur_x += w_upd + gap;
+        MoveWindow(btn_uninstall_, cur_x, sub_btn_y, w_uninst, Scale(34, dpi), TRUE);
 
-        btn_uninstall_ = CreateWindowExW(
-            0, L"BUTTON", T(L"移除驅動", L"Uninstall"),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-            cur_x, sub_btn_y, w_uninst, Scale(34, dpi),
-            hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdBtnUninstall)), hinst_, nullptr);
-        SendMessageW(btn_uninstall_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
-        AttachModernButton(btn_uninstall_, ModernBtnVariant::DangerSubtle);
+        // 4. Live Telemetry Dashboard
+        int tel_y = act_card_rect_.bottom + Scale(10, dpi);
+        telemetry_rect_ = {margin, tel_y, cw - margin, tel_y + Scale(76, dpi)};
 
-        // 4. Live Stream Health Telemetry Dashboard (4 Separate Rounded Studio Metric Cards)
-        telemetry_rect_ = {margin, Scale(452, dpi), cw - margin, Scale(530, dpi)};
-
-        // 5. Split Lower Workspace — Left: Dark Log Console | Right: Low-Load Live Preview & Screenshot
+        // 5. Split Lower Workspace — Left: Event Log | Right: Live Preview & Screenshot
         int split_gap = Scale(14, dpi);
         int left_w = (content_w - split_gap) * 52 / 100;
         int right_x = margin + left_w + split_gap;
         int right_w = (cw - margin) - right_x;
 
-        int log_lbl_y = Scale(542, dpi);
-        lbl_log_ = CreateWindowExW(
-            0,
-            L"STATIC",
-            T(L"執行日誌", L"Event Log"),
-            WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE,
-            margin + Scale(2, dpi), log_lbl_y, left_w - Scale(2, dpi), Scale(24, dpi), hwnd_, nullptr, hinst_, nullptr);
-        SendMessageW(lbl_log_, WM_SETFONT, reinterpret_cast<WPARAM>(font_bold_), TRUE);
+        int log_lbl_y = telemetry_rect_.bottom + Scale(10, dpi);
+        MoveWindow(lbl_log_, margin + Scale(2, dpi), log_lbl_y, left_w - Scale(2, dpi), Scale(24, dpi), TRUE);
+        MoveWindow(chk_inline_preview_, right_x, log_lbl_y, right_w, Scale(24, dpi), TRUE);
 
-        int edit_y = log_lbl_y + Scale(28, dpi);
+        int edit_y = log_lbl_y + Scale(26, dpi);
         int bottom_margin = Scale(14, dpi);
         int edit_h = std::max(Scale(84, dpi), ch - edit_y - bottom_margin);
         log_frame_rect_ = {margin, edit_y, margin + left_w, edit_y + edit_h};
         int log_inset = Scale(6, dpi);
-        edit_log_ = CreateWindowExW(
-            0, L"EDIT", L"",
-            WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY,
+        MoveWindow(
+            edit_log_,
             log_frame_rect_.left + log_inset,
             log_frame_rect_.top + log_inset,
             left_w - log_inset * 2,
             edit_h - log_inset * 2,
-            hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdEditLog)), hinst_, nullptr);
-        SendMessageW(edit_log_, WM_SETFONT, reinterpret_cast<WPARAM>(font_mono_), TRUE);
-        SendMessageW(edit_log_, EM_SETLIMITTEXT, 256 * 1024, 0);
-
-        chk_inline_preview_ = CreateWindowExW(
-            0,
-            L"BUTTON",
-            T(L"內建預覽（雙擊獨立視窗｜F12 截圖）",
-              L"Live Preview (DblClick Popout | F12 Shot)"),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-            right_x, log_lbl_y, right_w, Scale(24, dpi),
-            hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdChkInlinePreview)), hinst_, nullptr);
-        SendMessageW(chk_inline_preview_, WM_SETFONT, reinterpret_cast<WPARAM>(font_bold_), TRUE);
-        inline_preview_enabled_ = true;
-        AttachModernButton(chk_inline_preview_, ModernBtnVariant::ToggleCheck, StudioTheme::kBgCanvas, true);
+            TRUE);
 
         int preview_btn_h = Scale(32, dpi);
         int preview_btn_y = ch - bottom_margin - preview_btn_h;
@@ -3745,32 +4016,275 @@ private:
         int w_shot = p_avail * 40 / 100;
         int w_dir = p_avail - w_pop - w_shot;
         int px = right_x;
+        MoveWindow(btn_popout_monitor_, px, preview_btn_y, w_pop, preview_btn_h, TRUE);
+        px += w_pop + p_gap;
+        MoveWindow(btn_screenshot_, px, preview_btn_y, w_shot, preview_btn_h, TRUE);
+        px += w_shot + p_gap;
+        MoveWindow(btn_open_shots_, px, preview_btn_y, w_dir, preview_btn_h, TRUE);
+
+        inline_force_refresh_ = true;
+        InvalidateRect(hwnd_, nullptr, TRUE);
+    }
+
+    void BuildControls() {
+        UINT dpi = GetSystemDpiSafe(hwnd_);
+        CreateFonts(dpi);
+
+        int combo_field_h = Scale(22, dpi);
+        int combo_item_h = Scale(24, dpi);
+        int combo_drop_h = Scale(220, dpi);
+        DWORD kComboStyle =
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS;
+
+        // Device Mode Selector Row (Explicit user selection + live detection hint)
+        lbl_platform_ = CreateWindowExW(
+            0, L"STATIC", T(L"裝置模式", L"Device Mode"),
+            WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE,
+            0, 0, 100, 24, hwnd_, nullptr, hinst_, nullptr);
+        SendMessageW(lbl_platform_, WM_SETFONT, reinterpret_cast<WPARAM>(font_bold_), TRUE);
+
+        btn_mode_ios_ = CreateWindowExW(
+            0, L"BUTTON", L"iOS (iPhone / iPad)",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+            0, 0, 160, 28, hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdBtnModeIos)), hinst_, nullptr);
+        SendMessageW(btn_mode_ios_, WM_SETFONT, reinterpret_cast<WPARAM>(font_bold_), TRUE);
+        AttachModernButton(btn_mode_ios_, ModernBtnVariant::Primary);
+
+        btn_mode_android_ = CreateWindowExW(
+            0, L"BUTTON", L"Android",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+            0, 0, 110, 28, hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdBtnModeAndroid)), hinst_, nullptr);
+        SendMessageW(btn_mode_android_, WM_SETFONT, reinterpret_cast<WPARAM>(font_bold_), TRUE);
+        AttachModernButton(btn_mode_android_, ModernBtnVariant::Secondary);
+
+        lbl_detect_hint_ = CreateWindowExW(
+            0, L"STATIC", T(L"未偵測到 USB 裝置", L"No USB device"),
+            WS_CHILD | WS_VISIBLE | SS_RIGHT | SS_CENTERIMAGE | SS_ENDELLIPSIS,
+            0, 0, 200, 24, hwnd_, nullptr, hinst_, nullptr);
+        SendMessageW(lbl_detect_hint_, WM_SETFONT, reinterpret_cast<WPARAM>(font_small_), TRUE);
+
+        // Android-only Controls
+        lbl_android_conn_ = CreateWindowExW(
+            0, L"STATIC", T(L"Android 連線模式", L"Android Link Mode"),
+            WS_CHILD | SS_CENTERIMAGE,
+            0, 0, 100, 24, hwnd_, nullptr, hinst_, nullptr);
+        SendMessageW(lbl_android_conn_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
+
+        combo_android_conn_ = CreateWindowExW(
+            0, L"COMBOBOX", L"", kComboStyle & ~WS_VISIBLE,
+            0, 0, 200, combo_drop_h,
+            hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdComboAndroidConn)), hinst_, nullptr);
+        SendMessageW(combo_android_conn_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
+        AttachModernCombo(combo_android_conn_, combo_item_h, combo_field_h);
+        PopulateAndroidConnCombo(false);
+
+        btn_open_apk_ = CreateWindowExW(
+            0, L"BUTTON", T(L"取得 APK", L"Get APK"),
+            WS_CHILD | WS_TABSTOP | BS_OWNERDRAW,
+            0, 0, 100, 28, hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdBtnOpenApk)), hinst_, nullptr);
+        SendMessageW(btn_open_apk_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
+        AttachModernButton(btn_open_apk_, ModernBtnVariant::Secondary);
+
+        lbl_android_av_ = CreateWindowExW(
+            0, L"STATIC", T(L"幀率與手機發聲", L"FPS & Phone Audio"),
+            WS_CHILD | SS_CENTERIMAGE,
+            0, 0, 100, 24, hwnd_, nullptr, hinst_, nullptr);
+        SendMessageW(lbl_android_av_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
+
+        combo_android_fps_ = CreateWindowExW(
+            0, L"COMBOBOX", L"", kComboStyle & ~WS_VISIBLE,
+            0, 0, 200, combo_drop_h,
+            hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdComboAndroidFps)), hinst_, nullptr);
+        SendMessageW(combo_android_fps_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
+        AttachModernCombo(combo_android_fps_, combo_item_h, combo_field_h);
+        PopulateAndroidFpsCombo(false);
+
+        combo_android_phone_audio_ = CreateWindowExW(
+            0, L"COMBOBOX", L"", kComboStyle & ~WS_VISIBLE,
+            0, 0, 200, combo_drop_h,
+            hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdComboAndroidPhoneAudio)), hinst_, nullptr);
+        SendMessageW(combo_android_phone_audio_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
+        AttachModernCombo(combo_android_phone_audio_, combo_item_h, combo_field_h);
+        PopulateAndroidPhoneAudioCombo(false);
+
+        // Shared: Max Selectable Resolution & Adaptive Aspect Ratio
+        lbl_res_ = CreateWindowExW(
+            0, L"STATIC", T(L"解析度與比例上限", L"Resolution & Aspect"),
+            WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE,
+            0, 0, 100, 24, hwnd_, nullptr, hinst_, nullptr);
+        SendMessageW(lbl_res_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
+
+        combo_res_mode_ = CreateWindowExW(
+            0, L"COMBOBOX", L"", kComboStyle,
+            0, 0, 200, combo_drop_h,
+            hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdComboResMode)), hinst_, nullptr);
+        SendMessageW(combo_res_mode_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
+        AttachModernCombo(combo_res_mode_, combo_item_h, combo_field_h);
+        PopulateResolutionOptionsForSpeed(UsbLinkSpeed::Unknown, true, false);
+
+        // iOS-only: Status bar style
+        lbl_bar_ = CreateWindowExW(
+            0, L"STATIC", T(L"頂部狀態列樣式", L"Status Bar Style"),
+            WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE,
+            0, 0, 100, 24, hwnd_, nullptr, hinst_, nullptr);
+        SendMessageW(lbl_bar_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
+
+        combo_status_bar_ = CreateWindowExW(
+            0, L"COMBOBOX", L"", kComboStyle,
+            0, 0, 200, Scale(180, dpi),
+            hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdComboStatusBar)), hinst_, nullptr);
+        SendMessageW(combo_status_bar_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
+        AttachModernCombo(combo_status_bar_, combo_item_h, combo_field_h);
+        PopulateStatusBarCombo(false);
+
+        // Shared: PC Audio Routing / Monitoring
+        lbl_aud_ = CreateWindowExW(
+            0, L"STATIC", T(L"電腦音訊監聽", L"PC Audio Output"),
+            WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE,
+            0, 0, 100, 24, hwnd_, nullptr, hinst_, nullptr);
+        SendMessageW(lbl_aud_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
+
+        combo_audio_ = CreateWindowExW(
+            0, L"COMBOBOX", L"", kComboStyle,
+            0, 0, 200, combo_drop_h,
+            hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdComboAudioOut)), hinst_, nullptr);
+        SendMessageW(combo_audio_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
+        AttachModernCombo(combo_audio_, combo_item_h, combo_field_h);
+        PopulateAudioEndpoints(false);
+
+        // Shared: GPU Hardware Decode Toggle + Language Selector
+        chk_hw_decode_ = CreateWindowExW(
+            0, L"BUTTON",
+            T(L"GPU 硬體解碼 (D3D11VA)", L"GPU Hardware Decode (D3D11VA)"),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+            0, 0, 200, 26,
+            hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdChkHwDecode)), hinst_, nullptr);
+        SendMessageW(chk_hw_decode_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
+        hw_decode_enabled_ = true;
+        AttachModernButton(chk_hw_decode_, ModernBtnVariant::ToggleCheck, StudioTheme::kBgCard, true);
+
+        lbl_lang_ = CreateWindowExW(
+            0, L"STATIC", L"語言 / Language",
+            WS_CHILD | WS_VISIBLE | SS_RIGHT | SS_CENTERIMAGE,
+            0, 0, 120, 26, hwnd_, nullptr, hinst_, nullptr);
+        SendMessageW(lbl_lang_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
+
+        combo_language_ = CreateWindowExW(
+            0, L"COMBOBOX", L"", kComboStyle,
+            0, 0, 160, Scale(160, dpi),
+            hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdComboLanguage)), hinst_, nullptr);
+        SendMessageW(combo_language_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
+        AttachModernCombo(combo_language_, combo_item_h, combo_field_h);
+        PopulateLanguageCombo();
+
+        // Action Control Dock Buttons
+        btn_smart_start_ = CreateWindowExW(
+            0, L"BUTTON", T(L"▶ 開始擷取", L"▶ Start Capture"),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+            0, 0, 200, 40,
+            hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdBtnSmartStart)), hinst_, nullptr);
+        SendMessageW(btn_smart_start_, WM_SETFONT, reinterpret_cast<WPARAM>(font_bold_), TRUE);
+        AttachModernButton(btn_smart_start_, ModernBtnVariant::Primary);
+
+        btn_mock_ = CreateWindowExW(
+            0, L"BUTTON", T(L"測試畫面", L"Test Signal"),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+            0, 0, 100, 34,
+            hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdBtnMockTest)), hinst_, nullptr);
+        SendMessageW(btn_mock_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
+        AttachModernButton(btn_mock_, ModernBtnVariant::Secondary);
+
+        btn_repair_ = CreateWindowExW(
+            0, L"BUTTON", T(L"修復驅動", L"Repair Driver"),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+            0, 0, 100, 34,
+            hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdBtnRepairDriver)), hinst_, nullptr);
+        SendMessageW(btn_repair_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
+        AttachModernButton(btn_repair_, ModernBtnVariant::Secondary);
+
+        btn_diagnostics_ = CreateWindowExW(
+            0, L"BUTTON", T(L"系統診斷", L"Diagnostics"),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+            0, 0, 100, 34,
+            hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdBtnDiagnostics)), hinst_, nullptr);
+        SendMessageW(btn_diagnostics_, WM_SETFONT, reinterpret_cast<WPARAM>(font_bold_), TRUE);
+        AttachModernButton(btn_diagnostics_, ModernBtnVariant::Secondary);
+
+        btn_obs_guide_ = CreateWindowExW(
+            0, L"BUTTON", T(L"OBS 設定", L"OBS Setup"),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+            0, 0, 100, 34,
+            hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdBtnCopyObsGuide)), hinst_, nullptr);
+        SendMessageW(btn_obs_guide_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
+        AttachModernButton(btn_obs_guide_, ModernBtnVariant::Secondary);
+
+        btn_update_ = CreateWindowExW(
+            0, L"BUTTON", T(L"檢查更新", L"Check Update"),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+            0, 0, 100, 34,
+            hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdBtnCheckUpdate)), hinst_, nullptr);
+        SendMessageW(btn_update_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
+        AttachModernButton(btn_update_, ModernBtnVariant::Secondary);
+
+        btn_uninstall_ = CreateWindowExW(
+            0, L"BUTTON", T(L"移除驅動", L"Uninstall"),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+            0, 0, 100, 34,
+            hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdBtnUninstall)), hinst_, nullptr);
+        SendMessageW(btn_uninstall_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
+        AttachModernButton(btn_uninstall_, ModernBtnVariant::DangerSubtle);
+
+        // Lower Split Workspace Controls
+        lbl_log_ = CreateWindowExW(
+            0, L"STATIC", T(L"執行日誌", L"Event Log"),
+            WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE,
+            0, 0, 200, 24, hwnd_, nullptr, hinst_, nullptr);
+        SendMessageW(lbl_log_, WM_SETFONT, reinterpret_cast<WPARAM>(font_bold_), TRUE);
+
+        edit_log_ = CreateWindowExW(
+            0, L"EDIT", L"",
+            WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY,
+            0, 0, 200, 120,
+            hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdEditLog)), hinst_, nullptr);
+        SendMessageW(edit_log_, WM_SETFONT, reinterpret_cast<WPARAM>(font_mono_), TRUE);
+        SendMessageW(edit_log_, EM_SETLIMITTEXT, 256 * 1024, 0);
+
+        chk_inline_preview_ = CreateWindowExW(
+            0, L"BUTTON",
+            T(L"內建預覽（雙擊獨立視窗｜F12 截圖）",
+              L"Live Preview (DblClick Popout | F12 Shot)"),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+            0, 0, 200, 24,
+            hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdChkInlinePreview)), hinst_, nullptr);
+        SendMessageW(chk_inline_preview_, WM_SETFONT, reinterpret_cast<WPARAM>(font_bold_), TRUE);
+        inline_preview_enabled_ = true;
+        AttachModernButton(chk_inline_preview_, ModernBtnVariant::ToggleCheck, StudioTheme::kBgCanvas, true);
 
         btn_popout_monitor_ = CreateWindowExW(
             0, L"BUTTON", T(L"獨立視窗", L"Popout"),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-            px, preview_btn_y, w_pop, preview_btn_h,
+            0, 0, 100, 32,
             hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdBtnPopoutMonitor)), hinst_, nullptr);
         SendMessageW(btn_popout_monitor_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
         AttachModernButton(btn_popout_monitor_, ModernBtnVariant::Secondary);
-        px += w_pop + p_gap;
 
         btn_screenshot_ = CreateWindowExW(
             0, L"BUTTON", T(L"原圖截圖", L"Screenshot"),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-            px, preview_btn_y, w_shot, preview_btn_h,
+            0, 0, 100, 32,
             hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdBtnScreenshot)), hinst_, nullptr);
         SendMessageW(btn_screenshot_, WM_SETFONT, reinterpret_cast<WPARAM>(font_bold_), TRUE);
         AttachModernButton(btn_screenshot_, ModernBtnVariant::SuccessSolid);
-        px += w_shot + p_gap;
 
         btn_open_shots_ = CreateWindowExW(
             0, L"BUTTON", T(L"資料夾", L"Folder"),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-            px, preview_btn_y, w_dir, preview_btn_h,
+            0, 0, 100, 32,
             hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdBtnOpenScreenshots)), hinst_, nullptr);
         SendMessageW(btn_open_shots_, WM_SETFONT, reinterpret_cast<WPARAM>(font_normal_), TRUE);
         AttachModernButton(btn_open_shots_, ModernBtnVariant::Secondary);
+
+        ApplyPlatformModeLayout();
 
         live_monitor_ = std::make_unique<LiveMonitorWindow>(
             hinst_,
@@ -3783,8 +4297,8 @@ private:
             [this]() { OpenScreenshotsFolder(); });
 
         AppendLogLine(T(
-            L"[就緒] TJCap for iOS v" IOS_VCAM_VER_DISPLAY_WSTR L" 已啟動。",
-            L"[Ready] TJCap for iOS v" IOS_VCAM_VER_DISPLAY_WSTR L" initialized."));
+            L"[就緒] TJCap v" IOS_VCAM_VER_DISPLAY_WSTR L" 已啟動（支援 iOS 與 Android，請於上方選擇裝置模式）。",
+            L"[Ready] TJCap v" IOS_VCAM_VER_DISPLAY_WSTR L" initialized (iOS & Android — choose Device Mode above)."));
         RefreshHealthAndUi(true);
         TickTelemetryDashboard(true);
         SetTimer(hwnd_, kTimerRefreshId, 2000, nullptr);
@@ -3796,11 +4310,15 @@ private:
     void ApplyLanguageToUi() {
         if (!hwnd_) return;
 
-        SetWindowTextW(hwnd_, L"TJCap for iOS v" IOS_VCAM_VER_DISPLAY_WSTR);
+        SetWindowTextW(hwnd_, L"TJCap v" IOS_VCAM_VER_DISPLAY_WSTR);
 
+        if (lbl_platform_) SetWindowTextW(lbl_platform_, T(L"裝置模式", L"Device Mode"));
+        if (lbl_android_conn_) SetWindowTextW(lbl_android_conn_, T(L"Android 連線模式", L"Android Link Mode"));
+        if (btn_open_apk_) SetWindowTextW(btn_open_apk_, T(L"取得 APK", L"Get APK"));
+        if (lbl_android_av_) SetWindowTextW(lbl_android_av_, T(L"幀率與手機發聲", L"FPS & Phone Audio"));
         if (lbl_res_) SetWindowTextW(lbl_res_, T(L"解析度與比例上限", L"Resolution & Aspect"));
         if (lbl_bar_) SetWindowTextW(lbl_bar_, T(L"頂部狀態列樣式", L"Status Bar Style"));
-        if (lbl_aud_) SetWindowTextW(lbl_aud_, T(L"音訊監聽與轉發", L"Audio Output"));
+        if (lbl_aud_) SetWindowTextW(lbl_aud_, T(L"電腦音訊監聽", L"PC Audio Output"));
         if (chk_hw_decode_) {
             SetWindowTextW(
                 chk_hw_decode_,
@@ -3840,9 +4358,13 @@ private:
         }
 
         PopulateLanguageCombo();
-        PopulateResolutionOptionsForSpeed(detected_usb_speed_, false, true);
+        PopulateAndroidConnCombo(true);
+        PopulateAndroidFpsCombo(true);
+        PopulateAndroidPhoneAudioCombo(true);
+        PopulateResolutionOptionsForSpeed(ActiveUsbSpeed(), false, true);
         PopulateStatusBarCombo(true);
         PopulateAudioEndpoints(true);
+        UpdateDetectionHintLabel();
         UpdateDiagnosticsButtonBadge();
         UpdateUiFromHealth();
 
@@ -4016,6 +4538,26 @@ private:
         SendMessageW(combo_audio_, CB_RESETCONTENT, 0, 0);
         audio_endpoint_matches_.clear();
 
+        // Always default to Windows Default Playback Device so users hear sound immediately
+        // from their active speakers/headset, even if VB-Audio Virtual Cable is installed.
+        SendMessageW(
+            combo_audio_,
+            CB_ADDSTRING,
+            0,
+            reinterpret_cast<LPARAM>(T(
+                L"跟隨 Windows 預設播放裝置（電腦耳機 / 喇叭，推薦）",
+                L"Follow Windows Default Playback Device (Recommended)")));
+        audio_endpoint_matches_.push_back(L"__DEFAULT__");
+
+        SendMessageW(
+            combo_audio_,
+            CB_ADDSTRING,
+            0,
+            reinterpret_cast<LPARAM>(T(
+                L"僅輸出至 OBS「TJCap (Audio)」（電腦靜音）",
+                L"OBS 'TJCap (Audio)' Only (Mute PC)")));
+        audio_endpoint_matches_.push_back(L"__NONE__");
+
         SendMessageW(
             combo_audio_,
             CB_ADDSTRING,
@@ -4025,21 +4567,12 @@ private:
                 L"Auto-Detect VB-Audio Virtual Cable (Discord / Zoom)")));
         audio_endpoint_matches_.push_back(L"__AUTO__");
 
-        SendMessageW(
-            combo_audio_,
-            CB_ADDSTRING,
-            0,
-            reinterpret_cast<LPARAM>(T(
-                L"僅輸出至 OBS「TJCap for iOS (Audio)」（電腦靜音）",
-                L"OBS 'TJCap for iOS (Audio)' Only (Mute PC)")));
-        audio_endpoint_matches_.push_back(L"__NONE__");
-
         auto eps = WasapiAudioRouter::EnumerateRenderEndpoints();
         for (const auto& ep : eps) {
             std::wstring wname = Utf8ToWide(ep.friendly_name_utf8);
-            std::wstring label = std::wstring(T(L"監聽輸出：", L"Monitor: ")) + wname;
+            std::wstring label = std::wstring(T(L"指定監聽：", L"Monitor: ")) + wname;
             SendMessageW(combo_audio_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
-            audio_endpoint_matches_.push_back(wname);
+            audio_endpoint_matches_.push_back(L"id:" + ep.id);
         }
 
         int sel_idx = 0;
@@ -4145,6 +4678,8 @@ private:
 
     void UpdateUiFromHealth() {
         bool running = host_running_.load(std::memory_order_acquire);
+        UpdateDetectionHintLabel();
+        const bool is_android = (platform_mode_ == DevicePlatformMode::Android);
         if (running) {
             SetModernButtonVariant(btn_smart_start_, ModernBtnVariant::DangerSolid);
             if (running_mock_) {
@@ -4152,14 +4687,16 @@ private:
                 SetWindowTextW(btn_mock_, T(L"■ 停止測試", L"■ Stop Test"));
                 SetModernButtonVariant(btn_mock_, ModernBtnVariant::DangerSolid);
             } else {
-                SetWindowTextW(
-                    btn_smart_start_,
-                    T(L"■ 停止擷取",
-                      L"■ Stop Capture"));
+                SetWindowTextW(btn_smart_start_, T(L"■ 停止擷取", L"■ Stop Capture"));
                 SetWindowTextW(btn_mock_, T(L"測試畫面", L"Test Signal"));
                 SetModernButtonVariant(btn_mock_, ModernBtnVariant::Secondary);
                 EnableWindow(btn_mock_, FALSE);
             }
+            EnableWindow(btn_mode_ios_, FALSE);
+            EnableWindow(btn_mode_android_, FALSE);
+            EnableWindow(combo_android_conn_, FALSE);
+            EnableWindow(combo_android_fps_, FALSE);
+            EnableWindow(combo_android_phone_audio_, FALSE);
             EnableWindow(combo_res_mode_, FALSE);
             EnableWindow(combo_status_bar_, FALSE);
             EnableWindow(combo_audio_, FALSE);
@@ -4167,24 +4704,31 @@ private:
             EnableWindow(btn_repair_, FALSE);
             EnableWindow(btn_update_, FALSE);
         } else {
-            bool needs_setup = (health_.dshow != DshowRegState::Ready) ||
-                               !health_.libusb_service_ok ||
-                               (health_.ios_usb == IosUsbState::PluggedNeedFilter);
+            bool needs_setup = is_android
+                                   ? (health_.dshow != DshowRegState::Ready)
+                                   : ((health_.dshow != DshowRegState::Ready) ||
+                                      !health_.libusb_service_ok ||
+                                      (health_.ios_usb == IosUsbState::PluggedNeedFilter));
             SetModernButtonVariant(btn_smart_start_, ModernBtnVariant::Primary);
             SetModernButtonVariant(btn_mock_, ModernBtnVariant::Secondary);
             if (needs_setup) {
                 SetWindowTextW(
                     btn_smart_start_,
-                    T(L"▶ 安裝驅動並開始擷取",
-                      L"▶ Install Driver & Start"));
+                    is_android
+                        ? T(L"▶ 註冊虛擬擷取卡並開始擷取", L"▶ Register Card & Start")
+                        : T(L"▶ 安裝驅動並開始擷取", L"▶ Install Driver & Start"));
             } else {
                 SetWindowTextW(
                     btn_smart_start_,
-                    T(L"▶ 開始擷取",
-                      L"▶ Start Capture"));
+                    T(L"▶ 開始擷取", L"▶ Start Capture"));
             }
             SetWindowTextW(btn_mock_, T(L"測試畫面", L"Test Signal"));
             EnableWindow(btn_mock_, TRUE);
+            EnableWindow(btn_mode_ios_, TRUE);
+            EnableWindow(btn_mode_android_, TRUE);
+            EnableWindow(combo_android_conn_, TRUE);
+            EnableWindow(combo_android_fps_, TRUE);
+            EnableWindow(combo_android_phone_audio_, TRUE);
             EnableWindow(combo_res_mode_, TRUE);
             EnableWindow(combo_status_bar_, TRUE);
             EnableWindow(combo_audio_, TRUE);
@@ -4193,6 +4737,11 @@ private:
             EnableWindow(btn_update_, checking_update_.load(std::memory_order_acquire) ? FALSE : TRUE);
         }
 
+        InvalidateRect(btn_mode_ios_, nullptr, FALSE);
+        InvalidateRect(btn_mode_android_, nullptr, FALSE);
+        InvalidateRect(combo_android_conn_, nullptr, FALSE);
+        InvalidateRect(combo_android_fps_, nullptr, FALSE);
+        InvalidateRect(combo_android_phone_audio_, nullptr, FALSE);
         InvalidateRect(combo_res_mode_, nullptr, FALSE);
         InvalidateRect(combo_status_bar_, nullptr, FALSE);
         InvalidateRect(combo_audio_, nullptr, FALSE);
@@ -4204,26 +4753,46 @@ private:
     void ApplyHealthProbeResult(
         const SystemHealth& next_health,
         bool speed_checked,
-        UsbLinkSpeed probed_speed) {
+        UsbLinkSpeed probed_ios_speed) {
         health_ = next_health;
         bool running = host_running_.load(std::memory_order_acquire);
 
         // STRICT RULE: Never probe or alter selectable resolution options while actively transmitting!
+        // Also NEVER auto-switch platform_mode_ — only display detection hints so users choose intentionally.
         if (!running) {
+            UsbLinkSpeed prev_active_speed = ActiveUsbSpeed();
+
             if (health_.ios_usb == IosUsbState::Unplugged ||
                 health_.ios_usb == IosUsbState::PluggedDriverProblem) {
-                if (detected_usb_speed_ != UsbLinkSpeed::Unknown) {
-                    detected_usb_speed_ = UsbLinkSpeed::Unknown;
-                    PopulateResolutionOptionsForSpeed(UsbLinkSpeed::Unknown, false);
+                ios_usb_speed_ = UsbLinkSpeed::Unknown;
+            } else if (speed_checked && probed_ios_speed != ios_usb_speed_) {
+                ios_usb_speed_ = probed_ios_speed;
+                if (platform_mode_ == DevicePlatformMode::Ios) {
+                    uint32_t cap = MaxSelectableDimForUsbSpeed(probed_ios_speed);
+                    AppendLogLine(
+                        std::wstring(T(L"[USB · iOS] 連接速率：", L"[USB · iOS] Link speed: ")) +
+                        Utf8ToWide(UsbLinkSpeedName(probed_ios_speed)) +
+                        T(L"，已開放最高 ", L", max selectable ") + std::to_wstring(cap) + L"p.");
                 }
-            } else if (speed_checked && probed_speed != detected_usb_speed_) {
-                detected_usb_speed_ = probed_speed;
-                PopulateResolutionOptionsForSpeed(probed_speed, false);
-                uint32_t cap = MaxSelectableDimForUsbSpeed(probed_speed);
-                AppendLogLine(
-                    std::wstring(T(L"[USB] 連接速率：", L"[USB] Link speed: ")) +
-                    Utf8ToWide(UsbLinkSpeedName(probed_speed)) +
-                    T(L"，已開放最高 ", L", max selectable ") + std::to_wstring(cap) + L"p.");
+            }
+
+            if (health_.android_usb == AndroidUsbState::Unplugged ||
+                health_.android_usb == AndroidUsbState::PluggedHardwareFault) {
+                android_usb_speed_ = UsbLinkSpeed::Unknown;
+            } else if (health_.android_usb_speed != android_usb_speed_) {
+                android_usb_speed_ = health_.android_usb_speed;
+                if (platform_mode_ == DevicePlatformMode::Android &&
+                    android_usb_speed_ != UsbLinkSpeed::Unknown) {
+                    uint32_t cap = MaxSelectableDimForUsbSpeed(android_usb_speed_);
+                    AppendLogLine(
+                        std::wstring(T(L"[USB · Android] 連接速率：", L"[USB · Android] Link speed: ")) +
+                        Utf8ToWide(UsbLinkSpeedName(android_usb_speed_)) +
+                        T(L"，已開放最高 ", L", max selectable ") + std::to_wstring(cap) + L"p.");
+                }
+            }
+
+            if (ActiveUsbSpeed() != prev_active_speed) {
+                PopulateResolutionOptionsForSpeed(ActiveUsbSpeed(), false);
             }
         }
         prev_ios_usb_ = health_.ios_usb;
@@ -4244,13 +4813,13 @@ private:
         const std::filesystem::path dir = base_dir_;
         const HWND target_hwnd = hwnd_;
         const IosUsbState prev_usb = prev_ios_usb_;
-        const UsbLinkSpeed cur_spd = detected_usb_speed_;
+        const UsbLinkSpeed cur_spd = ios_usb_speed_;
         const bool was_running = host_running_.load(std::memory_order_acquire);
 
         health_probe_thread_ = std::thread(
             [this, dir, target_hwnd, prev_usb, cur_spd, force_usb_speed_reprobe, was_running]() {
                 auto* res = new AsyncHealthProbeResult();
-                res->health = ProbeSystemHealth(dir);
+                res->health = ProbeSystemHealth(dir, !was_running, false);
 
                 if (!was_running &&
                     !host_running_.load(std::memory_order_acquire) &&
@@ -4279,16 +4848,16 @@ private:
         if (health_probe_thread_.joinable()) {
             health_probe_thread_.join();
         }
-        SystemHealth h = ProbeSystemHealth(base_dir_);
         bool running = host_running_.load(std::memory_order_acquire);
+        SystemHealth h = ProbeSystemHealth(base_dir_, !running, false);
         bool speed_checked = false;
-        UsbLinkSpeed new_spd = detected_usb_speed_;
+        UsbLinkSpeed new_spd = ios_usb_speed_;
         if (!running &&
             h.ios_usb != IosUsbState::Unplugged &&
             h.ios_usb != IosUsbState::PluggedDriverProblem &&
             (force_usb_speed_reprobe ||
              prev_ios_usb_ == IosUsbState::Unplugged ||
-             detected_usb_speed_ == UsbLinkSpeed::Unknown)) {
+             ios_usb_speed_ == UsbLinkSpeed::Unknown)) {
             new_spd = UsbIosTransport::ProbeConnectedIosLinkSpeed();
             speed_checked = true;
         }
@@ -4310,7 +4879,11 @@ private:
         FillRect(mem_dc, &local_rc, canvas_br);
         DeleteObject(canvas_br);
 
-        bool running = host_running_.load(std::memory_order_acquire);
+        const bool running = host_running_.load(std::memory_order_acquire);
+        const bool is_android = (platform_mode_ == DevicePlatformMode::Android);
+        const bool ios_connected = (health_.ios_usb != IosUsbState::Unplugged);
+        const bool android_connected = (health_.android_usb != AndroidUsbState::Unplugged || health_.android_usb_present);
+
         COLORREF card_fill = RGB(20, 27, 39);
         COLORREF card_border = RGB(40, 56, 84);
         COLORREF accent_color = RGB(96, 165, 250);
@@ -4324,49 +4897,121 @@ private:
             accent_color = RGB(74, 222, 128);
             pill_bg = RGB(16, 68, 48);
             status_chip = running_mock_ ? T(L"● 測試中", L"● TEST") : T(L"● 擷取中", L"● LIVE");
-            headline = running_mock_
-                           ? T(L"測試訊號輸出中（彩條 + 48kHz 測試音）",
-                               L"Test Pattern Active (Color Bars + 48kHz Tone)")
-                           : T(L"有線擷取執行中（60fps 視訊 + 48kHz 音訊）",
-                               L"Wired Capture Active (60fps Video + 48kHz Audio)");
-        } else if (health_.ios_usb == IosUsbState::PluggedZadigConflict) {
-            card_fill = RGB(38, 19, 23);
-            card_border = RGB(132, 42, 52);
-            accent_color = RGB(248, 113, 113);
-            pill_bg = RGB(84, 24, 30);
-            status_chip = T(L"● 驅動衝突", L"● CONFLICT");
-            headline = T(L"父裝置驅動遭 Zadig 覆蓋，請至裝置管理員還原預設複合驅動",
-                         L"Parent USB Composite driver replaced by Zadig — restore in Device Manager");
-        } else if (health_.ios_usb == IosUsbState::PluggedDriverProblem) {
-            card_fill = RGB(38, 19, 23);
-            card_border = RGB(132, 42, 52);
-            accent_color = RGB(248, 113, 113);
-            pill_bg = RGB(84, 24, 30);
-            status_chip = T(L"● 裝置錯誤", L"● USB ERROR");
-            headline = std::wstring(T(L"USB 節點回報錯誤 Code ", L"USB Node Error Code ")) +
-                       std::to_wstring(health_.ios_pnp_problem_code) +
-                       T(L"（請開啟「系統診斷」查看排除步驟）",
-                         L" (Open 'Diagnostics' for fix steps)");
-        } else if (health_.dshow != DshowRegState::Ready || !health_.libusb_service_ok ||
-                   health_.ios_usb == IosUsbState::PluggedNeedFilter) {
-            card_fill = RGB(34, 27, 17);
-            card_border = RGB(118, 82, 28);
-            accent_color = RGB(251, 191, 36);
-            pill_bg = RGB(74, 52, 16);
-            status_chip = T(L"● 待設定", L"● SETUP");
-            headline = T(L"點擊下方「安裝驅動並開始擷取」完成驅動與虛擬擷取卡設定",
-                         L"Click 'Install Driver & Start' below to configure drivers and begin");
-        } else if (health_.ios_usb == IosUsbState::PluggedReady) {
-            card_fill = RGB(15, 32, 28);
-            card_border = RGB(28, 92, 70);
-            accent_color = RGB(52, 211, 153);
-            pill_bg = RGB(16, 62, 46);
-            status_chip = T(L"● 已就緒", L"● READY");
-            headline = T(L"裝置與驅動已就緒，確認解析度後點擊「開始擷取」",
-                         L"Device & drivers ready — select resolution and click 'Start Capture'");
+            if (running_mock_) {
+                headline = T(L"測試訊號輸出中（彩條 + 48kHz 測試音）",
+                             L"Test Pattern Active (Color Bars + 48kHz Tone)");
+            } else if (is_android) {
+                headline = T(L"Android 有線擷取執行中（高幀率視訊 + 48kHz 音訊）",
+                             L"Android Wired Capture Active (High-FPS Video + 48kHz Audio)");
+            } else {
+                headline = T(L"iOS 有線擷取執行中（60fps 視訊 + 48kHz 音訊）",
+                             L"iOS Wired Capture Active (60fps Video + 48kHz Audio)");
+            }
+        } else if (!is_android) {
+            // iOS Mode banner state
+            if (health_.ios_usb == IosUsbState::PluggedZadigConflict) {
+                card_fill = RGB(38, 19, 23);
+                card_border = RGB(132, 42, 52);
+                accent_color = RGB(248, 113, 113);
+                pill_bg = RGB(84, 24, 30);
+                status_chip = T(L"● 驅動衝突", L"● CONFLICT");
+                headline = T(L"父裝置驅動遭 Zadig 覆蓋，請至裝置管理員還原預設複合驅動",
+                             L"Parent USB Composite driver replaced by Zadig — restore in Device Manager");
+            } else if (health_.ios_usb == IosUsbState::PluggedDriverProblem) {
+                card_fill = RGB(38, 19, 23);
+                card_border = RGB(132, 42, 52);
+                accent_color = RGB(248, 113, 113);
+                pill_bg = RGB(84, 24, 30);
+                status_chip = T(L"● 裝置錯誤", L"● USB ERROR");
+                headline = std::wstring(T(L"iOS USB 節點回報錯誤 Code ", L"iOS USB Node Error Code ")) +
+                           std::to_wstring(health_.ios_pnp_problem_code) +
+                           T(L"（請開啟「系統診斷」查看排除步驟）",
+                             L" (Open 'Diagnostics' for fix steps)");
+            } else if (health_.dshow != DshowRegState::Ready || !health_.libusb_service_ok ||
+                       health_.ios_usb == IosUsbState::PluggedNeedFilter) {
+                card_fill = RGB(34, 27, 17);
+                card_border = RGB(118, 82, 28);
+                accent_color = RGB(251, 191, 36);
+                pill_bg = RGB(74, 52, 16);
+                status_chip = T(L"● 待設定", L"● SETUP");
+                headline = T(L"點擊下方「安裝驅動並開始擷取」完成 iOS 過濾層與擷取卡設定",
+                             L"Click 'Install Driver & Start' below to configure iOS filter & capture card");
+            } else if (health_.ios_usb == IosUsbState::PluggedReady) {
+                card_fill = RGB(15, 32, 28);
+                card_border = RGB(28, 92, 70);
+                accent_color = RGB(52, 211, 153);
+                pill_bg = RGB(16, 62, 46);
+                status_chip = T(L"● 已就緒", L"● READY");
+                headline = T(L"iOS 裝置與驅動已就緒，確認解析度後點擊「開始擷取」",
+                             L"iOS device & drivers ready — select resolution and click 'Start Capture'");
+            } else if (android_connected) {
+                card_fill = RGB(20, 30, 44);
+                card_border = RGB(56, 116, 184);
+                accent_color = RGB(125, 211, 252);
+                pill_bg = RGB(20, 56, 94);
+                status_chip = T(L"● 偵測提示", L"● DETECTED");
+                headline = T(L"目前為 iOS 模式；背景偵測到 Android 裝置，如需使用請手動切換模式",
+                             L"iOS mode selected; Android device detected — switch to Android mode if needed");
+            } else {
+                headline = T(L"iOS 模式：請透過 USB 連接解鎖的 iPhone 或 iPad（免預裝 iTunes）",
+                             L"iOS Mode: Connect an unlocked iPhone or iPad via USB (no iTunes required)");
+            }
         } else {
-            headline = T(L"請透過 USB 連接解鎖的 iPhone 或 iPad（免預裝 iTunes）",
-                         L"Connect an unlocked iPhone or iPad via USB (no iTunes required)");
+            // Android Mode banner state
+            if (health_.android_usb == AndroidUsbState::PluggedHardwareFault) {
+                card_fill = RGB(38, 19, 23);
+                card_border = RGB(132, 42, 52);
+                accent_color = RGB(248, 113, 113);
+                pill_bg = RGB(84, 24, 30);
+                status_chip = T(L"● 裝置錯誤", L"● USB ERROR");
+                headline = std::wstring(T(L"Android USB 節點異常 Code ", L"Android USB Node Fault Code ")) +
+                           std::to_wstring(health_.android_pnp_problem_code) +
+                           T(L"（請點擊「修復驅動」清除舊過濾層並重插）",
+                             L" (Click 'Repair Driver' to clean stale filters)");
+            } else if (health_.android_usb == AndroidUsbState::PluggedUnauthorized) {
+                card_fill = RGB(34, 27, 17);
+                card_border = RGB(118, 82, 28);
+                accent_color = RGB(251, 191, 36);
+                pill_bg = RGB(74, 52, 16);
+                status_chip = T(L"● 待授權", L"● AUTH");
+                headline = T(L"請解鎖 Android 手機並點選「一律允許 USB 偵錯」",
+                             L"Unlock your Android device and tap 'Allow USB debugging'");
+            } else if (health_.android_usb == AndroidUsbState::PluggedNoUsbDebug) {
+                card_fill = RGB(34, 27, 17);
+                card_border = RGB(118, 82, 28);
+                accent_color = RGB(251, 191, 36);
+                pill_bg = RGB(74, 52, 16);
+                status_chip = T(L"● 待開啟", L"● USB DEBUG");
+                headline = T(L"已偵測 Android 裝置 — 請開啟「開發者選項 -> USB 偵錯」或改用 Companion AOA",
+                             L"Android detected — enable Developer Options -> USB Debugging or use Companion AOA");
+            } else if (health_.dshow != DshowRegState::Ready) {
+                card_fill = RGB(34, 27, 17);
+                card_border = RGB(118, 82, 28);
+                accent_color = RGB(251, 191, 36);
+                pill_bg = RGB(74, 52, 16);
+                status_chip = T(L"● 待註冊", L"● SETUP");
+                headline = T(L"點擊下方「註冊虛擬擷取卡並開始擷取」完成 DirectShow 註冊",
+                             L"Click 'Register Card & Start' below to register the virtual capture card");
+            } else if (health_.android_usb == AndroidUsbState::PluggedReady) {
+                card_fill = RGB(15, 32, 28);
+                card_border = RGB(28, 92, 70);
+                accent_color = RGB(52, 211, 153);
+                pill_bg = RGB(16, 62, 46);
+                status_chip = T(L"● 已就緒", L"● READY");
+                headline = T(L"Android 裝置與擷取卡已就緒，確認畫質與音訊後點擊「開始擷取」",
+                             L"Android device & capture card ready — click 'Start Capture' to begin");
+            } else if (ios_connected) {
+                card_fill = RGB(20, 30, 44);
+                card_border = RGB(56, 116, 184);
+                accent_color = RGB(125, 211, 252);
+                pill_bg = RGB(20, 56, 94);
+                status_chip = T(L"● 偵測提示", L"● DETECTED");
+                headline = T(L"目前為 Android 模式；背景偵測到 iPhone / iPad，如需使用請手動切換模式",
+                             L"Android mode selected; iPhone / iPad detected — switch to iOS mode if needed");
+            } else {
+                headline = T(L"Android 模式：請透過 USB-C 連接已開啟「USB 偵錯」的手機或平板",
+                             L"Android Mode: Connect a phone or tablet with USB Debugging via USB-C");
+            }
         }
 
         DrawRoundedRectGdi(mem_dc, local_rc, Scale(10, dpi), card_fill, card_border, 1);
@@ -4423,8 +5068,8 @@ private:
 
         std::wstring dshow_txt;
         if (health_.dshow == DshowRegState::Ready) {
-            dshow_txt = T(L"• DirectShow 擷取卡：已註冊 (TJCap for iOS Video / Audio)",
-                          L"• DirectShow Filter: Registered (TJCap for iOS Video / Audio)");
+            dshow_txt = T(L"• DirectShow 擷取卡：已註冊 (TJCap Video / Audio)",
+                          L"• DirectShow Filter: Registered (TJCap Video / Audio)");
         } else if (health_.dshow == DshowRegState::PathMismatch) {
             dshow_txt = T(L"• DirectShow 擷取卡：路徑已變更（啟動時自動更新）",
                           L"• DirectShow Filter: Path Changed (Auto-updates on Start)");
@@ -4433,56 +5078,100 @@ private:
                           L"• DirectShow Filter: Not Registered (Auto-registers on Start)");
         }
 
-        std::wstring usb_drv_txt = health_.libusb_service_ok
-                                       ? T(L"• USB 過濾驅動 (libusb0)：已就緒",
-                                           L"• USB Filter Driver (libusb0): Ready")
-                                       : T(L"• USB 過濾驅動 (libusb0)：待安裝",
-                                           L"• USB Filter Driver (libusb0): Pending");
-        if (health_.hvci_enabled) {
-            usb_drv_txt += T(L"  ｜  HVCI 核心隔離開啟", L"  |  HVCI Active");
+        std::wstring engine_txt;
+        if (is_android) {
+            engine_txt = (health_.adb_runtime_ok && health_.server_jar_ok)
+                             ? T(L"• Android 引擎 (ADB 零驅動過濾 + D3D11VA)：已就緒",
+                                 L"• Android Engine (Zero-Filter ADB + D3D11VA): Ready")
+                             : T(L"• Android 引擎：缺少 runtime 檔案",
+                                 L"• Android Engine: Missing runtime files");
+        } else {
+            engine_txt = health_.libusb_service_ok
+                             ? T(L"• iOS USB 過濾驅動 (libusb0)：已就緒",
+                                 L"• iOS USB Filter Driver (libusb0): Ready")
+                             : T(L"• iOS USB 過濾驅動 (libusb0)：待安裝",
+                                 L"• iOS USB Filter Driver (libusb0): Pending");
+            if (health_.hvci_enabled) {
+                engine_txt += T(L"  ｜  HVCI 開啟", L"  |  HVCI ON");
+            }
         }
         if (cached_update_.update_available) {
-            usb_drv_txt += std::wstring(T(L"  ｜  可更新至 ", L"  |  Update ")) +
-                           Utf8ToWide(cached_update_.latest.tag_name);
+            engine_txt += std::wstring(T(L"  ｜  可更新至 ", L"  |  Update ")) +
+                          Utf8ToWide(cached_update_.latest.tag_name);
         } else {
-            usb_drv_txt += std::wstring(T(L"  ｜  v", L"  |  v")) + IOS_VCAM_VER_DISPLAY_WSTR;
+            engine_txt += std::wstring(T(L"  ｜  v", L"  |  v")) + IOS_VCAM_VER_DISPLAY_WSTR;
         }
 
-        std::wstring speed_badge = FormatUsbSpeedBadgeWide(detected_usb_speed_, lang_);
+        std::wstring speed_badge = FormatUsbSpeedBadgeWide(ActiveUsbSpeed(), lang_);
         std::wstring speed_suffix = speed_badge.empty() ? L"" : (L"  [" + speed_badge + L"]");
 
         std::wstring phone_txt;
-        switch (health_.ios_usb) {
-            case IosUsbState::PluggedReady:
-                phone_txt = std::wstring(T(L"• iOS USB 裝置：已連接", L"• iOS USB Device: Connected")) +
-                            speed_suffix;
-                break;
-            case IosUsbState::PluggedNeedFilter:
-                phone_txt = std::wstring(T(L"• iOS USB 裝置：已偵測（待掛載過濾層）",
-                                           L"• iOS USB Device: Detected (Filter Pending)")) +
-                            speed_suffix;
-                break;
-            case IosUsbState::PluggedZadigConflict:
-                phone_txt = std::wstring(T(L"• iOS USB 裝置：與 ", L"• iOS USB Device: Conflict with ")) +
-                            health_.ios_service_name +
-                            T(L" 驅動衝突", L" driver");
-                break;
-            case IosUsbState::PluggedDriverProblem:
-                phone_txt = std::wstring(T(L"• iOS USB 裝置：裝置管理員錯誤 Code ",
-                                           L"• iOS USB Device: PnP Error Code ")) +
-                            std::to_wstring(health_.ios_pnp_problem_code);
-                break;
-            case IosUsbState::Unplugged:
-                phone_txt = T(L"• iOS USB 裝置：未連接",
-                              L"• iOS USB Device: Disconnected");
-                break;
+        if (!is_android) {
+            switch (health_.ios_usb) {
+                case IosUsbState::PluggedReady:
+                    phone_txt = std::wstring(T(L"• iOS USB 裝置：已連接", L"• iOS USB Device: Connected")) +
+                                speed_suffix;
+                    break;
+                case IosUsbState::PluggedNeedFilter:
+                    phone_txt = std::wstring(T(L"• iOS USB 裝置：已偵測（待掛載過濾層）",
+                                               L"• iOS USB Device: Detected (Filter Pending)")) +
+                                speed_suffix;
+                    break;
+                case IosUsbState::PluggedZadigConflict:
+                    phone_txt = std::wstring(T(L"• iOS USB 裝置：與 ", L"• iOS USB Device: Conflict with ")) +
+                                health_.ios_service_name +
+                                T(L" 驅動衝突", L" driver");
+                    break;
+                case IosUsbState::PluggedDriverProblem:
+                    phone_txt = std::wstring(T(L"• iOS USB 裝置：裝置管理員錯誤 Code ",
+                                               L"• iOS USB Device: PnP Error Code ")) +
+                                std::to_wstring(health_.ios_pnp_problem_code);
+                    break;
+                case IosUsbState::Unplugged:
+                    phone_txt = T(L"• iOS USB 裝置：未連接", L"• iOS USB Device: Disconnected");
+                    break;
+            }
+        } else {
+            std::wstring model_tag = health_.android_device_desc.empty()
+                                         ? L""
+                                         : (L" (" + health_.android_device_desc + L")");
+            switch (health_.android_usb) {
+                case AndroidUsbState::PluggedReady:
+                    phone_txt = std::wstring(T(L"• Android USB 裝置：已連線授權",
+                                               L"• Android USB Device: Authorized")) +
+                                model_tag + speed_suffix;
+                    break;
+                case AndroidUsbState::PluggedUnauthorized:
+                    phone_txt = std::wstring(T(L"• Android USB 裝置：等待手機點選「允許 USB 偵錯」",
+                                               L"• Android USB Device: Awaiting USB Debug Auth")) +
+                                model_tag + speed_suffix;
+                    break;
+                case AndroidUsbState::PluggedNoUsbDebug:
+                    phone_txt = std::wstring(T(L"• Android USB 裝置：已偵測（請開啟 USB 偵錯）",
+                                               L"• Android USB Device: Detected (Enable USB Debugging)")) +
+                                model_tag + speed_suffix;
+                    break;
+                case AndroidUsbState::PluggedOffline:
+                    phone_txt = std::wstring(T(L"• Android USB 裝置：ADB 離線（建議重插線材）",
+                                               L"• Android USB Device: ADB Offline (Replug Cable)")) +
+                                model_tag + speed_suffix;
+                    break;
+                case AndroidUsbState::PluggedHardwareFault:
+                    phone_txt = std::wstring(T(L"• Android USB 裝置：節點異常 Code ",
+                                               L"• Android USB Device: Node Fault Code ")) +
+                                std::to_wstring(health_.android_pnp_problem_code);
+                    break;
+                case AndroidUsbState::Unplugged:
+                    phone_txt = T(L"• Android USB 裝置：未連接", L"• Android USB Device: Disconnected");
+                    break;
+            }
         }
 
         RECT line1{Scale(24, dpi), Scale(46, dpi), right_limit, Scale(68, dpi)};
         RECT line2{Scale(24, dpi), Scale(70, dpi), right_limit, Scale(92, dpi)};
         RECT line3{Scale(24, dpi), Scale(94, dpi), right_limit, Scale(116, dpi)};
         DrawTextW(mem_dc, dshow_txt.c_str(), -1, &line1, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        DrawTextW(mem_dc, usb_drv_txt.c_str(), -1, &line2, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        DrawTextW(mem_dc, engine_txt.c_str(), -1, &line2, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         DrawTextW(mem_dc, phone_txt.c_str(), -1, &line3, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
         SelectObject(mem_dc, old_font);
@@ -4499,8 +5188,8 @@ private:
                             L"[Error] Missing ios_vcam_driver_setup.exe. Please verify all app files are extracted!"));
             MessageBoxW(
                 hwnd_,
-                T(L"找不到 ios_vcam_driver_setup.exe，請確認完整安裝或解壓縮 TJCap for iOS 資料夾！",
-                  L"ios_vcam_driver_setup.exe was not found. Please reinstall or extract the full TJCap for iOS folder!"),
+                T(L"找不到 ios_vcam_driver_setup.exe，請確認完整安裝或解壓縮 TJCap 資料夾！",
+                  L"ios_vcam_driver_setup.exe was not found. Please reinstall or extract the full TJCap folder!"),
                 T(L"缺少檔案", L"Missing File"),
                 MB_ICONERROR | MB_OK);
             return false;
@@ -4553,8 +5242,8 @@ private:
             driver_setup_in_progress_ = false;
             RefreshHealthAndUi(true);
             if (exit_code == 0) {
-                AppendLogLine(T(L"[完成] 驅動過濾層與虛擬擷取卡已設定完成。",
-                                L"[Done] Driver filter and virtual capture card configured."));
+                AppendLogLine(T(L"[完成] 驅動過濾層、虛擬擷取卡與 ADB 服務已設定完成。",
+                                L"[Done] Driver filter, virtual capture card & ADB service configured."));
                 return true;
             }
             if (exit_code == 2) {
@@ -4629,14 +5318,16 @@ private:
             font_title_,
             font_mono_,
             icon_small_,
-            detected_usb_speed_,
+            platform_mode_,
+            ios_usb_speed_,
+            android_usb_speed_,
             telem_snap_,
             recent_faults_,
             GetLogTextWide(),
             GetSessionTraceTextWide(),
             host_running_.load(std::memory_order_acquire),
             [this]() {
-                health_ = ProbeSystemHealth(base_dir_);
+                health_ = ProbeSystemHealth(base_dir_, true, true);
                 return health_;
             },
             [this]() {
@@ -4696,7 +5387,8 @@ private:
             return;
         }
 
-        health_ = ProbeSystemHealth(base_dir_);
+        const bool is_android = (platform_mode_ == DevicePlatformMode::Android);
+        health_ = ProbeSystemHealth(base_dir_, !mock_mode, !mock_mode && is_android);
         if (!health_.missing_core_files.empty()) {
             std::wstring missing_list;
             for (size_t i = 0; i < health_.missing_core_files.size(); ++i) {
@@ -4721,39 +5413,37 @@ private:
             return;
         }
 
-        if (!mock_mode && health_.ios_usb == IosUsbState::PluggedZadigConflict) {
-            RecordDiagnosticFault(
-                DiagCode::E201_ZadigDriverConflict,
-                DiagSeverity::Critical,
-                std::wstring(T(L"父裝置驅動已被 ", L"Composite parent replaced by ")) +
-                    health_.ios_service_name +
-                    T(L" 取代，無法開啟 Apple 媒體通道。", L"; Apple media channel unavailable."),
-                true);
-            return;
-        }
-
-        if (!mock_mode && health_.ios_usb == IosUsbState::PluggedDriverProblem) {
-            RecordDiagnosticFault(
-                DiagCode::E205_UsbDriverBlockedOrCodeError,
-                DiagSeverity::Critical,
-                std::wstring(T(L"USB 節點回報錯誤 Code ", L"USB node PnP error Code ")) +
-                    std::to_wstring(health_.ios_pnp_problem_code) + L".",
-                true);
-            return;
-        }
-
-        if (!mock_mode && !health_.apple_service_running) {
-            AppendLogLine(T(
-                L"[配對] 使用內建免 iTunes 配對引擎（首次連接請在手機點選「信任」）。",
-                L"[Pairing] Using standalone pairing engine (tap 'Trust' on device if prompted)."));
-        }
-
         std::filesystem::path host_exe = base_dir_ / L"ios_vcam_host.exe";
         if (mock_mode) {
             if (health_.dshow != DshowRegState::Ready) {
                 if (!RunDriverSetupElevated(L"--install")) return;
             }
-        } else {
+        } else if (!is_android) {
+            // iOS pre-flight checks
+            if (health_.ios_usb == IosUsbState::PluggedZadigConflict) {
+                RecordDiagnosticFault(
+                    DiagCode::E201_ZadigDriverConflict,
+                    DiagSeverity::Critical,
+                    std::wstring(T(L"父裝置驅動已被 ", L"Composite parent replaced by ")) +
+                        health_.ios_service_name +
+                        T(L" 取代，無法開啟 Apple 媒體通道。", L"; Apple media channel unavailable."),
+                    true);
+                return;
+            }
+            if (health_.ios_usb == IosUsbState::PluggedDriverProblem) {
+                RecordDiagnosticFault(
+                    DiagCode::E205_UsbDriverBlockedOrCodeError,
+                    DiagSeverity::Critical,
+                    std::wstring(T(L"iOS USB 節點回報錯誤 Code ", L"iOS USB node PnP error Code ")) +
+                        std::to_wstring(health_.ios_pnp_problem_code) + L".",
+                    true);
+                return;
+            }
+            if (!health_.apple_service_running) {
+                AppendLogLine(T(
+                    L"[配對] 使用內建免 iTunes 配對引擎（首次連接請在手機點選「信任」）。",
+                    L"[Pairing] Using standalone pairing engine (tap 'Trust' on device if prompted)."));
+            }
             bool needs_install = (health_.dshow != DshowRegState::Ready) ||
                                  !health_.libusb_service_ok ||
                                  (health_.ios_usb == IosUsbState::PluggedNeedFilter);
@@ -4762,19 +5452,60 @@ private:
             }
             if (health_.ios_usb == IosUsbState::Unplugged) {
                 AppendLogLine(T(
-                    L"[提示] 尚未連接裝置，等待 USB 插入中（若為首次連接該裝置，插入後請點一次「修復驅動」）。",
-                    L"[Info] Waiting for USB connection (click 'Repair Driver' once if connecting a new device)."));
+                    L"[提示] 尚未連接 iOS 裝置，等待 USB 插入中（首次連接該裝置請在插入後點一次「修復驅動」）。",
+                    L"[Info] Waiting for iOS USB connection (click 'Repair Driver' once for a new device)."));
             } else {
                 RefreshHealthAndUi(false);
             }
+        } else {
+            // Android pre-flight checks
+            LRESULT conn_idx = SendMessageW(combo_android_conn_, CB_GETCURSEL, 0, 0);
+            if (conn_idx != 1 && !health_.missing_android_files.empty()) {
+                std::wstring missing_list;
+                for (size_t i = 0; i < health_.missing_android_files.size(); ++i) {
+                    if (i > 0) missing_list += L", ";
+                    missing_list += health_.missing_android_files[i];
+                }
+                RecordDiagnosticFault(
+                    DiagCode::E101_MissingCoreFiles,
+                    DiagSeverity::Critical,
+                    std::wstring(T(L"缺少 Android 元件：", L"Missing Android runtime files: ")) + missing_list + L".",
+                    true);
+                return;
+            }
+            if (health_.android_usb == AndroidUsbState::PluggedHardwareFault) {
+                RecordDiagnosticFault(
+                    DiagCode::E205_UsbDriverBlockedOrCodeError,
+                    DiagSeverity::Critical,
+                    std::wstring(T(L"Android USB 節點回報錯誤 Code ", L"Android USB node fault Code ")) +
+                        std::to_wstring(health_.android_pnp_problem_code) + L".",
+                    true);
+                return;
+            }
+            if (health_.dshow != DshowRegState::Ready) {
+                if (!RunDriverSetupElevated(L"--install")) return;
+            }
+            if (health_.android_usb == AndroidUsbState::Unplugged) {
+                AppendLogLine(T(
+                    L"[提示] 尚未連接 Android 裝置，等待 USB-C 插入中（插上已開 USB 偵錯的手機後即會自動出畫）。",
+                    L"[Info] Waiting for Android USB-C device (enable USB Debugging to connect automatically)."));
+            } else if (health_.android_usb == AndroidUsbState::PluggedNoUsbDebug && conn_idx != 1) {
+                AppendLogLine(T(
+                    L"[提醒] 已偵測 Android USB，但手機尚未開啟「開發者選項 -> USB 偵錯」（開啟後自動連上）。",
+                    L"[Notice] Android USB detected without USB Debugging — enable Developer Options -> USB Debugging."));
+            } else if (health_.android_usb == AndroidUsbState::PluggedUnauthorized && conn_idx != 1) {
+                AppendLogLine(T(
+                    L"[提醒] 請在手機螢幕點選「一律允許 USB 偵錯」，授權後即會開始擷取。",
+                    L"[Notice] Tap 'Always allow USB debugging' on your Android device to start streaming."));
+            }
         }
 
-        // Ensure no background USB speed probe overlaps with launching ios_vcam_host.exe
+        // Ensure no background USB/ADB probe overlaps with launching ios_vcam_host.exe
         if (health_probe_thread_.joinable()) {
             health_probe_thread_.join();
         }
 
-        std::wstring event_name = L"Local\\IosUsbVcamGuiStop_" + std::to_wstring(GetCurrentProcessId()) +
+        std::wstring event_name = L"Local\\TJCapGuiStop_" + std::to_wstring(GetCurrentProcessId()) +
                                   L"_" + std::to_wstring(GetTickCount64());
         HANDLE hStopEvt = CreateEventW(nullptr, TRUE, FALSE, event_name.c_str());
         if (!hStopEvt) {
@@ -4793,6 +5524,7 @@ private:
         SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
 
         std::wstring cmd = L"\"" + host_exe.wstring() + L"\" --stop-event " + event_name;
+        cmd += is_android ? L" --platform android" : L" --platform ios";
 
         LRESULT res_idx = SendMessageW(combo_res_mode_, CB_GETCURSEL, 0, 0);
         std::wstring chosen_res_label = T(L"預設上限", L"Default Cap");
@@ -4803,23 +5535,67 @@ private:
             cmd += L" --res native --max-dim 2560";
         }
 
+        bool suppress_pc_audio = false;
         if (mock_mode) {
             cmd += L" --mock";
-        } else {
+        } else if (!is_android) {
             LRESULT bar_idx = SendMessageW(combo_status_bar_, CB_GETCURSEL, 0, 0);
             cmd += (bar_idx == 1) ? L" --mode clean" : L" --mode valeria";
             if (!hw_decode_enabled_) {
                 cmd += L" --sw-decode";
             }
+        } else {
+            LRESULT conn_idx = SendMessageW(combo_android_conn_, CB_GETCURSEL, 0, 0);
+            if (conn_idx == 1) {
+                cmd += L" --conn aoa";
+            } else if (conn_idx == 2) {
+                cmd += L" --conn auto";
+            } else {
+                cmd += L" --conn adb";
+            }
+
+            LRESULT fps_idx = SendMessageW(combo_android_fps_, CB_GETCURSEL, 0, 0);
+            if (fps_idx == 1) {
+                cmd += L" --fps 120 --orient lock";
+            } else if (fps_idx == 2) {
+                cmd += L" --fps 60 --orient auto";
+            } else {
+                cmd += L" --fps 60 --orient lock";
+            }
+
+            LRESULT phone_aud_idx = SendMessageW(combo_android_phone_audio_, CB_GETCURSEL, 0, 0);
+            if (phone_aud_idx == 1) {
+                cmd += L" --mute-phone-audio-output";
+            } else if (phone_aud_idx == 2) {
+                cmd += L" --phone-audio-dup";
+            } else if (phone_aud_idx == 3) {
+                cmd += L" --no-device-audio";
+                suppress_pc_audio = true;
+            } else {
+                cmd += L" --mute-phone-audio";
+                if (conn_idx == 1) {
+                    AppendLogLine(T(
+                        L"[音訊提示] AOA 免偵錯模式受系統限制無法自動靜音手機喇叭；若需僅電腦發聲請改用 ADB 模式。",
+                        L"[Audio Tip] AOA mode cannot auto-mute the phone speaker; use ADB mode for PC-only audio."));
+                }
+            }
+
+            if (!hw_decode_enabled_) {
+                cmd += L" --sw-decode";
+            }
         }
 
-        LRESULT aud_idx = SendMessageW(combo_audio_, CB_GETCURSEL, 0, 0);
-        if (aud_idx >= 0 && static_cast<size_t>(aud_idx) < audio_endpoint_matches_.size()) {
-            const std::wstring& choice = audio_endpoint_matches_[static_cast<size_t>(aud_idx)];
-            if (choice == L"__NONE__") {
-                cmd += L" --no-audio-route";
-            } else if (choice != L"__AUTO__") {
-                cmd += L" --audio-out \"" + choice + L"\"";
+        if (suppress_pc_audio) {
+            cmd += L" --no-audio-route";
+        } else {
+            LRESULT aud_idx = SendMessageW(combo_audio_, CB_GETCURSEL, 0, 0);
+            if (aud_idx >= 0 && static_cast<size_t>(aud_idx) < audio_endpoint_matches_.size()) {
+                const std::wstring& choice = audio_endpoint_matches_[static_cast<size_t>(aud_idx)];
+                if (choice == L"__NONE__") {
+                    cmd += L" --no-audio-route";
+                } else if (choice != L"__AUTO__") {
+                    cmd += L" --audio-out \"" + choice + L"\"";
+                }
             }
         }
 
@@ -4879,13 +5655,18 @@ private:
         UpdateUiFromHealth();
         TickTelemetryDashboard(true);
 
-        AppendLogLine(
-            mock_mode
-                ? T(L"[啟動] 測試畫面模式（彩條 + 48kHz 測試音）",
-                    L"[Start] Test pattern mode (Color Bars + 48kHz Tone)")
-                : (std::wstring(T(L"[啟動] 有線擷取（解析度：",
-                                  L"[Start] Wired capture (Resolution: ")) +
-                   chosen_res_label + L")"));
+        if (mock_mode) {
+            AppendLogLine(T(
+                L"[啟動] 測試畫面模式（彩條 + 48kHz 測試音）",
+                L"[Start] Test pattern mode (Color Bars + 48kHz Tone)"));
+        } else {
+            AppendLogLine(
+                std::wstring(is_android ? T(L"[啟動] Android 有線擷取（解析度：",
+                                            L"[Start] Android wired capture (Resolution: ")
+                                        : T(L"[啟動] iOS 有線擷取（解析度：",
+                                            L"[Start] iOS wired capture (Resolution: ")) +
+                chosen_res_label + L")");
+        }
 
         if (log_reader_thread_.joinable()) {
             log_reader_thread_.join();
@@ -4949,7 +5730,7 @@ private:
             SetEvent(hEvt);
         }
         if (hProc) {
-            // Generous 5s window so host always restores standard USBMux configuration cleanly
+            // Generous 5s window so host always restores standard USBMux / ADB state cleanly
             if (WaitForSingleObject(hProc, 5000) == WAIT_TIMEOUT) {
                 TerminateProcess(hProc, 0);
             }
@@ -4973,30 +5754,51 @@ private:
         TickTelemetryDashboard(true);
     }
 
+    void OpenCompanionApkFolder() {
+        std::filesystem::path apk_path = base_dir_ / L"companion" / L"TJCap-Companion-v1.0.0.apk";
+        std::error_code ec;
+        if (std::filesystem::exists(apk_path, ec)) {
+            std::wstring param = L"/select,\"" + apk_path.wstring() + L"\"";
+            ShellExecuteW(hwnd_, L"open", L"explorer.exe", param.c_str(), nullptr, SW_SHOWNORMAL);
+            AppendLogLine(
+                std::wstring(T(L"[Companion APK] 已開啟檔案位置：", L"[Companion APK] Revealed file: ")) +
+                apk_path.wstring());
+            return;
+        }
+        MessageBoxW(
+            hwnd_,
+            T(L"找不到 companion\\TJCap-Companion-v1.0.0.apk。\r\n\r\n"
+              L"預設 ADB 直連模式不需要安裝手機端 App；如需免 USB 偵錯備援，請從 GitHub Releases 下載 Companion APK。",
+              L"companion\\TJCap-Companion-v1.0.0.apk was not found.\r\n\r\n"
+              L"The default ADB mode needs no phone app. For no-USB-debugging fallback, download the Companion APK from GitHub Releases."),
+            T(L"TJCap Companion APK", L"TJCap Companion APK"),
+            MB_ICONINFORMATION | MB_OK);
+    }
+
     void ShowAndCopyObsGuide() {
         const wchar_t* guide = T(
-            L"OBS Studio 設定步驟：\r\n\r\n"
-            L"1. 於本程式連接裝置並點擊「開始擷取」。\r\n"
+            L"OBS Studio 設定步驟（iOS / Android 共用單一擷取卡）：\r\n\r\n"
+            L"1. 於本程式上方選擇「iOS」或「Android」，連接裝置並點擊「開始擷取」。\r\n"
             L"   （若僅需外接螢幕顯示，點右下角「獨立視窗」按 F11 即可，無須開啟 OBS）\r\n"
-            L"2. 在 OBS 新增「視訊擷取裝置」-> 選擇 TJCap for iOS (Video)。\r\n"
+            L"2. 在 OBS 新增「視訊擷取裝置」-> 選擇 TJCap (Video)。\r\n"
             L"3.「解析度/FPS 類型」維持「裝置預設值」，即會自動套用裝置原始比例。\r\n"
             L"   （若先開啟 OBS 才啟動擷取，在來源按一次「停用 -> 啟用」即可更新比例）\r\n"
-            L"4. 捲動至底部勾選「使用自訂音訊裝置」-> 選擇 TJCap for iOS (Audio)。\r\n\r\n"
-            L"已複製裝置名稱至剪貼簿：TJCap for iOS (Video)",
-            L"OBS Studio Setup:\r\n\r\n"
-            L"1. Connect your device here and click 'Start Capture'.\r\n"
+            L"4. 捲動至底部勾選「使用自訂音訊裝置」-> 選擇 TJCap (Audio)。\r\n\r\n"
+            L"已複製裝置名稱至剪貼簿：TJCap (Video)",
+            L"OBS Studio Setup (Shared Capture Card for iOS & Android):\r\n\r\n"
+            L"1. Choose 'iOS' or 'Android' above, connect your device, and click 'Start Capture'.\r\n"
             L"   (For standalone viewing without OBS, click 'Popout' and press F11.)\r\n"
-            L"2. In OBS, add a 'Video Capture Device' -> select TJCap for iOS (Video).\r\n"
+            L"2. In OBS, add a 'Video Capture Device' -> select TJCap (Video).\r\n"
             L"3. Keep 'Resolution/FPS Type' on 'Device Default' for native aspect ratio.\r\n"
             L"   (If OBS was opened beforehand, click Deactivate -> Activate once.)\r\n"
-            L"4. Check 'Use custom audio device' at the bottom -> select TJCap for iOS (Audio).\r\n\r\n"
-            L"Copied to clipboard: TJCap for iOS (Video)");
+            L"4. Check 'Use custom audio device' at the bottom -> select TJCap (Audio).\r\n\r\n"
+            L"Copied to clipboard: TJCap (Video)");
 
-        CopyWideTextToClipboard(hwnd_, L"TJCap for iOS (Video)");
+        CopyWideTextToClipboard(hwnd_, L"TJCap (Video)");
         MessageBoxW(
             hwnd_,
             guide,
-            T(L"TJCap for iOS — OBS 設定", L"TJCap for iOS — OBS Setup"),
+            T(L"TJCap — OBS 設定", L"TJCap — OBS Setup"),
             MB_ICONINFORMATION | MB_OK);
     }
 
@@ -5346,7 +6148,9 @@ private:
         // --- Card 0: Real-time FPS + Shaded Sparkline ---
         COLORREF fps_col = StudioTheme::kTextMuted;
         std::wstring fps_val = L"--.- fps";
-        std::wstring fps_sub = T(L"目標 60fps 輸出", L"Target 60fps output");
+        std::wstring fps_sub = s.high_refresh
+                                   ? T(L"目標 120fps 高幀率輸出", L"Target 120fps output")
+                                   : T(L"目標 60fps 輸出", L"Target 60fps output");
         if (s.waiting_first_frame) {
             fps_col = RGB(251, 191, 36);
             fps_val = T(L"等待中...", L"Waiting...");
@@ -5382,7 +6186,7 @@ private:
             DrawTextW(mem_dc, T(L"即時幀率", L"Frame Rate"), -1, &hdr_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
             RECT spk_rc{crc.right - Scale(60, dpi), Scale(8, dpi), crc.right - Scale(10, dpi), Scale(25, dpi)};
-            DrawSparklineGdi(mem_dc, spk_rc, fps_history_, 65.0, fps_col);
+            DrawSparklineGdi(mem_dc, spk_rc, fps_history_, s.high_refresh ? 125.0 : 65.0, fps_col);
 
             SelectObject(mem_dc, font_metric_);
             SetTextColor(mem_dc, fps_col);
@@ -5523,7 +6327,9 @@ private:
             case StreamHealthGrade::WaitingStream:
                 grd_col = RGB(251, 191, 36);
                 grd_val = T(L"● 等待訊號", L"● Waiting Signal");
-                grd_sub = T(L"請解鎖手機並點選信任", L"Unlock & tap Trust on phone");
+                grd_sub = (platform_mode_ == DevicePlatformMode::Android)
+                              ? T(L"請確認開啟 USB 偵錯並允許授權", L"Enable & allow USB Debugging")
+                              : T(L"請解鎖手機並點選信任", L"Unlock & tap Trust on phone");
                 break;
             case StreamHealthGrade::Idle:
             default:
@@ -5858,7 +6664,16 @@ private:
                     return reinterpret_cast<LRESULT>(brush_input_);
                 }
                 SetBkMode(hdc, TRANSPARENT);
-                if (ctrl == lbl_res_ || ctrl == lbl_bar_ || ctrl == lbl_aud_ || ctrl == lbl_lang_) {
+                if (ctrl == lbl_detect_hint_) {
+                    SetTextColor(hdc, detect_hint_active_ ? RGB(125, 211, 252) : StudioTheme::kTextMuted);
+                    return reinterpret_cast<LRESULT>(brush_card_);
+                }
+                if (ctrl == lbl_platform_) {
+                    SetTextColor(hdc, StudioTheme::kTextPrimary);
+                    return reinterpret_cast<LRESULT>(brush_card_);
+                }
+                if (ctrl == lbl_res_ || ctrl == lbl_bar_ || ctrl == lbl_aud_ || ctrl == lbl_lang_ ||
+                    ctrl == lbl_android_conn_ || ctrl == lbl_android_av_) {
                     SetTextColor(hdc, StudioTheme::kTextSecondary);
                     return reinterpret_cast<LRESULT>(brush_card_);
                 }
@@ -5890,9 +6705,9 @@ private:
 
             case WM_DEVICECHANGE:
                 if (wParam == DBT_DEVNODES_CHANGED && !driver_setup_in_progress_) {
-                    // Debounce rapid Windows PnP device-node bursts by 500ms so hub speed probing never
-                    // races with iOS USB re-enumeration or driver restarts.
-                    SetTimer(hwnd_, kTimerDevChangeDebounceId, 500, nullptr);
+                    // Debounce rapid Windows PnP device-node bursts by 700ms so hub speed probing never
+                    // races with iOS/Android USB re-enumeration or driver restarts.
+                    SetTimer(hwnd_, kTimerDevChangeDebounceId, 700, nullptr);
                 }
                 return TRUE;
 
@@ -5907,6 +6722,18 @@ private:
                     }
                     if (id == kIdComboStatusBar) {
                         InvalidateRect(combo_status_bar_, nullptr, FALSE);
+                        return 0;
+                    }
+                    if (id == kIdComboAndroidConn) {
+                        InvalidateRect(combo_android_conn_, nullptr, FALSE);
+                        return 0;
+                    }
+                    if (id == kIdComboAndroidFps) {
+                        InvalidateRect(combo_android_fps_, nullptr, FALSE);
+                        return 0;
+                    }
+                    if (id == kIdComboAndroidPhoneAudio) {
+                        InvalidateRect(combo_android_phone_audio_, nullptr, FALSE);
                         return 0;
                     }
                     if (id == kIdComboAudioOut) {
@@ -5929,6 +6756,18 @@ private:
                     }
                 }
                 if (code == BN_CLICKED) {
+                    if (id == kIdBtnModeIos) {
+                        SwitchPlatformMode(DevicePlatformMode::Ios);
+                        return 0;
+                    }
+                    if (id == kIdBtnModeAndroid) {
+                        SwitchPlatformMode(DevicePlatformMode::Android);
+                        return 0;
+                    }
+                    if (id == kIdBtnOpenApk) {
+                        OpenCompanionApkFolder();
+                        return 0;
+                    }
                     if (id == kIdChkHwDecode) {
                         hw_decode_enabled_ = !hw_decode_enabled_;
                         SetModernToggleChecked(chk_hw_decode_, hw_decode_enabled_);
@@ -5999,8 +6838,8 @@ private:
                     if (id == kIdBtnUninstall) {
                         if (MessageBoxW(
                                 hwnd_,
-                                T(L"確定要移除 USB 過濾層並反註冊 TJCap for iOS 虛擬擷取卡嗎？",
-                                  L"Remove the USB filter driver and unregister the TJCap for iOS virtual capture card?"),
+                                T(L"確定要移除 USB 過濾層並反註冊 TJCap 虛擬擷取卡嗎？",
+                                  L"Remove the USB filter driver and unregister the TJCap virtual capture card?"),
                                 T(L"確認移除", L"Confirm Uninstall"),
                                 MB_ICONQUESTION | MB_YESNO) == IDYES) {
                             if (host_running_.load(std::memory_order_acquire)) {
@@ -6127,9 +6966,12 @@ private:
     std::filesystem::path base_dir_;
     AppLanguagePref lang_pref_ = AppLanguagePref::Auto;
     AppLanguage lang_ = AppLanguage::ZhTW;
+    DevicePlatformMode platform_mode_ = DevicePlatformMode::Ios;
     SystemHealth health_;
     IosUsbState prev_ios_usb_ = IosUsbState::Unplugged;
-    UsbLinkSpeed detected_usb_speed_ = UsbLinkSpeed::Unknown;
+    UsbLinkSpeed ios_usb_speed_ = UsbLinkSpeed::Unknown;
+    UsbLinkSpeed android_usb_speed_ = UsbLinkSpeed::Unknown;
+    bool detect_hint_active_ = false;
     bool user_manually_picked_res_ = false;
     bool driver_setup_in_progress_ = false;
     bool hw_decode_enabled_ = true;
@@ -6151,6 +6993,16 @@ private:
     RECT telemetry_rect_{};
     RECT log_frame_rect_{};
     RECT preview_rect_{};
+    HWND lbl_platform_ = nullptr;
+    HWND btn_mode_ios_ = nullptr;
+    HWND btn_mode_android_ = nullptr;
+    HWND lbl_detect_hint_ = nullptr;
+    HWND lbl_android_conn_ = nullptr;
+    HWND combo_android_conn_ = nullptr;
+    HWND btn_open_apk_ = nullptr;
+    HWND lbl_android_av_ = nullptr;
+    HWND combo_android_fps_ = nullptr;
+    HWND combo_android_phone_audio_ = nullptr;
     HWND lbl_res_ = nullptr;
     HWND lbl_bar_ = nullptr;
     HWND lbl_aud_ = nullptr;
@@ -6229,9 +7081,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
 
     // Single-instance guard: prevents launching two GUI consoles that could contend for USB access
-    HANDLE hSingleInst = CreateMutexW(nullptr, TRUE, L"Local\\TJCapForIos_GuiSingleInstance");
+    HANDLE hSingleInst = CreateMutexW(nullptr, TRUE, L"Local\\TJCap_GuiSingleInstance");
     if (hSingleInst && GetLastError() == ERROR_ALREADY_EXISTS) {
-        if (HWND existing = FindWindowW(L"TJCapForIosGuiWndClass", nullptr)) {
+        if (HWND existing = FindWindowW(L"TJCapGuiWndClass", nullptr)) {
             if (IsIconic(existing)) {
                 ShowWindow(existing, SW_RESTORE);
             }

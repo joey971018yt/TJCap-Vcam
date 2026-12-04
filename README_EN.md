@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/hero_banner.png" width="820" alt="TJCap for iOS" />
+  <img src="assets/hero_banner.png" width="820" alt="TJCap" />
 </p>
 
-<h1 align="center">TJCap for iOS</h1>
+<h1 align="center">TJCap</h1>
 
 <p align="center">
   <a href="README.md">繁體中文</a> ｜ <b>English</b>
@@ -17,52 +17,43 @@
 </p>
 
 <p align="center">
-  Wired USB virtual capture card for iPhone and iPad on Windows 10 / 11.<br/>
-  Streams up to native 2K+ 60fps video and 48kHz stereo audio over a standard USB-C or Lightning cable into OBS, Discord, and Zoom.<br/>
-  <sub>No capture card · No iTunes required · No jailbreak · No iOS app</sub>
+  Unified wired USB virtual capture card for iOS and Android on Windows 10 / 11.<br/>
+  Streams up to 3840p, 60/120fps native-aspect video and 48kHz stereo audio over a standard USB-C or Lightning cable into OBS, Discord, and Zoom.<br/>
+  <sub>No hardware capture card · Single app for iPhone, iPad & Android · No iTunes required · No jailbreak or root</sub>
 </p>
 
 ---
 
 ## Overview
 
-TJCap for iOS implements Apple's wired QuickTime / Valeria (`SubClass 0x2A`) media transport in native C++20 on Windows, exposing your iOS device as standard DirectShow video and audio sources.
+TJCap merges **TJCap for iOS** and **TJCap for Android** into a single native C++20 Windows application sharing one DirectShow virtual capture card pair: **`TJCap (Video)`** and **`TJCap (Audio)`** (preserving existing COM CLSIDs so current OBS scenes stay intact).
 
-- **No iTunes Prerequisite**: Includes a standalone `usbmux` + `lockdownd` pairing engine using Windows CNG (`BCrypt`) X.509v3 certificates. Works on a clean PC without Apple software, and automatically yields if `Apple Mobile Device Service` is already running.
-- **Native Aspect Ratio**: Preserves exact iPhone (19.5:9) and iPad (4:3) dimensions in portrait or landscape without black bars, alongside optional fixed 16:9 canvases.
-- **Hardware H.264 Decode**: Uses `D3D11VA` GPU decoding (~1.1–1.8 ms latency) with automatic fallback to CPU software decoding if a GPU driver reset (TDR) occurs.
-- **DirectShow Video + Audio**: Registers `TJCap for iOS (Video)` and `TJCap for iOS (Audio)` (48kHz stereo LPCM) for OBS Studio, Discord, Zoom, and Streamlabs.
-- **USB Port Safety**: Attaches a WHQL-signed `libusb0` UpperFilter only to normal-mode iOS parent nodes (`PID 0x1290–0x12AF`), blocks Zadig driver stacking, and rolls back automatically on HVCI / PnP start errors (`TJCAP-E205`).
-- **Live Monitor & Screenshots**: Includes a borderless fullscreen display window (`F11`), telemetry HUD (`Tab`), and 1:1 lossless PNG capture (`F12`, copied to clipboard).
+- **Background Detection, Manual Mode Selection**: Continuously detects connected iOS and Android USB devices and displays a status hint without auto-switching modes — you explicitly pick **iOS (iPhone / iPad)** or **Android**.
+- **iOS Wired Capture (No iTunes Required)**: Implements Apple's QuickTime / Valeria (`SubClass 0x2A`) USB transport plus a standalone `usbmux` + `lockdownd` pairing engine backed by Windows CNG (`BCrypt`) certificates. Automatically yields if `Apple Mobile Device Service` is already running.
+- **Android Zero-Filter Direct Capture**: Uses bundled ADB + `tjcap-server.jar` (no phone app needed, up to 120 FPS, default PC/OBS-only audio with automatic phone speaker muting), plus an optional `TJCap Companion APK` + USB AOA fallback when USB Debugging cannot be enabled.
+- **Native Aspect Ratio & Hardware Decode**: Preserves portrait/landscape native dimensions without black bars (with optional fixed 16:9 canvases) and decodes via `D3D11VA` GPU acceleration with automatic CPU fallback on TDR resets.
+- **WASAPI Audio Monitoring & Live Monitor**: Defaults to following the Windows default playback device (auto-reconnecting on headphone/Bluetooth switches), alongside a borderless fullscreen monitor (`F11`), telemetry HUD (`Tab`), and 1:1 PNG screenshot capture (`F12`).
 
-| Feature | TJCap for iOS | Wi-Fi AirPlay Apps | HDMI Capture Card + Dongle |
+| Feature | TJCap (iOS + Android) | Wi-Fi Mirroring Apps | HDMI Capture Card + Dongles |
 | :--- | :--- | :--- | :--- |
 | Cost | Free & Open Source (Apache-2.0) | Paid / watermarks | \$50–\$180+ USD |
-| Transport | Wired USB, 60fps | Wi-Fi jitter & A/V drift | Wired HDMI, extra adapters |
+| Devices | iPhone, iPad & Android | Usually single-platform | Requires separate adapters |
+| Transport | Wired USB, 60fps (up to 120fps Android) | Wi-Fi jitter & A/V drift | Wired HDMI, bulky cabling |
 | Resolution | Up to 3840p native aspect | Often capped at 1080p | Usually fixed 16:9 |
-| Requirements | Standard USB data cable | Same Wi-Fi network | Digital AV adapter + HDMI cable |
-
----
-
-## Download
-
-Download the latest build from [GitHub Releases](https://github.com/joey971018yt/TJCap-for-iOS/releases/latest):
-
-1. **Installer (Recommended)**: `TJCap-for-iOS-Setup-v2.2.6.exe`  
-   Creates shortcuts and registers the DirectShow filters and signed `libusb0` service.
-2. **Portable ZIP**: `TJCap-for-iOS-Portable-v2.2.6.zip`  
-   Extract all files to a folder and run `TJCap for iOS.exe`.
 
 ---
 
 ## Quick Start
 
-1. Launch `TJCap for iOS` (switch between English and Traditional Chinese anytime via the **Language** menu).
-2. Connect an unlocked iPhone or iPad via USB.
-3. Select a resolution cap and click **Start Capture**. On first connection, tap **Trust** on the iOS prompt and enter your passcode.
-4. **In OBS Studio**:
-   - Add a **Video Capture Device** → select `TJCap for iOS (Video)` (leave Resolution on *Device Default*).
-   - Enable **Use custom audio device** → select `TJCap for iOS (Audio)`.
+1. Launch `TJCap` (switch between English and Traditional Chinese anytime via **Language**).
+2. Select **iOS (iPhone / iPad)** or **Android** under **Device Mode**.
+3. **Connect your device**:
+   - **iOS**: Plug in an unlocked iPhone/iPad via USB and tap **Trust** on first connection.
+   - **Android (ADB Direct, Recommended)**: Enable **Developer Options → USB Debugging**, connect via USB-C, and tap **Always allow**. No phone app is required. (For no-USB-debugging fallback, pick **Companion APK + AOA** and click **Get APK**.)
+4. Choose your resolution cap and audio routing, then click **Start Capture**.
+5. **In OBS Studio**:
+   - Add a **Video Capture Device** → select `TJCap (Video)` (keep Resolution on *Device Default*).
+   - Enable **Use custom audio device** → select `TJCap (Audio)`.
 
 ---
 
@@ -78,4 +69,4 @@ cmake --build build-msvc --config Release --parallel
 
 ## License
 
-Released under the [Apache License 2.0](LICENSE). See [NOTICE](NOTICE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for dynamically loaded third-party components (`libusb-1.0.dll` and signed `libusb0.sys`).
+Released under the [Apache License 2.0](LICENSE). See [NOTICE](NOTICE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for bundled third-party components (`adb`, `scrcpy-server`, `libusb-1.0.dll`, and signed `libusb0.sys`).

@@ -1,3 +1,6 @@
+#include "ios_vcam/adb_stream_session.h"
+#include "ios_vcam/android_stream_protocol.h"
+#include "ios_vcam/app_resource.h"
 #include "ios_vcam/app_updater.h"
 #include "ios_vcam/coremedia_codec.h"
 #include "ios_vcam/diagnostics.h"
@@ -8,6 +11,7 @@
 #include "ios_vcam/qt_session.h"
 #include "ios_vcam/screenshot_util.h"
 #include "ios_vcam/shared_ipc.h"
+#include "ios_vcam/usb_android_probe.h"
 #include "ios_vcam/usb_ios_transport.h"
 
 #include <cstdint>
@@ -632,27 +636,35 @@ bool TestStreamHealthTelemetryAndGrading() {
 }
 
 bool TestFaultDiagnosticsAndRedaction() {
-    // 1. Verify LookupDiagSpec covers all E101..E503 codes with non-empty Chinese root-cause & fix steps
+    // 1. Verify LookupDiagSpec covers all E101..E504 codes with non-empty Chinese root-cause & fix steps
     const DiagCode kAllCodes[] = {
         DiagCode::E101_MissingCoreFiles,
         DiagCode::E102_MissingAppleService,
         DiagCode::E103_MissingMediaFoundation,
         DiagCode::E104_DshowNotRegistered,
+        DiagCode::E105_AdbDaemonStartFailed,
         DiagCode::E201_ZadigDriverConflict,
         DiagCode::E202_UpperFilterMissing,
         DiagCode::E203_UsbOpenAccessDenied,
         DiagCode::E204_UsbInterfaceBusy,
         DiagCode::E205_UsbDriverBlockedOrCodeError,
+        DiagCode::E206_AndroidUsbDebugMissing,
+        DiagCode::E207_AdbVersionConflict,
+        DiagCode::E208_AdbTunnelForwardFailed,
+        DiagCode::E209_AndroidDeviceOffline,
         DiagCode::E301_IosNotTrustedOrLocked,
         DiagCode::E302_SetConfigFailed,
         DiagCode::E303_HandshakeNoFrames,
         DiagCode::E304_UsbTransferIoDrop,
+        DiagCode::E305_AndroidUsbDebugUnauthorized,
+        DiagCode::E306_AndroidAgentStartFailed,
         DiagCode::E401_DecoderInitFailed,
         DiagCode::E402_GpuFallbackToSoftware,
         DiagCode::E403_HighDecodeLatency,
         DiagCode::E501_AudioEndpointLost,
         DiagCode::E502_SharedMemInitFailed,
         DiagCode::E503_HostUnexpectedExit,
+        DiagCode::E504_DeviceAudioUnsupported,
     };
     for (DiagCode dc : kAllCodes) {
         const auto& sp = LookupDiagSpec(dc);
@@ -815,27 +827,35 @@ bool TestLanguageSettingsAndEnglishLocalization() {
     ASSERT_TRUE(std::string(LTextUtf8(AppLanguage::EnUS, "中文", "English")) == "English",
                 "LTextUtf8 EnUS mismatch");
 
-    // 4. Verify all 19 diagnostic specs exist in English and differ from ZhTW
+    // 4. Verify all 27 diagnostic specs exist in English and differ from ZhTW
     const DiagCode kAllCodes[] = {
         DiagCode::E101_MissingCoreFiles,
         DiagCode::E102_MissingAppleService,
         DiagCode::E103_MissingMediaFoundation,
         DiagCode::E104_DshowNotRegistered,
+        DiagCode::E105_AdbDaemonStartFailed,
         DiagCode::E201_ZadigDriverConflict,
         DiagCode::E202_UpperFilterMissing,
         DiagCode::E203_UsbOpenAccessDenied,
         DiagCode::E204_UsbInterfaceBusy,
         DiagCode::E205_UsbDriverBlockedOrCodeError,
+        DiagCode::E206_AndroidUsbDebugMissing,
+        DiagCode::E207_AdbVersionConflict,
+        DiagCode::E208_AdbTunnelForwardFailed,
+        DiagCode::E209_AndroidDeviceOffline,
         DiagCode::E301_IosNotTrustedOrLocked,
         DiagCode::E302_SetConfigFailed,
         DiagCode::E303_HandshakeNoFrames,
         DiagCode::E304_UsbTransferIoDrop,
+        DiagCode::E305_AndroidUsbDebugUnauthorized,
+        DiagCode::E306_AndroidAgentStartFailed,
         DiagCode::E401_DecoderInitFailed,
         DiagCode::E402_GpuFallbackToSoftware,
         DiagCode::E403_HighDecodeLatency,
         DiagCode::E501_AudioEndpointLost,
         DiagCode::E502_SharedMemInitFailed,
         DiagCode::E503_HostUnexpectedExit,
+        DiagCode::E504_DeviceAudioUnsupported,
     };
     for (DiagCode dc : kAllCodes) {
         const auto& sp_zh = LookupDiagSpec(dc, AppLanguage::ZhTW);
@@ -1680,9 +1700,230 @@ bool TestStandaloneItunesFreePairingEngine() {
     return true;
 }
 
+bool TestAndroidProtocolAdbAoaAndSafety() {
+    // 1. Scrcpy v5.0.1 fragmented video wire parser + SPS/PPS prepending + dynamic session meta
+    {
+        std::string got_dev_name;
+        std::vector<AndroidEncodedVideoPacket> out_pkts;
+        ScrcpyVideoStreamParser parser(
+            true,
+            [&](const std::string& name) { got_dev_name = name; },
+            [&](const AndroidEncodedVideoPacket& pkt) { out_pkts.push_back(pkt); });
+
+        std::vector<uint8_t> stream = BuildScrcpyVideoWireHeader("Samsung SM-S9280", true, kScrcpyCodecIdH264);
+        auto meta1 = BuildScrcpySessionMetaRecord(3120, 1440, false);
+        stream.insert(stream.end(), meta1.begin(), meta1.end());
+
+        const std::vector<uint8_t> sps_pps = {
+            0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x33,
+            0x00, 0x00, 0x00, 0x01, 0x68, 0xEE, 0x3C, 0x80};
+        auto cfg_pkt = BuildScrcpyFramePacket(sps_pps, 0, true, false);
+        stream.insert(stream.end(), cfg_pkt.begin(), cfg_pkt.end());
+
+        const std::vector<uint8_t> idr_nalu = {0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x21, 0xAA};
+        auto idr_pkt = BuildScrcpyFramePacket(idr_nalu, 16667ULL, false, true);
+        stream.insert(stream.end(), idr_pkt.begin(), idr_pkt.end());
+
+        const std::vector<uint8_t> p_nalu = {0x00, 0x00, 0x00, 0x01, 0x41, 0x9A, 0x12, 0x34};
+        auto p_pkt = BuildScrcpyFramePacket(p_nalu, 33333ULL, false, false);
+        stream.insert(stream.end(), p_pkt.begin(), p_pkt.end());
+
+        auto meta2 = BuildScrcpySessionMetaRecord(1440, 3120, false);
+        stream.insert(stream.end(), meta2.begin(), meta2.end());
+        auto p_pkt2 = BuildScrcpyFramePacket(p_nalu, 50000ULL, false, false);
+        stream.insert(stream.end(), p_pkt2.begin(), p_pkt2.end());
+
+        for (size_t i = 0; i < stream.size(); i += 3) {
+            size_t n = std::min<size_t>(3, stream.size() - i);
+            std::string err;
+            ASSERT_TRUE(parser.FeedBytes(std::span<const uint8_t>(stream.data() + i, n), &err) && err.empty(),
+                        ("Scrcpy video parser failed: " + err).c_str());
+        }
+        ASSERT_TRUE(got_dev_name == "Samsung SM-S9280" && out_pkts.size() == 3U,
+                    "Scrcpy device name or packet count mismatch");
+        ASSERT_TRUE(out_pkts[0].is_keyframe && out_pkts[0].width == 3120U && out_pkts[0].height == 1440U &&
+                        out_pkts[0].pts_ns == 16667000ULL &&
+                        out_pkts[0].annexb_data.size() == sps_pps.size() + idr_nalu.size(),
+                    "Scrcpy keyframe SPS/PPS prepending mismatch");
+        ASSERT_TRUE(!out_pkts[1].is_keyframe && out_pkts[1].annexb_data == p_nalu,
+                    "Scrcpy P-frame payload mismatch");
+        ASSERT_TRUE(out_pkts[2].width == 1440U && out_pkts[2].height == 3120U,
+                    "Scrcpy dynamic orientation session meta mismatch");
+    }
+
+    // 2. Scrcpy RAW PCM audio parser & Android < 11 graceful disable
+    {
+        std::vector<AndroidPcmAudioPacket> audio_out;
+        bool disabled_called = false;
+        ScrcpyAudioStreamParser aparser(
+            [&](bool) { disabled_called = true; },
+            [&](const AndroidPcmAudioPacket& pkt) { audio_out.push_back(pkt); });
+
+        std::vector<uint8_t> wire = {0x00, 0x72, 0x61, 0x77};
+        std::vector<uint8_t> pcm_bytes(800 * 4, 0x5A);
+        auto apkt = BuildScrcpyFramePacket(pcm_bytes, 20000ULL, false, true);
+        wire.insert(wire.end(), apkt.begin(), apkt.end());
+        std::string err;
+        ASSERT_TRUE(aparser.FeedBytes(wire, &err) && !disabled_called && audio_out.size() == 1U &&
+                        audio_out[0].pcm_s16le.size() == pcm_bytes.size(),
+                    "Scrcpy RAW PCM audio parsing failed");
+
+        aparser.Reset();
+        const uint8_t disable_hdr[4] = {0x00, 0x00, 0x00, 0x00};
+        ASSERT_TRUE(aparser.FeedBytes(disable_hdr, &err) && disabled_called && aparser.IsDisabledByDevice(),
+                    "Scrcpy audio disable header handling failed");
+    }
+
+    // 3. TJCap Companion APK + USB AOA ('JCAO') multiplexed AV wire parser
+    {
+        auto ctrl = BuildTJCapAoaControlFrame(kAoaCmdStartStream, 120, 2560, 24000000, true, true);
+        ASSERT_TRUE(ctrl.size() == kTJCapAoaCtrlFrameBytes &&
+                        ctrl[0] == 'J' && ctrl[1] == 'C' && ctrl[2] == 'A' && ctrl[3] == 'O',
+                    "AOA control frame magic/size invalid");
+
+        std::string hello_model;
+        int hello_sdk = 0;
+        std::vector<AndroidEncodedVideoPacket> vpkts;
+        std::vector<AndroidPcmAudioPacket> apkts;
+        TJCapAoaStreamParser aoa_parser(
+            [&](const std::string& m, int sdk, uint32_t w, uint32_t h) {
+                hello_model = m;
+                hello_sdk = sdk;
+                if (w != 2400U || h != 1080U) hello_sdk = -1;
+            },
+            [&](const AndroidEncodedVideoPacket& vp) { vpkts.push_back(vp); },
+            [&](const AndroidPcmAudioPacket& ap) { apkts.push_back(ap); });
+
+        std::vector<uint8_t> bulk_stream;
+        std::vector<uint8_t> hello_body(76, 0);
+        const char* mstr = "ASUS ROG Phone 9";
+        std::memcpy(hello_body.data(), mstr, std::strlen(mstr));
+        hello_body[67] = 35;
+        hello_body[70] = (2400 >> 8) & 0xFF;
+        hello_body[71] = 2400 & 0xFF;
+        hello_body[74] = (1080 >> 8) & 0xFF;
+        hello_body[75] = 1080 & 0xFF;
+        auto p_hello = BuildTJCapAoaStreamPacket(kAoaPktHelloDeviceMeta, 0, hello_body);
+        bulk_stream.insert(bulk_stream.end(), p_hello.begin(), p_hello.end());
+
+        auto p_hb = BuildTJCapAoaStreamPacket(kAoaPktHeartbeat, 0, {});
+        bulk_stream.insert(bulk_stream.end(), p_hb.begin(), p_hb.end());
+
+        const std::vector<uint8_t> sps_pps = {0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x28};
+        uint64_t wh_meta = (2400ULL << 32) | 1080ULL;
+        auto p_csd = BuildTJCapAoaStreamPacket(kAoaPktVideoConfigSpsPps, wh_meta, sps_pps);
+        bulk_stream.insert(bulk_stream.end(), p_csd.begin(), p_csd.end());
+
+        const std::vector<uint8_t> idr = {0x00, 0x00, 0x00, 0x01, 0x65, 0xAA, 0xBB};
+        auto p_idr = BuildTJCapAoaStreamPacket(kAoaPktVideoH264Keyframe, 8333ULL, idr);
+        bulk_stream.insert(bulk_stream.end(), p_idr.begin(), p_idr.end());
+
+        const std::vector<uint8_t> pcm(1024 * 4, 0x11);
+        auto p_aud = BuildTJCapAoaStreamPacket(kAoaPktAudioPcmS16LE, 10000ULL, pcm);
+        bulk_stream.insert(bulk_stream.end(), p_aud.begin(), p_aud.end());
+
+        for (size_t i = 0; i < bulk_stream.size(); i += 7) {
+            size_t n = std::min<size_t>(7, bulk_stream.size() - i);
+            std::string err;
+            ASSERT_TRUE(aoa_parser.FeedUsbBulkBytes(std::span<const uint8_t>(bulk_stream.data() + i, n), &err),
+                        ("AOA bulk parser failed: " + err).c_str());
+        }
+        ASSERT_TRUE(hello_model == "ASUS ROG Phone 9" && hello_sdk == 35 &&
+                        vpkts.size() == 1U && vpkts[0].is_keyframe &&
+                        vpkts[0].annexb_data.size() == sps_pps.size() + idr.size() &&
+                        apkts.size() == 1U && apkts[0].pcm_s16le.size() == pcm.size(),
+                    "AOA multiplexed AV stream parse mismatch");
+    }
+
+    // 4. ADB devices output parser & bitrate recommendation
+    {
+        const char* raw_adb =
+            "* daemon not running; starting now at tcp:5037\n"
+            "* daemon started successfully\n"
+            "List of devices attached\n"
+            "192.168.1.88:5555      device product:husky model:Pixel_8_Pro device:husky transport_id:4\n"
+            "R5CW90ABCDE            device usb:1-2 product:e3qzhx model:SM_S9280 device:e3q transport_id:2\n"
+            "ABCD123456             unauthorized usb:1-3 transport_id:3\n"
+            "OFF998877              offline transport_id:5\n";
+        auto list = ParseAdbDevicesOutput(raw_adb);
+        ASSERT_TRUE(list.size() == 4U, "ParseAdbDevicesOutput count mismatch");
+        ASSERT_TRUE(list[0].is_wireless && list[0].state == AdbDeviceState::Authorized && list[0].model == "Pixel 8 Pro",
+                    "Wireless ADB entry mismatch");
+        ASSERT_TRUE(!list[1].is_wireless && list[1].state == AdbDeviceState::Authorized && list[1].model == "SM S9280",
+                    "USB ADB entry mismatch");
+        ASSERT_TRUE(list[2].state == AdbDeviceState::Unauthorized && list[3].state == AdbDeviceState::Offline,
+                    "Unauthorized/Offline ADB state mismatch");
+        ASSERT_TRUE(RecommendedBitrateBps(3840, 60, UsbLinkSpeed::SuperPlus_10Gbps) == 32000000U &&
+                        RecommendedBitrateBps(2560, 60, UsbLinkSpeed::High_480Mbps) == 18000000U,
+                    "RecommendedBitrateBps mismatch");
+    }
+
+    // 5. Strict opt-in Android AOA USB filter safety rules
+    ASSERT_TRUE(!IsStrictAoaCandidateUsbNode(
+                    {L"USB\\VID_0E8D&PID_0616&REV_0100"}, {L"USB\\Class_E0&SubClass_01&Prot_01"}, L"usbccgp", L"Bluetooth"),
+                "MediaTek Bluetooth must NEVER match AOA filter");
+    ASSERT_TRUE(!IsStrictAoaCandidateUsbNode(
+                    {L"USB\\VID_05C6&PID_90DB"}, {L"USB\\COMPOSITE"}, L"usbccgp", L"USB"),
+                "Qualcomm WWAN/BT must NEVER match AOA filter");
+    ASSERT_TRUE(!IsStrictAoaCandidateUsbNode(
+                    {L"USB\\VID_04E8&PID_2F00"}, {L"USB\\Class_09&SubClass_00"}, L"USBHUB3", L"USB"),
+                "USB Hub must NEVER match AOA filter");
+    ASSERT_TRUE(!IsStrictAoaCandidateUsbNode(
+                    {L"USB\\VID_2717&PID_5013"}, {L"USB\\Class_03&SubClass_01&Prot_02"}, L"HidUsb", L"HIDClass"),
+                "HID receiver must NEVER match AOA filter");
+    ASSERT_TRUE(!IsStrictAoaCandidateUsbNode(
+                    {L"USB\\VID_18D1&PID_4EE7&MI_01"}, {L"USB\\Class_FF&SubClass_42&Prot_01"}, L"WinUsb", L"AndroidUsbDeviceClass"),
+                "Child MI_01 interface must NEVER match AOA filter");
+    ASSERT_TRUE(IsStrictAoaCandidateUsbNode(
+                    {L"USB\\VID_18D1&PID_2D00&REV_0404"}, {L"USB\\Class_FF&SubClass_FF&Prot_00"}, L"", L"USB"),
+                "Google AOA accessory node must match");
+    ASSERT_TRUE(IsStrictAoaCandidateUsbNode(
+                    {L"USB\\VID_04E8&PID_6860&REV_0400"}, {L"USB\\DevClass_00&SubClass_00&Prot_00", L"USB\\COMPOSITE"}, L"usbccgp", L"USB"),
+                "Samsung composite phone node must match");
+
+    // 6. Platform mode config, Android diagnostics classification, ADB serial redaction & version check
+    ASSERT_TRUE(std::string(PlatformModeToConfigValue(DevicePlatformMode::Ios)) == "ios" &&
+                    std::string(PlatformModeToConfigValue(DevicePlatformMode::Android)) == "android",
+                "PlatformModeToConfigValue mismatch");
+    ASSERT_TRUE(ParsePlatformModeValue("android") == DevicePlatformMode::Android &&
+                    ParsePlatformModeValue("Android") == DevicePlatformMode::Android &&
+                    ParsePlatformModeValue("ios") == DevicePlatformMode::Ios &&
+                    ParsePlatformModeValue("") == DevicePlatformMode::Ios,
+                "ParsePlatformModeValue mismatch");
+
+    ASSERT_TRUE(ClassifyUsbOrTransportError("Android device is unauthorized") ==
+                    DiagCode::E305_AndroidUsbDebugUnauthorized,
+                "Unauthorized Android must classify as E305");
+    ASSERT_TRUE(ClassifyUsbOrTransportError("adb server version (41) doesn't match") ==
+                    DiagCode::E207_AdbVersionConflict,
+                "ADB version conflict must classify as E207");
+    ASSERT_TRUE(ClassifyUsbOrTransportError("Android device is offline") ==
+                    DiagCode::E209_AndroidDeviceOffline,
+                "Offline Android must classify as E209");
+    ASSERT_TRUE(ClassifyUsbOrTransportError("USB debugging is disabled on phone") ==
+                    DiagCode::E206_AndroidUsbDebugMissing,
+                "Missing USB debugging must classify as E206");
+
+    std::string adb_sensitive = "adb -s R5CW90887766 push /home/joey/file.jar /data/local/tmp";
+    std::string adb_redacted = RedactSensitiveReportText(adb_sensitive);
+    ASSERT_TRUE(adb_redacted.find("R5CW90887766") == std::string::npos &&
+                    adb_redacted.find("R5CW****-REDACTED") != std::string::npos &&
+                    adb_redacted.find("/home/<USER>/") != std::string::npos,
+                "ADB serial and Linux home path redaction failed");
+
+    AdbSessionConfig default_adb_cfg{};
+    ASSERT_TRUE(default_adb_cfg.enable_audio &&
+                    default_adb_cfg.audio_mode == AdbAudioCaptureMode::MutePhoneSmartPlayback,
+                "Default Android audio policy must be PC-only Smart Playback loopback");
+    ASSERT_TRUE(std::string(IOS_VCAM_VER_DISPLAY_STR) == "3.0.0",
+                "Unified TJCap version must be 3.0.0");
+
+    return true;
+}
+
 bool TestPipelineStageTraceAndPinpoint() {
     // 1. Empty log -> no session
-    PipelineTraceAnalysis empty_tr = AnalyzeLogIntoPipelineTrace("[就緒] TJCap for iOS 已啟動。\n");
+    PipelineTraceAnalysis empty_tr = AnalyzeLogIntoPipelineTrace("[就緒] TJCap 已啟動。\n");
     ASSERT_TRUE(!empty_tr.has_session && empty_tr.failed_stage == 0 && empty_tr.waiting_stage == 0,
                 "Log without wired capture session should report has_session=false");
     std::string empty_rpt = FormatPipelineTraceReport(empty_tr, AppLanguage::ZhTW);
@@ -1905,7 +2146,7 @@ bool TestBatch1SmoothnessOptimizations() {
 }  // namespace
 
 int main() {
-    std::cout << "[TJCap for iOS] Running protocol, USB speed, updater, preview, screenshot, telemetry, diagnostics, USB safety, standalone pairing & language tests...\n";
+    std::cout << "[TJCap] Running unified iOS & Android protocol, USB gating, updater, preview, screenshot, telemetry, diagnostics, standalone pairing & language tests...\n";
     if (!TestExactQuickTimeHexVectors()) return EXIT_FAILURE;
     std::cout << "  [PASS] TestExactQuickTimeHexVectors\n";
     if (!TestSpsResolutionAndAvccConversion()) return EXIT_FAILURE;
@@ -1930,10 +2171,12 @@ int main() {
     std::cout << "  [PASS] TestUsbDeviceFilterSafetyRules\n";
     if (!TestStandaloneItunesFreePairingEngine()) return EXIT_FAILURE;
     std::cout << "  [PASS] TestStandaloneItunesFreePairingEngine\n";
+    if (!TestAndroidProtocolAdbAoaAndSafety()) return EXIT_FAILURE;
+    std::cout << "  [PASS] TestAndroidProtocolAdbAoaAndSafety\n";
     if (!TestPipelineStageTraceAndPinpoint()) return EXIT_FAILURE;
     std::cout << "  [PASS] TestPipelineStageTraceAndPinpoint\n";
     if (!TestBatch1SmoothnessOptimizations()) return EXIT_FAILURE;
     std::cout << "  [PASS] TestBatch1SmoothnessOptimizations\n";
-    std::cout << "[TJCap for iOS] All tests passed successfully!\n";
+    std::cout << "[TJCap] All tests passed successfully!\n";
     return EXIT_SUCCESS;
 }

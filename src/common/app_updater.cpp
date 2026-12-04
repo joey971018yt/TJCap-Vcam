@@ -549,7 +549,7 @@ UpdateCheckResult CheckGitHubLatestRelease(
     res.current_version = std::string(current_version);
 
 #ifdef _WIN32
-    std::wstring ua = L"TJCap-for-iOS/" + Utf8ToWideLocal(current_version) + L" (Windows NT; Win64; x64)";
+    std::wstring ua = L"TJCap/" + Utf8ToWideLocal(current_version) + L" (Windows NT; Win64; x64)";
     WinHttpHandleGuard session(OpenConfiguredWinHttpSession(ua));
     if (!session) {
         res.error_message = "無法初始化 Windows WinHTTP 網路服務。";
@@ -697,7 +697,7 @@ bool DownloadReleaseAssetHttps(
         path_query.append(uc.lpszExtraInfo, uc.dwExtraInfoLength);
     }
 
-    WinHttpHandleGuard session(OpenConfiguredWinHttpSession(L"TJCap-for-iOS-Updater/" IOS_VCAM_VER_DISPLAY_WSTR));
+    WinHttpHandleGuard session(OpenConfiguredWinHttpSession(L"TJCap-Updater/" IOS_VCAM_VER_DISPLAY_WSTR));
     if (!session) {
         if (out_error) *out_error = "無法初始化 WinHTTP 下載工作階段。";
         return false;
@@ -995,7 +995,9 @@ bool LaunchPortableZipSelfUpdate(
         "if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }\r\n"
         "Expand-Archive -LiteralPath $zipPath -DestinationPath $stage -Force\r\n"
         "$srcRoot = $stage\r\n"
-        "if (Test-Path -LiteralPath (Join-Path $stage 'TJCap-for-iOS')) {\r\n"
+        "if (Test-Path -LiteralPath (Join-Path $stage 'TJCap')) {\r\n"
+        "    $srcRoot = Join-Path $stage 'TJCap'\r\n"
+        "} elseif (Test-Path -LiteralPath (Join-Path $stage 'TJCap-for-iOS')) {\r\n"
         "    $srcRoot = Join-Path $stage 'TJCap-for-iOS'\r\n"
         "} elseif (Test-Path -LiteralPath (Join-Path $stage 'JCast-for-iOS')) {\r\n"
         "    $srcRoot = Join-Path $stage 'JCast-for-iOS'\r\n"
@@ -1023,9 +1025,11 @@ bool LaunchPortableZipSelfUpdate(
         "    }\r\n"
         "}\r\n"
         "Remove-Item -LiteralPath (Join-Path $appDir 'JCast for iOS.exe') -Force -ErrorAction SilentlyContinue\r\n"
+        "Remove-Item -LiteralPath (Join-Path $appDir 'TJCap for iOS.exe') -Force -ErrorAction SilentlyContinue\r\n"
+        "Remove-Item -LiteralPath (Join-Path $appDir 'TJCap for Android.exe') -Force -ErrorAction SilentlyContinue\r\n"
         "Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue\r\n"
         "Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue\r\n"
-        "$exeToLaunch = Join-Path $appDir 'TJCap for iOS.exe'\r\n"
+        "$exeToLaunch = Join-Path $appDir 'TJCap.exe'\r\n"
         "if (-not (Test-Path -LiteralPath $exeToLaunch)) {\r\n"
         "    $exeToLaunch = Join-Path $appDir 'ios_vcam_gui.exe'\r\n"
         "}\r\n"

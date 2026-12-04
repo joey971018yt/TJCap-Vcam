@@ -11,6 +11,6 @@
 #define IOS_VCAM_VER_DISPLAY_WSTR L"3.0.0"
 
 #define IOS_VCAM_GITHUB_OWNER     "joey971018yt"
-#define IOS_VCAM_GITHUB_REPO      "TJCap-for-iOS"
+#define IOS_VCAM_GITHUB_REPO      "TJCap-Vcam"
 #define IOS_VCAM_GITHUB_OWNER_W   L"joey971018yt"
-#define IOS_VCAM_GITHUB_REPO_W    L"TJCap-for-iOS"
+#define IOS_VCAM_GITHUB_REPO_W    L"TJCap-Vcam"

@@ -9,8 +9,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/joey971018yt/TJCap-for-iOS/releases/latest"><img src="https://img.shields.io/github/v/release/joey971018yt/TJCap-for-iOS?color=2563eb&label=Release&logo=github" alt="Latest Release" /></a>
-  <a href="https://github.com/joey971018yt/TJCap-for-iOS/releases"><img src="https://img.shields.io/github/downloads/joey971018yt/TJCap-for-iOS/total?color=10b981&label=Downloads&logo=windows" alt="Downloads" /></a>
+  <a href="https://github.com/joey971018yt/TJCap-Vcam/releases/latest"><img src="https://img.shields.io/github/v/release/joey971018yt/TJCap-Vcam?color=2563eb&label=Release&logo=github" alt="Latest Release" /></a>
+  <a href="https://github.com/joey971018yt/TJCap-Vcam/releases"><img src="https://img.shields.io/github/downloads/joey971018yt/TJCap-Vcam/total?color=10b981&label=Downloads&logo=windows" alt="Downloads" /></a>
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20(x64)-0078D4?logo=windows" alt="Windows 10/11 x64" />
   <img src="https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus" alt="C++20" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache-2.0" /></a>

@@ -9,8 +9,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/joey971018yt/TJCap-for-iOS/releases/latest"><img src="https://img.shields.io/github/v/release/joey971018yt/TJCap-for-iOS?color=2563eb&label=Release&logo=github" alt="Latest Release" /></a>
-  <a href="https://github.com/joey971018yt/TJCap-for-iOS/releases"><img src="https://img.shields.io/github/downloads/joey971018yt/TJCap-for-iOS/total?color=10b981&label=Downloads&logo=windows" alt="Downloads" /></a>
+  <a href="https://github.com/joey971018yt/TJCap-Vcam/releases/latest"><img src="https://img.shields.io/github/v/release/joey971018yt/TJCap-Vcam?color=2563eb&label=Release&logo=github" alt="Latest Release" /></a>
+  <a href="https://github.com/joey971018yt/TJCap-Vcam/releases"><img src="https://img.shields.io/github/downloads/joey971018yt/TJCap-Vcam/total?color=10b981&label=Downloads&logo=windows" alt="Downloads" /></a>
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20(x64)-0078D4?logo=windows" alt="Windows 10/11 x64" />
   <img src="https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus" alt="C++20" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache-2.0" /></a>
@@ -35,7 +35,7 @@
 
 | 項目 | TJCap (iOS + Android) | 無線投屏軟體 | HDMI 擷取卡 + 轉接頭 |
 | :--- | :--- | :--- | :--- |
-| 成本 | 免費開源 (Apache-2.0) | 多數需付費或有浮水印 | 約 NT\$1,500–5,000+ |
+| 成本 | 免費開源 (Apache-2.0) | 多數需付費或有浮水印 | 約 NT$1,500–5,000+ |
 | 支援裝置 | iPhone / iPad + Android 手機 / 平板 | 依軟體而異 | 須分別購置轉接頭 |
 | 傳輸與延遲 | USB 有線 60fps（Android 最高 120fps） | 受 Wi-Fi 訊號影響 | 低延遲，但須外接轉接頭與線材 |
 | 畫面比例 | 最高 3840p 原生比例 | 多數鎖定 1080p | 多數固定 16:9（平板常有黑邊） |
@@ -46,7 +46,7 @@
 
 ### 下載
 
-可於 [Releases](https://github.com/joey971018yt/TJCap-for-iOS/releases) 取得 Windows x64 安裝版或便攜版（舊版 `TJCap for iOS` 使用者亦可透過程式內更新升級）：
+可於 [Releases](https://github.com/joey971018yt/TJCap-Vcam/releases) 取得 Windows x64 安裝版或便攜版（舊版 `TJCap for iOS` 使用者亦可透過程式內更新升級）：
 
 1. **安裝版（建議）**：`TJCap-Setup-v3.0.0.exe`  
    自動註冊 `TJCap (Video)` / `TJCap (Audio)` DirectShow 虛擬擷取卡、安裝 WHQL 簽章 `libusb0` 服務並清理舊版捷徑。

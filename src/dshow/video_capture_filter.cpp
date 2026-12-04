@@ -1,6 +1,7 @@
 #include "dshow_base.h"
 #include "ios_vcam/dshow_guids.h"
 #include "ios_vcam/image_convert.h"
+#include "ios_vcam/mmcss_guard.h"
 #include "ios_vcam/shared_ipc.h"
 
 #include <chrono>
@@ -778,6 +779,7 @@ HRESULT VideoOutputPin::StopStreaming() {
 
 void VideoOutputPin::PushLoop() {
     timeBeginPeriod(1);
+    ScopedMmcssPriority mmcss(L"Playback", THREAD_PRIORITY_ABOVE_NORMAL);
 
     const VideoModeSpec spec = active_spec_;
     const size_t out_bytes = CalcFrameByteSize(spec.width, spec.height, spec.pix);
@@ -786,8 +788,11 @@ void VideoOutputPin::PushLoop() {
     const auto frame_interval = std::chrono::nanoseconds(1000000000ULL / spec.fps);
 
     SharedCaptureConsumer shm_consumer;
-    std::vector<uint8_t> shm_raw_nv12(kMaxNv12FrameBytes, 16);
-    std::vector<uint8_t> fitted_nv12(target_nv12_bytes, 16);
+    // Lazy-allocated only when scaling, color-converting, or generating standby color bars
+    std::vector<uint8_t> fitted_nv12;
+    std::vector<uint8_t> cached_out_frame;
+    bool has_cached_converted = false;
+    uint64_t last_live_seq = 0;
 
     uint64_t frame_num = 0;
     auto next_deadline = std::chrono::steady_clock::now();
@@ -806,32 +811,57 @@ void VideoOutputPin::PushLoop() {
                 shm_consumer.Open(kDefaultShmName);
             }
 
-            uint32_t shm_w = 0, shm_h = 0;
-            uint64_t seq = 0, pts_ns = 0;
-            bool got_live = shm_consumer.ReadLatestNV12Frame(
-                shm_raw_nv12.data(), shm_raw_nv12.size(), shm_w, shm_h, seq, pts_ns);
-            const uint8_t* active_nv12 = nullptr;
+            auto read_status = shm_consumer.VisitLatestNV12Frame(
+                last_live_seq,
+                has_cached_converted,
+                [&](const uint8_t* nv12_data, uint32_t shm_w, uint32_t shm_h, uint64_t, uint64_t) {
+                    if (spec.pix == PixelSubtype::NV12 && shm_w == spec.width && shm_h == spec.height) {
+                        // Zero-intermediate-copy fast path: single memcpy straight from SHM slot to IMediaSample!
+                        std::memcpy(dst_ptr, nv12_data, out_bytes);
+                        has_cached_converted = false;
+                        return;
+                    }
 
-            if (got_live && shm_w > 0 && shm_h > 0) {
-                if (shm_w == spec.width && shm_h == spec.height) {
-                    // 1:1 native pixel-for-pixel zero-black-bar output!
-                    active_nv12 = shm_raw_nv12.data();
-                } else {
-                    // Aspect-ratio preserving fit if downstream pin locked onto a different resolution or rotated mid-stream
-                    ResizeNV12Fast(shm_raw_nv12.data(), shm_w, shm_h, fitted_nv12.data(), spec.width, spec.height);
-                    active_nv12 = fitted_nv12.data();
+                    const uint8_t* active_nv12 = nv12_data;
+                    if (shm_w != spec.width || shm_h != spec.height) {
+                        if (fitted_nv12.size() != target_nv12_bytes) {
+                            fitted_nv12.resize(target_nv12_bytes, 16);
+                        }
+                        ResizeNV12Fast(nv12_data, shm_w, shm_h, fitted_nv12.data(), spec.width, spec.height);
+                        active_nv12 = fitted_nv12.data();
+                    }
+
+                    if (cached_out_frame.size() != out_bytes) {
+                        cached_out_frame.resize(out_bytes);
+                    }
+                    if (spec.pix == PixelSubtype::NV12) {
+                        std::memcpy(cached_out_frame.data(), active_nv12, out_bytes);
+                    } else if (spec.pix == PixelSubtype::YUY2) {
+                        ConvertNV12ToYUY2(active_nv12, spec.width, spec.height, cached_out_frame.data());
+                    } else {
+                        ConvertNV12ToRGB24BottomUp(active_nv12, spec.width, spec.height, cached_out_frame.data());
+                    }
+                    std::memcpy(dst_ptr, cached_out_frame.data(), out_bytes);
+                    has_cached_converted = true;
+                });
+
+            if (read_status == SharedCaptureConsumer::VideoReadStatus::Unchanged) {
+                // Static iOS screen (VFR): reuse already-scaled/converted frame without touching SHM pixels
+                std::memcpy(dst_ptr, cached_out_frame.data(), out_bytes);
+            } else if (read_status == SharedCaptureConsumer::VideoReadStatus::NoLiveProducer) {
+                has_cached_converted = false;
+                last_live_seq = 0;
+                if (fitted_nv12.size() != target_nv12_bytes) {
+                    fitted_nv12.resize(target_nv12_bytes, 16);
                 }
-            } else {
                 GenerateAnimatedColorBarsNV12(fitted_nv12.data(), spec.width, spec.height, frame_num);
-                active_nv12 = fitted_nv12.data();
-            }
-
-            if (spec.pix == PixelSubtype::NV12) {
-                std::memcpy(dst_ptr, active_nv12, out_bytes);
-            } else if (spec.pix == PixelSubtype::YUY2) {
-                ConvertNV12ToYUY2(active_nv12, spec.width, spec.height, dst_ptr);
-            } else {
-                ConvertNV12ToRGB24BottomUp(active_nv12, spec.width, spec.height, dst_ptr);
+                if (spec.pix == PixelSubtype::NV12) {
+                    std::memcpy(dst_ptr, fitted_nv12.data(), out_bytes);
+                } else if (spec.pix == PixelSubtype::YUY2) {
+                    ConvertNV12ToYUY2(fitted_nv12.data(), spec.width, spec.height, dst_ptr);
+                } else {
+                    ConvertNV12ToRGB24BottomUp(fitted_nv12.data(), spec.width, spec.height, dst_ptr);
+                }
             }
 
             sample->SetActualDataLength(static_cast<LONG>(out_bytes));

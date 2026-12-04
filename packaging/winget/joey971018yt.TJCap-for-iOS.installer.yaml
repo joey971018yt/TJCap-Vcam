@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
 PackageIdentifier: joey971018yt.TJCap-for-iOS
-PackageVersion: 2.2.0
+PackageVersion: 2.2.6
 InstallerType: inno
 Scope: machine
 UpgradeBehavior: install
@@ -10,8 +10,8 @@ Platform:
 MinimumOSVersion: 10.0.17763.0
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/joey971018yt/TJCap-for-iOS/releases/download/v2.2.0/TJCap-for-iOS-Setup-v2.2.0.exe
-    InstallerSha256: 5C7AF2717431143852E958BFABAA8963AB6FE8DD395C2D004C414B1341E5F2A8
+    InstallerUrl: https://github.com/joey971018yt/TJCap-for-iOS/releases/download/v2.2.6/TJCap-for-iOS-Setup-v2.2.6.exe
+    InstallerSha256: 65237E06A28541D4AB3BA9BD9F426F9E2CCAA893E739559FD7EE20AC49A1DF3D
     ProductCode: '{8E74A2B1-5C19-4D83-9A41-2F6C8D90E199}_is1'
 ManifestType: installer
 ManifestVersion: 1.6.0

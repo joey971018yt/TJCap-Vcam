@@ -1,6 +1,7 @@
 #include "ios_vcam/mf_h264_decoder.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <vector>
 
@@ -270,6 +271,18 @@ MfH264Decoder::~MfH264Decoder() {
 }
 
 bool MfH264Decoder::Initialize(bool prefer_d3d11_hw, std::string* out_error) {
+    gpu_adapter_name_.clear();
+    init_stage_note_.clear();
+    input_samples_.store(0, std::memory_order_relaxed);
+    input_fail_count_.store(0, std::memory_order_relaxed);
+    decoded_frames_.store(0, std::memory_order_relaxed);
+    stream_change_count_.store(0, std::memory_order_relaxed);
+    last_input_hr_.store(0, std::memory_order_relaxed);
+    last_output_hr_.store(0, std::memory_order_relaxed);
+    diag_coded_w_.store(0, std::memory_order_relaxed);
+    diag_coded_h_.store(0, std::memory_order_relaxed);
+    diag_crop_w_.store(0, std::memory_order_relaxed);
+    diag_crop_h_.store(0, std::memory_order_relaxed);
 #ifdef _WIN32
     Shutdown();
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -321,6 +334,30 @@ bool MfH264Decoder::Initialize(bool prefer_d3d11_hw, std::string* out_error) {
                         &impl_->d3d_device,
                         &chosen,
                         &impl_->d3d_ctx))) {
+                    IDXGIDevice* dxgi_dev = nullptr;
+                    if (SUCCEEDED(impl_->d3d_device->QueryInterface(
+                            __uuidof(IDXGIDevice), reinterpret_cast<void**>(&dxgi_dev))) &&
+                        dxgi_dev) {
+                        IDXGIAdapter* adapter = nullptr;
+                        if (SUCCEEDED(dxgi_dev->GetAdapter(&adapter)) && adapter) {
+                            DXGI_ADAPTER_DESC desc{};
+                            if (SUCCEEDED(adapter->GetDesc(&desc))) {
+                                char name_utf8[256] = {0};
+                                WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, name_utf8,
+                                                    static_cast<int>(sizeof(name_utf8) - 1), nullptr, nullptr);
+                                char vend[96] = {0};
+                                std::snprintf(vend, sizeof(vend), " [VEN_%04X DEV_%04X, VRAM %llu MB, FL 0x%X]",
+                                              static_cast<unsigned>(desc.VendorId),
+                                              static_cast<unsigned>(desc.DeviceId),
+                                              static_cast<unsigned long long>(desc.DedicatedVideoMemory / (1024ULL * 1024ULL)),
+                                              static_cast<unsigned>(chosen));
+                                gpu_adapter_name_ = std::string(name_utf8) + vend;
+                            }
+                            adapter->Release();
+                        }
+                        dxgi_dev->Release();
+                    }
+
                     ID3D10Multithread* mt = nullptr;
                     if (SUCCEEDED(impl_->d3d_device->QueryInterface(
                             __uuidof(ID3D10Multithread), reinterpret_cast<void**>(&mt))) &&
@@ -342,9 +379,17 @@ bool MfH264Decoder::Initialize(bool prefer_d3d11_hw, std::string* out_error) {
                                 MFT_MESSAGE_SET_D3D_MANAGER,
                                 reinterpret_cast<ULONG_PTR>(impl_->dxgi_mgr)))) {
                             hw_accelerated_ = true;
+                        } else {
+                            init_stage_note_ = "MFT_MESSAGE_SET_D3D_MANAGER rejected -> software decode";
                         }
+                    } else {
+                        init_stage_note_ = "MFCreateDXGIDeviceManager unavailable -> software decode";
                     }
+                } else {
+                    init_stage_note_ = "D3D11CreateDevice(VIDEO_SUPPORT) failed -> software decode";
                 }
+            } else {
+                init_stage_note_ = "H.264 MFT not D3D11-aware -> software decode";
             }
         }
         attrs->Release();
@@ -356,6 +401,8 @@ bool MfH264Decoder::Initialize(bool prefer_d3d11_hw, std::string* out_error) {
         return false;
     }
 
+    diag_coded_w_ = impl_->coded_width;
+    diag_coded_h_ = impl_->coded_height;
     impl_->decoder->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
     impl_->decoder->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
     impl_->decoder->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
@@ -384,6 +431,30 @@ void MfH264Decoder::Shutdown() {
     }
     hw_accelerated_ = false;
 #endif
+}
+
+std::string MfH264Decoder::GetDecoderDiagSummary() const {
+    char buf[512] = {0};
+    std::snprintf(
+        buf,
+        sizeof(buf),
+        "mode=%s gpu=\"%s\" coded=%ux%u crop=%ux%u in=%llu in_fail=%llu out_frames=%llu stream_change=%llu "
+        "last_in_hr=0x%08X last_out_hr=0x%08X%s%s",
+        hw_accelerated_ ? "D3D11-HW" : "Software",
+        gpu_adapter_name_.empty() ? "n/a" : gpu_adapter_name_.c_str(),
+        diag_coded_w_.load(std::memory_order_relaxed),
+        diag_coded_h_.load(std::memory_order_relaxed),
+        diag_crop_w_.load(std::memory_order_relaxed),
+        diag_crop_h_.load(std::memory_order_relaxed),
+        static_cast<unsigned long long>(input_samples_.load(std::memory_order_relaxed)),
+        static_cast<unsigned long long>(input_fail_count_.load(std::memory_order_relaxed)),
+        static_cast<unsigned long long>(decoded_frames_.load(std::memory_order_relaxed)),
+        static_cast<unsigned long long>(stream_change_count_.load(std::memory_order_relaxed)),
+        static_cast<unsigned>(last_input_hr_.load(std::memory_order_relaxed)),
+        static_cast<unsigned>(last_output_hr_.load(std::memory_order_relaxed)),
+        init_stage_note_.empty() ? "" : " note=",
+        init_stage_note_.c_str());
+    return std::string(buf);
 }
 
 bool MfH264Decoder::DecodeAnnexB(
@@ -431,6 +502,13 @@ bool MfH264Decoder::DecodeAnnexB(
     in_sample->SetSampleTime(static_cast<LONGLONG>(pts_ns / 100ULL));
     in_sample->SetSampleDuration(166667LL);  // 60fps nominal 100-ns units
 
+    OnDecodedFrameFn counting_on_frame = [&](const DecodedNV12View& v) {
+        ++decoded_frames_;
+        if (on_frame) {
+            on_frame(v);
+        }
+    };
+
     auto drain_outputs = [&]() {
         while (true) {
             MFT_OUTPUT_DATA_BUFFER odb{};
@@ -453,6 +531,7 @@ bool MfH264Decoder::DecodeAnnexB(
 
             DWORD status = 0;
             HRESULT phr = impl_->decoder->ProcessOutput(0, 1, &odb, &status);
+            last_output_hr_ = static_cast<int32_t>(phr);
             if (odb.pEvents) {
                 odb.pEvents->Release();
             }
@@ -462,6 +541,7 @@ bool MfH264Decoder::DecodeAnnexB(
                 break;
             }
             if (phr == MF_E_TRANSFORM_STREAM_CHANGE) {
+                ++stream_change_count_;
                 SafeRelease(alloc_sample);
                 if (!impl_->NegotiateOutputType()) {
                     break;
@@ -474,7 +554,7 @@ bool MfH264Decoder::DecodeAnnexB(
             }
 
             if (odb.pSample) {
-                impl_->ExtractSampleAndEmit(odb.pSample, pts_ns, on_frame);
+                impl_->ExtractSampleAndEmit(odb.pSample, pts_ns, counting_on_frame);
                 if (odb.pSample != alloc_sample) {
                     odb.pSample->Release();
                 }
@@ -489,11 +569,18 @@ bool MfH264Decoder::DecodeAnnexB(
         hr = impl_->decoder->ProcessInput(0, in_sample, 0);
     }
     in_sample->Release();
+    ++input_samples_;
+    last_input_hr_ = static_cast<int32_t>(hr);
 
     if (FAILED(hr)) {
+        ++input_fail_count_;
         return false;
     }
     drain_outputs();
+    diag_coded_w_ = impl_->coded_width;
+    diag_coded_h_ = impl_->coded_height;
+    diag_crop_w_ = impl_->crop_width;
+    diag_crop_h_ = impl_->crop_height;
     return true;
 #else
     (void)annexb_nalus;

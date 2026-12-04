@@ -634,7 +634,8 @@ std::vector<uint8_t> CoreMediaCodec::ConvertAvccToAnnexB(
     std::span<const uint8_t> avcc_sample,
     uint8_t nal_length_size,
     const AvcDecoderConfig* prepend_parameter_sets,
-    bool* out_is_keyframe) {
+    bool* out_is_keyframe,
+    bool only_prepend_on_idr) {
     if (nal_length_size == 0 || nal_length_size > 4) {
         nal_length_size = 4;
     }
@@ -661,11 +662,19 @@ std::vector<uint8_t> CoreMediaCodec::ConvertAvccToAnnexB(
         *out_is_keyframe = is_idr;
     }
 
+    const bool should_prepend =
+        (prepend_parameter_sets != nullptr) && (!only_prepend_on_idr || is_idr);
+
     static constexpr uint8_t kStartCode[4] = {0x00, 0x00, 0x00, 0x01};
     std::vector<uint8_t> out;
-    out.reserve(avcc_sample.size() + 128);
+    size_t extra_bytes = 64;
+    if (should_prepend) {
+        for (const auto& sps : prepend_parameter_sets->sps_list) extra_bytes += 4 + sps.size();
+        for (const auto& pps : prepend_parameter_sets->pps_list) extra_bytes += 4 + pps.size();
+    }
+    out.reserve(avcc_sample.size() + extra_bytes);
 
-    if (prepend_parameter_sets != nullptr) {
+    if (should_prepend) {
         for (const auto& sps : prepend_parameter_sets->sps_list) {
             out.insert(out.end(), kStartCode, kStartCode + 4);
             out.insert(out.end(), sps.begin(), sps.end());

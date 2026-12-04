@@ -1,9 +1,27 @@
 #include "ios_vcam/qt_session.h"
 
+#include "ios_vcam/diagnostics.h"
+
+#include <cstdio>
+#include <cstring>
+
 namespace ios_vcam {
 
 namespace {
 constexpr size_t kMaxPacketSize = 16 * 1024 * 1024;  // 16 MB safety bound for 1080p60 IDR frames
+
+// Renders a big-endian FourCC value (e.g. 0x61766331) as printable ASCII ("avc1"); non-printables become '.'
+std::string FourCcToAscii(uint32_t v) {
+    if (v == 0) {
+        return "none";
+    }
+    std::string out(4, '.');
+    for (int i = 0; i < 4; ++i) {
+        char c = static_cast<char>((v >> (24 - 8 * i)) & 0xFFU);
+        out[static_cast<size_t>(i)] = (c >= 0x20 && c <= 0x7E) ? c : '.';
+    }
+    return out;
+}
 }  // namespace
 
 QtStreamSession::QtStreamSession(
@@ -11,7 +29,7 @@ QtStreamSession::QtStreamSession(
     SendUsbPacketFn send_fn,
     OnVideoPacketFn on_video,
     OnAudioPacketFn on_audio)
-    : config_(config),
+    : config_(std::move(config)),
       send_fn_(std::move(send_fn)),
       on_video_(std::move(on_video)),
       on_audio_(std::move(on_audio)),
@@ -21,6 +39,7 @@ QtStreamSession::QtStreamSession(
 
 void QtStreamSession::Reset() {
     rx_buffer_.clear();
+    rx_read_offset_ = 0;
     clock_origin_ = std::chrono::steady_clock::now();
     next_local_clock_id_ = 0x00007FA66CE20CB0ULL;
     device_audio_clock_ref_ = 0;
@@ -30,24 +49,90 @@ void QtStreamSession::Reset() {
     ping_completed_ = false;
     cwpa_completed_ = false;
     cvrp_completed_ = false;
+    logged_first_feed_ = false;
     force_next_sps_pps_ = true;
     current_avc_config_ = {};
     current_width_ = 1920;
     current_height_ = 1080;
     audio_format_ = {};
+    total_rx_bytes_ = 0;
     video_packets_count_ = 0;
     audio_packets_count_ = 0;
+    afmt_completed_ = false;
+    rx_packets_count_ = 0;
+    resync_bytes_skipped_ = 0;
+    tx_packets_count_ = 0;
+    tx_bytes_count_ = 0;
+    tx_fail_count_ = 0;
+    feed_packets_count_ = 0;
+    feed_parse_fail_count_ = 0;
+    last_rx_magic_ = 0;
+    last_sync_subtype_ = 0;
+    last_asyn_subtype_ = 0;
+    negotiated_codec_ = 0;
+    diag_width_ = 0;
+    diag_height_ = 0;
+    diag_sps_count_ = 0;
+}
+
+std::string QtStreamSession::GetSessionDiagSummary() const {
+    const uint32_t codec = negotiated_codec_.load(std::memory_order_relaxed);
+    char buf[640] = {0};
+    std::snprintf(
+        buf,
+        sizeof(buf),
+        "ping=%d cwpa=%d afmt=%d cvrp=%d rx_bytes=%llu rx_pkts=%llu resync_skip=%llu "
+        "tx_pkts=%llu tx_bytes=%llu tx_fail=%llu last_rx=%s last_sync=%s last_asyn=%s "
+        "feed=%llu feed_parse_fail=%llu video_out=%llu audio_out=%llu codec=%s(0x%08X) dims=%ux%u sps=%u",
+        IsPingCompleted() ? 1 : 0,
+        IsCwpaCompleted() ? 1 : 0,
+        IsAfmtCompleted() ? 1 : 0,
+        IsStreaming() ? 1 : 0,
+        static_cast<unsigned long long>(total_rx_bytes_.load(std::memory_order_relaxed)),
+        static_cast<unsigned long long>(rx_packets_count_.load(std::memory_order_relaxed)),
+        static_cast<unsigned long long>(resync_bytes_skipped_.load(std::memory_order_relaxed)),
+        static_cast<unsigned long long>(tx_packets_count_.load(std::memory_order_relaxed)),
+        static_cast<unsigned long long>(tx_bytes_count_.load(std::memory_order_relaxed)),
+        static_cast<unsigned long long>(tx_fail_count_.load(std::memory_order_relaxed)),
+        FourCcToAscii(last_rx_magic_.load(std::memory_order_relaxed)).c_str(),
+        FourCcToAscii(last_sync_subtype_.load(std::memory_order_relaxed)).c_str(),
+        FourCcToAscii(last_asyn_subtype_.load(std::memory_order_relaxed)).c_str(),
+        static_cast<unsigned long long>(feed_packets_count_.load(std::memory_order_relaxed)),
+        static_cast<unsigned long long>(feed_parse_fail_count_.load(std::memory_order_relaxed)),
+        static_cast<unsigned long long>(video_packets_count_.load(std::memory_order_relaxed)),
+        static_cast<unsigned long long>(audio_packets_count_.load(std::memory_order_relaxed)),
+        FourCcToAscii(codec).c_str(),
+        codec,
+        diag_width_.load(std::memory_order_relaxed),
+        diag_height_.load(std::memory_order_relaxed),
+        diag_sps_count_.load(std::memory_order_relaxed));
+    return std::string(buf);
 }
 
 bool QtStreamSession::FeedUsbBytes(std::span<const uint8_t> chunk) {
     if (chunk.empty()) {
         return true;
     }
+    total_rx_bytes_ += chunk.size();
+
+    // Compact sliding window only when fully drained or prefix slack grows large
+    if (rx_read_offset_ > 0) {
+        if (rx_read_offset_ >= rx_buffer_.size()) {
+            rx_buffer_.clear();
+            rx_read_offset_ = 0;
+        } else if (rx_read_offset_ >= 65536U || rx_read_offset_ * 2U >= rx_buffer_.size()) {
+            const size_t remaining = rx_buffer_.size() - rx_read_offset_;
+            std::memmove(rx_buffer_.data(), rx_buffer_.data() + rx_read_offset_, remaining);
+            rx_buffer_.resize(remaining);
+            rx_read_offset_ = 0;
+        }
+    }
+
     rx_buffer_.insert(rx_buffer_.end(), chunk.begin(), chunk.end());
 
-    size_t consumed = 0;
-    while (rx_buffer_.size() - consumed >= 8) {
-        std::span<const uint8_t> view(rx_buffer_.data() + consumed, rx_buffer_.size() - consumed);
+    size_t cursor = rx_read_offset_;
+    while (rx_buffer_.size() - cursor >= 8) {
+        std::span<const uint8_t> view(rx_buffer_.data() + cursor, rx_buffer_.size() - cursor);
         uint32_t pkt_len = CoreMediaCodec::ReadU32LE(view, 0);
         uint32_t pkt_magic = CoreMediaCodec::ReadU32LE(view, 4);
 
@@ -56,7 +141,8 @@ bool QtStreamSession::FeedUsbBytes(std::span<const uint8_t> chunk) {
                             pkt_magic == magic::kAsyn || pkt_magic == magic::kRply);
         if (!known_magic || pkt_len < 16 || pkt_len > kMaxPacketSize) {
             // Resynchronize stream by scanning byte-by-byte for a valid top-level packet header
-            ++consumed;
+            ++cursor;
+            ++resync_bytes_skipped_;
             continue;
         }
 
@@ -65,22 +151,41 @@ bool QtStreamSession::FeedUsbBytes(std::span<const uint8_t> chunk) {
         }
 
         if (!HandleCompletePacket(view.subspan(0, pkt_len))) {
+            rx_read_offset_ = cursor + pkt_len;
+            if (rx_read_offset_ >= rx_buffer_.size()) {
+                rx_buffer_.clear();
+                rx_read_offset_ = 0;
+            }
             return false;
         }
-        consumed += pkt_len;
+        cursor += pkt_len;
     }
 
-    if (consumed > 0) {
-        rx_buffer_.erase(rx_buffer_.begin(), rx_buffer_.begin() + static_cast<std::ptrdiff_t>(consumed));
+    if (cursor >= rx_buffer_.size()) {
+        rx_buffer_.clear();
+        rx_read_offset_ = 0;
+    } else {
+        rx_read_offset_ = cursor;
     }
     return true;
 }
 
 bool QtStreamSession::HandleCompletePacket(std::span<const uint8_t> pkt) {
     uint32_t top_magic = CoreMediaCodec::ReadU32LE(pkt, 4);
+    ++rx_packets_count_;
+    last_rx_magic_ = top_magic;
     if (top_magic == magic::kPing) {
+        bool first_ping = !ping_completed_;
         ping_completed_ = true;
-        return SendPacket(CoreMediaCodec::BuildPingPacket());
+        bool ok = SendPacket(CoreMediaCodec::BuildPingPacket());
+        if (first_ping && config_.on_log) {
+            config_.on_log(FormatHostStageLine(
+                9,
+                ok ? StageTraceState::Passed : StageTraceState::Failed,
+                ok ? "[QT] Handshake 1/4: PING received -> sent PING reply."
+                   : "[QT] Error: Failed sending PING reply on Bulk OUT."));
+        }
+        return ok;
     }
     if (top_magic == magic::kSync) {
         return HandleSyncPacket(pkt);
@@ -98,17 +203,23 @@ bool QtStreamSession::HandleSyncPacket(std::span<const uint8_t> pkt) {
     }
     uint32_t subtype = CoreMediaCodec::ReadU32LE(pkt, 16);
     uint64_t correlation_id = CoreMediaCodec::ReadU64LE(pkt, 20);
+    last_sync_subtype_ = subtype;
 
     switch (subtype) {
         case magic::kCwpa: {
             if (pkt.size() < 36) {
                 return true;
             }
+            bool first_cwpa = !cwpa_completed_;
             device_audio_clock_ref_ = CoreMediaCodec::ReadU64LE(pkt, 28);
             local_audio_clock_ref_ = next_local_clock_id_++;
             cwpa_completed_ = true;
 
             if (!SendPacket(CoreMediaCodec::BuildRplyClockRef(correlation_id, local_audio_clock_ref_))) {
+                if (first_cwpa && config_.on_log) {
+                    config_.on_log(FormatHostStageLine(
+                        10, StageTraceState::Failed, "[QT] Error: Failed sending CWPA clock RPLY on Bulk OUT."));
+                }
                 return false;
             }
 
@@ -116,11 +227,23 @@ bool QtStreamSession::HandleSyncPacket(std::span<const uint8_t> pkt) {
             auto hpd1_dict = CoreMediaCodec::BuildHpd1DeviceInfoDict(
                 config_.valeria_clean_status_bar, config_.max_width, config_.max_height);
             if (!SendPacket(CoreMediaCodec::BuildAsynDictPacket(magic::kHpd1, magic::kEmptyCFType, hpd1_dict))) {
+                if (first_cwpa && config_.on_log) {
+                    config_.on_log(FormatHostStageLine(
+                        10, StageTraceState::Failed, "[QT] Error: Failed sending HPD1 capabilities on Bulk OUT."));
+                }
                 return false;
             }
 
             auto hpa1_dict = CoreMediaCodec::BuildHpa1DeviceInfoDict();
-            return SendPacket(CoreMediaCodec::BuildAsynDictPacket(magic::kHpa1, device_audio_clock_ref_, hpa1_dict));
+            bool ok = SendPacket(CoreMediaCodec::BuildAsynDictPacket(magic::kHpa1, device_audio_clock_ref_, hpa1_dict));
+            if (first_cwpa && config_.on_log) {
+                config_.on_log(FormatHostStageLine(
+                    10,
+                    ok ? StageTraceState::Passed : StageTraceState::Failed,
+                    ok ? "[QT] Handshake 2/4: SYNC CWPA received -> sent HPD1/HPA1 capabilities."
+                       : "[QT] Error: Failed sending HPD1/HPA1 on Bulk OUT."));
+            }
+            return ok;
         }
 
         case magic::kAfmt: {
@@ -130,13 +253,27 @@ bool QtStreamSession::HandleSyncPacket(std::span<const uint8_t> pkt) {
                     audio_format_ = *asbd;
                 }
             }
-            return SendPacket(CoreMediaCodec::BuildRplyAfmtOk(correlation_id));
+            bool ok = SendPacket(CoreMediaCodec::BuildRplyAfmtOk(correlation_id));
+            afmt_completed_ = ok;
+            if (config_.on_log) {
+                char msg[160] = {0};
+                std::snprintf(
+                    msg,
+                    sizeof(msg),
+                    "[QT] Handshake 3/4: SYNC AFMT negotiated (%.0f Hz, %u ch).",
+                    audio_format_.sample_rate > 0.0 ? audio_format_.sample_rate : 48000.0,
+                    audio_format_.channels_per_frame > 0 ? audio_format_.channels_per_frame : 2U);
+                config_.on_log(FormatHostStageLine(
+                    11, ok ? StageTraceState::Waiting : StageTraceState::Failed, msg));
+            }
+            return ok;
         }
 
         case magic::kCvrp: {
             if (pkt.size() < 36) {
                 return true;
             }
+            bool first_cvrp = !cvrp_completed_;
             device_video_clock_ref_ = CoreMediaCodec::ReadU64LE(pkt, 28);
             local_video_clock_ref_ = next_local_clock_id_++;
 
@@ -147,6 +284,9 @@ bool QtStreamSession::HandleSyncPacket(std::span<const uint8_t> pkt) {
                     for (const auto& entry : dict->entries) {
                         if (std::holds_alternative<FormatDescription>(entry.value)) {
                             const auto& fd = std::get<FormatDescription>(entry.value);
+                            if (fd.codec != 0) {
+                                negotiated_codec_ = fd.codec;
+                            }
                             if (!fd.avc_config.sps_list.empty()) {
                                 current_avc_config_ = fd.avc_config;
                                 force_next_sps_pps_ = true;
@@ -161,10 +301,25 @@ bool QtStreamSession::HandleSyncPacket(std::span<const uint8_t> pkt) {
             }
 
             cvrp_completed_ = true;
+            diag_width_ = current_width_;
+            diag_height_ = current_height_;
+            diag_sps_count_ = static_cast<uint32_t>(current_avc_config_.sps_list.size());
             if (!SendPacket(CoreMediaCodec::BuildRplyClockRef(correlation_id, local_video_clock_ref_))) {
+                if (first_cvrp && config_.on_log) {
+                    config_.on_log(FormatHostStageLine(
+                        11, StageTraceState::Failed, "[QT] Error: Failed sending CVRP clock RPLY on Bulk OUT."));
+                }
                 return false;
             }
-            return SendPacket(CoreMediaCodec::BuildAsynNeedPacket(device_video_clock_ref_));
+            bool ok = SendPacket(CoreMediaCodec::BuildAsynNeedPacket(device_video_clock_ref_));
+            if (first_cvrp && config_.on_log) {
+                config_.on_log(FormatHostStageLine(
+                    11,
+                    ok ? StageTraceState::Passed : StageTraceState::Failed,
+                    ok ? "[QT] Handshake 4/4: SYNC CVRP received -> video clock ready, sent NEED."
+                       : "[QT] Error: Failed sending initial NEED packet."));
+            }
+            return ok;
         }
 
         case magic::kClok: {
@@ -199,15 +354,25 @@ bool QtStreamSession::HandleAsynPacket(std::span<const uint8_t> pkt) {
         return true;
     }
     uint32_t subtype = CoreMediaCodec::ReadU32LE(pkt, 16);
+    last_asyn_subtype_ = subtype;
 
     if (subtype == magic::kFeed) {
         if (pkt.size() <= 20) {
             return true;
         }
+        ++feed_packets_count_;
         auto sbuf = CoreMediaCodec::ParseSampleBuffer(pkt.subspan(20), magic::kVide);
+        if (!sbuf.has_value()) {
+            ++feed_parse_fail_count_;
+        }
         if (sbuf.has_value()) {
+            uint32_t fd_codec = 0;
             if (sbuf->has_format_description) {
                 const auto& fd = sbuf->format_description;
+                fd_codec = fd.codec;
+                if (fd_codec != 0) {
+                    negotiated_codec_ = fd_codec;
+                }
                 if (!fd.avc_config.sps_list.empty()) {
                     current_avc_config_ = fd.avc_config;
                     force_next_sps_pps_ = true;
@@ -217,18 +382,61 @@ bool QtStreamSession::HandleAsynPacket(std::span<const uint8_t> pkt) {
                     current_height_ = fd.height;
                 }
             }
+            diag_width_ = current_width_;
+            diag_height_ = current_height_;
+            diag_sps_count_ = static_cast<uint32_t>(current_avc_config_.sps_list.size());
 
-            if (!sbuf->sample_data.empty() && on_video_) {
+            if (!logged_first_feed_ && config_.on_log) {
+                logged_first_feed_ = true;
+                const uint32_t eff_codec = (fd_codec != 0) ? fd_codec : negotiated_codec_.load(std::memory_order_relaxed);
+                const bool is_hevc = (eff_codec == 0x68766331U /* 'hvc1' */ || eff_codec == 0x68657631U /* 'hev1' */);
+                char msg[256] = {0};
+                if (is_hevc) {
+                    std::snprintf(
+                        msg,
+                        sizeof(msg),
+                        "[QT] First FEED video sample arrived with unsupported HEVC codec (%s/0x%08X, %zu bytes, %ux%u) instead of H.264!",
+                        FourCcToAscii(eff_codec).c_str(),
+                        eff_codec,
+                        sbuf->sample_data.size(),
+                        current_width_,
+                        current_height_);
+                } else {
+                    std::snprintf(
+                        msg,
+                        sizeof(msg),
+                        "[QT] First FEED video sample arrived (%zu bytes, %ux%u, sps=%zu, pps=%zu, nal_len=%u, codec=%s/0x%08X).",
+                        sbuf->sample_data.size(),
+                        current_width_,
+                        current_height_,
+                        current_avc_config_.sps_list.size(),
+                        current_avc_config_.pps_list.size(),
+                        static_cast<unsigned>(current_avc_config_.nal_length_size),
+                        FourCcToAscii(eff_codec).c_str(),
+                        eff_codec);
+                }
+                config_.on_log(FormatHostStageLine(
+                    12, is_hevc ? StageTraceState::Failed : StageTraceState::Waiting, msg));
+            }
+
+            // Send next-frame NEED right away (strict 1 FEED <-> 1 NEED flow control) so iOS starts
+            // transmitting the next frame into our async Bulk IN URB ring while Windows decodes this frame.
+            bool need_ok = true;
+            if (device_video_clock_ref_ != 0) {
+                need_ok = SendPacket(CoreMediaCodec::BuildAsynNeedPacket(device_video_clock_ref_));
+            }
+
+            if (need_ok && !sbuf->sample_data.empty() && on_video_) {
                 bool is_idr = false;
                 uint8_t nal_len_size = current_avc_config_.nal_length_size > 0
                                            ? current_avc_config_.nal_length_size
                                            : 4;
-                // First probe if this sample is an IDR keyframe so we know whether to prepend SPS/PPS
+                const AvcDecoderConfig* param_sets =
+                    !current_avc_config_.sps_list.empty() ? &current_avc_config_ : nullptr;
+                const bool only_on_idr = !force_next_sps_pps_;
                 auto annexb = CoreMediaCodec::ConvertAvccToAnnexB(
-                    sbuf->sample_data, nal_len_size, nullptr, &is_idr);
-                if ((is_idr || force_next_sps_pps_) && !current_avc_config_.sps_list.empty()) {
-                    annexb = CoreMediaCodec::ConvertAvccToAnnexB(
-                        sbuf->sample_data, nal_len_size, &current_avc_config_, &is_idr);
+                    sbuf->sample_data, nal_len_size, param_sets, &is_idr, only_on_idr);
+                if (param_sets != nullptr && (is_idr || force_next_sps_pps_)) {
                     force_next_sps_pps_ = false;
                 }
 
@@ -243,9 +451,10 @@ bool QtStreamSession::HandleAsynPacket(std::span<const uint8_t> pkt) {
                     on_video_(vpkt);
                 }
             }
+            return need_ok;
         }
 
-        // Request next frame immediately to maintain zero-stall 60fps flow
+        // Fallback NEED if sample buffer failed to parse so stream never stalls
         if (device_video_clock_ref_ != 0) {
             return SendPacket(CoreMediaCodec::BuildAsynNeedPacket(device_video_clock_ref_));
         }
@@ -279,7 +488,14 @@ bool QtStreamSession::SendPacket(const std::vector<uint8_t>& pkt) {
     if (!send_fn_) {
         return true;
     }
-    return send_fn_(pkt);
+    bool ok = send_fn_(pkt);
+    if (ok) {
+        ++tx_packets_count_;
+        tx_bytes_count_ += pkt.size();
+    } else {
+        ++tx_fail_count_;
+    }
+    return ok;
 }
 
 std::vector<std::vector<uint8_t>> QtStreamSession::BuildStopPackets() const {

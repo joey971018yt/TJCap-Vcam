@@ -26,6 +26,15 @@
 #include <vector>
 
 #ifdef _WIN32
+#ifndef SECURITY_WIN32
+#define SECURITY_WIN32
+#endif
+#include <windows.h>
+#include <bcrypt.h>
+#include <wincrypt.h>
+#include <ncrypt.h>
+#include <security.h>
+#include <schannel.h>
 #include <process.h>
 #else
 #include <unistd.h>
@@ -135,11 +144,13 @@ bool TestFragmentedHandshakeAndMediaSession() {
     std::vector<std::vector<uint8_t>> tx_packets;
     std::vector<EncodedVideoPacket> rx_videos;
     std::vector<DecodedPcmPacket> rx_audios;
+    std::vector<std::string> milestone_logs;
 
     QtSessionConfig cfg;
     cfg.valeria_clean_status_bar = true;
     cfg.max_width = 3840;
     cfg.max_height = 3840;
+    cfg.on_log = [&](std::string_view msg) { milestone_logs.emplace_back(msg); };
     QtStreamSession session(
         cfg,
         [&](std::span<const uint8_t> pkt) {
@@ -148,6 +159,10 @@ bool TestFragmentedHandshakeAndMediaSession() {
         },
         [&](const EncodedVideoPacket& v) { rx_videos.push_back(v); },
         [&](const DecodedPcmPacket& a) { rx_audios.push_back(a); });
+
+    ASSERT_TRUE(!session.IsPingCompleted() && !session.IsCwpaCompleted() && !session.IsStreaming() &&
+                    session.RawBytesReceived() == 0,
+                "Initial QtStreamSession state must be clear");
 
     std::vector<uint8_t> wire_stream;
     auto append = [&](const std::vector<uint8_t>& b) {
@@ -217,10 +232,24 @@ bool TestFragmentedHandshakeAndMediaSession() {
                     "Session failed during fragmented USB stream feed");
     }
 
-    ASSERT_TRUE(session.IsStreaming(), "Session should enter streaming state after CVRP");
+    ASSERT_TRUE(session.IsPingCompleted() && session.IsCwpaCompleted() && session.IsStreaming(),
+                "Session should complete PING, CWPA, and CVRP handshake stages");
+    ASSERT_TRUE(session.RawBytesReceived() == wire_stream.size(), "RawBytesReceived must match total wire bytes");
+    ASSERT_TRUE(milestone_logs.size() == 5 &&
+                    milestone_logs[0].find("Handshake 1/4") != std::string::npos &&
+                    milestone_logs[1].find("Handshake 2/4") != std::string::npos &&
+                    milestone_logs[2].find("Handshake 3/4") != std::string::npos &&
+                    milestone_logs[3].find("Handshake 4/4") != std::string::npos &&
+                    milestone_logs[4].find("First FEED") != std::string::npos,
+                "Expected all 5 QuickTime handshake & first-FEED milestone logs");
     ASSERT_TRUE(rx_videos.size() == 1 && rx_videos[0].is_keyframe, "Expected 1 decoded Annex-B keyframe");
     ASSERT_TRUE(rx_audios.size() == 1 && rx_audios[0].pcm_s16le.size() == 1920, "Expected 1920B PCM packet");
     ASSERT_TRUE(tx_packets.size() >= 10, "Expected handshake RPLY + HPD1/HPA1 + NEED packets");
+
+    session.Reset();
+    ASSERT_TRUE(!session.IsPingCompleted() && !session.IsCwpaCompleted() && !session.IsStreaming() &&
+                    session.RawBytesReceived() == 0,
+                "Reset() must clear QuickTime handshake stages and byte counters");
 
     return true;
 }
@@ -892,6 +921,37 @@ bool TestUsbDeviceFilterSafetyRules() {
     ASSERT_TRUE(!IsConflictingUsbFunctionDriver("usbaapl64"), "Apple usbaapl64 driver must be allowed");
     ASSERT_TRUE(!IsConflictingUsbFunctionDriver(""), "Empty service name must not be flagged as conflicting");
 
+    // 4. Live USB configuration descriptor parser (bypasses libusb0.dll stale filename descriptor cache)
+    const std::vector<uint8_t> raw_cfg4 = {
+        9, 0x02, 55, 0x00, 2, 4, 0, 0xC0, 250,              // Config #4 (wTotalLength=55, 2 interfaces)
+        9, 0x04, 1, 0, 2, 0xFF, 0xFE, 0x02, 0,              // Interface #1: Apple USBMux (0xFF/0xFE/0x02)
+        7, 0x05, 0x04, 0x02, 0x00, 0x02, 0,                 // EP OUT 0x04 Bulk (512B)
+        7, 0x05, 0x85, 0x02, 0x00, 0x02, 0,                 // EP IN  0x85 Bulk (512B)
+        9, 0x04, 2, 0, 2, 0xFF, 0xFD, 0x00, 0,              // Interface #2: 0xFD (must NOT be mistaken for 0x2A)
+        7, 0x05, 0x06, 0x02, 0x00, 0x02, 0,
+        7, 0x05, 0x87, 0x02, 0x00, 0x02, 0,
+    };
+    const std::vector<uint8_t> raw_cfg5 = {
+        9, 0x02, 55, 0x00, 2, 5, 0, 0xC0, 250,              // Config #5 Valeria (wTotalLength=55, 2 interfaces)
+        9, 0x04, 1, 0, 2, 0xFF, 0xFE, 0x02, 0,              // Interface #1: Coexisting USBMux (0xFF/0xFE/0x02)
+        7, 0x05, 0x04, 0x02, 0x00, 0x02, 0,                 // EP OUT 0x04 Bulk (512B)
+        7, 0x05, 0x85, 0x02, 0x00, 0x02, 0,                 // EP IN  0x85 Bulk (512B)
+        9, 0x04, 2, 0, 2, 0xFF, 0x2A, 0xFF, 0,              // Interface #2: QuickTime Valeria AV (0xFF/0x2A)
+        7, 0x05, 0x05, 0x02, 0x00, 0x02, 0,                 // EP OUT 0x05 Bulk (512B)
+        7, 0x05, 0x86, 0x02, 0x00, 0x02, 0,                 // EP IN  0x86 Bulk (512B)
+    };
+    QtUsbConfigMatch live_m;
+    ASSERT_TRUE(AccumulateRawUsbConfigDescriptor(raw_cfg4, live_m), "Failed parsing raw Config #4");
+    ASSERT_TRUE(!live_m.found_qt && live_m.found_usbmux && live_m.usbmux_config_value == 4 &&
+                    live_m.usbmux_interface_number == 1 && live_m.usbmux_in_ep == 0x85 && live_m.usbmux_out_ep == 0x04,
+                "Config #4 USBMux metadata mismatch");
+    ASSERT_TRUE(AccumulateRawUsbConfigDescriptor(raw_cfg5, live_m), "Failed parsing raw Config #5");
+    ASSERT_TRUE(live_m.found_qt && live_m.qt_config_value == 5 && live_m.qt_interface_number == 2 &&
+                    live_m.bulk_in_ep == 0x86 && live_m.bulk_out_ep == 0x05 &&
+                    live_m.found_qt_usbmux && live_m.qt_usbmux_interface_number == 1 &&
+                    live_m.qt_usbmux_in_ep == 0x85 && live_m.qt_usbmux_out_ep == 0x04,
+                "Config #5 Valeria + coexisting USBMux metadata mismatch");
+
     return true;
 }
 
@@ -962,44 +1022,373 @@ bool TestStandaloneItunesFreePairingEngine() {
     ASSERT_TRUE(sign_called && cert_der.size() > 550 && cert_der[0] == 0x30U,
                 "Generated X.509v3 DER certificate header/size invalid");
 
+    // 2b. Verify 24-hex-character USB serial normalization to canonical Apple 8-16 hyphenated UDID
+    ASSERT_TRUE(NormalizeUsbSerialToUdid("00008110001A2B3C4D5E6F70") == "00008110-001A2B3C4D5E6F70",
+                "24-hex USB serial must normalize to 8-16 hyphenated UDID");
+    ASSERT_TRUE(NormalizeUsbSerialToUdid("00008110-001A2B3C4D5E6F70") == "00008110-001A2B3C4D5E6F70",
+                "Already hyphenated UDID must remain unchanged");
+    ASSERT_TRUE(NormalizeUsbSerialToUdid("61b75e9f2e0c9f0c60e7221b6cec287820e7539b") ==
+                    "61b75e9f2e0c9f0c60e7221b6cec287820e7539b",
+                "Classic 40-hex iOS UDID must remain unchanged");
+
 #ifdef _WIN32
-    // On Windows (MSVC CI & MinGW), also exercise real Windows CNG BCrypt 2048-bit RSA keygen + X.509 signing!
-    IosPairRecord real_win_rec;
-    std::string win_err;
-    ASSERT_TRUE(
-        GenerateIosPairRecordForDevice(
-            pub_pem,
-            "B0911AB5-84F7-436F-936E-DEA460F6EA3A",
-            "5D9462DF-AB7D-486E-823F-B5C19BF3BF80",
-            real_win_rec,
-            &win_err),
-        ("Windows BCrypt GenerateIosPairRecordForDevice failed: " + win_err).c_str());
-    ASSERT_TRUE(real_win_rec.IsValidForSession() && !real_win_rec.root_private_key_pem.empty() &&
-                    !real_win_rec.host_private_key_pem.empty(),
-                "BCrypt generated PairRecord missing required PEM certificates/keys");
+    // On Windows (MSVC CI & MinGW), exercise real Windows CNG BCrypt 2048-bit RSA keygen + X.509 signing
+    // AND real Windows Schannel TLS 1.2 mutual authentication (Client HostCertificate <-> Server DeviceCertificate)!
+    {
+        BCRYPT_ALG_HANDLE rsa_alg = nullptr;
+        BCRYPT_KEY_HANDLE dev_key = nullptr;
+        ASSERT_TRUE(BCryptOpenAlgorithmProvider(&rsa_alg, BCRYPT_RSA_ALGORITHM, nullptr, 0) == 0,
+                    "BCryptOpenAlgorithmProvider(RSA) failed in test");
+        ASSERT_TRUE(BCryptGenerateKeyPair(rsa_alg, &dev_key, 2048, 0) == 0 &&
+                        BCryptFinalizeKeyPair(dev_key, 0) == 0,
+                    "BCryptGenerateKeyPair(2048) failed in test");
+
+        ULONG cb_full = 0;
+        ASSERT_TRUE(BCryptExportKey(dev_key, nullptr, BCRYPT_RSAFULLPRIVATE_BLOB, nullptr, 0, &cb_full, 0) == 0 &&
+                        cb_full > sizeof(BCRYPT_RSAKEY_BLOB),
+                    "BCryptExportKey size failed in test");
+        std::vector<uint8_t> dev_blob(cb_full);
+        ASSERT_TRUE(BCryptExportKey(dev_key, nullptr, BCRYPT_RSAFULLPRIVATE_BLOB, dev_blob.data(), cb_full, &cb_full, 0) == 0,
+                    "BCryptExportKey failed in test");
+        BCryptDestroyKey(dev_key);
+        BCryptCloseAlgorithmProvider(rsa_alg, 0);
+
+        const auto* bhdr = reinterpret_cast<const BCRYPT_RSAKEY_BLOB*>(dev_blob.data());
+        const uint8_t* bp = dev_blob.data() + sizeof(BCRYPT_RSAKEY_BLOB);
+        RsaPublicKeyComponents real_dev_pub;
+        real_dev_pub.exponent.assign(bp, bp + bhdr->cbPublicExp);
+        bp += bhdr->cbPublicExp;
+        real_dev_pub.modulus.assign(bp, bp + bhdr->cbModulus);
+
+        std::vector<uint8_t> real_dev_pub_pem =
+            WrapDerAsPem(EncodePkcs1RsaPublicKeyDer(real_dev_pub), "RSA PUBLIC KEY");
+
+        IosPairRecord real_win_rec;
+        std::string win_err;
+        ASSERT_TRUE(
+            GenerateIosPairRecordForDevice(
+                real_dev_pub_pem,
+                "B0911AB5-84F7-436F-936E-DEA460F6EA3A",
+                "5D9462DF-AB7D-486E-823F-B5C19BF3BF80",
+                real_win_rec,
+                &win_err),
+            ("Windows BCrypt GenerateIosPairRecordForDevice failed: " + win_err).c_str());
+        ASSERT_TRUE(real_win_rec.IsValidForSession() && real_win_rec.HasHostPrivateKey() &&
+                        !real_win_rec.root_private_key_pem.empty(),
+                    "BCrypt generated PairRecord missing required PEM certificates/keys");
+
+        // Build real Schannel TLS 1.2 Server credential using DeviceCertificate + dev_blob (BCRYPT_RSAFULLPRIVATE_BLOB)
+        DWORD dev_cert_der_len = 0;
+        CryptStringToBinaryA(
+            reinterpret_cast<LPCSTR>(real_win_rec.device_certificate_pem.data()),
+            static_cast<DWORD>(real_win_rec.device_certificate_pem.size()),
+            CRYPT_STRING_BASE64HEADER,
+            nullptr,
+            &dev_cert_der_len,
+            nullptr,
+            nullptr);
+        std::vector<uint8_t> dev_cert_der(dev_cert_der_len);
+        ASSERT_TRUE(
+            CryptStringToBinaryA(
+                reinterpret_cast<LPCSTR>(real_win_rec.device_certificate_pem.data()),
+                static_cast<DWORD>(real_win_rec.device_certificate_pem.size()),
+                CRYPT_STRING_BASE64HEADER,
+                dev_cert_der.data(),
+                &dev_cert_der_len,
+                nullptr,
+                nullptr) != FALSE,
+            "Failed to decode DeviceCertificate PEM in test");
+
+        PCCERT_CONTEXT srv_cert = CertCreateCertificateContext(
+            X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
+            dev_cert_der.data(),
+            dev_cert_der_len);
+        ASSERT_TRUE(srv_cert != nullptr, "CertCreateCertificateContext(DeviceCertificate) failed");
+
+        wchar_t srv_cname[64] = {0};
+        std::swprintf(srv_cname, std::size(srv_cname), L"tjcap_srv_test_%lu", static_cast<unsigned long>(GetCurrentProcessId()));
+        NCRYPT_PROV_HANDLE srv_prov = 0;
+        NCRYPT_KEY_HANDLE srv_nkey = 0;
+        ASSERT_TRUE(NCryptOpenStorageProvider(&srv_prov, MS_KEY_STORAGE_PROVIDER, 0) == ERROR_SUCCESS,
+                    "NCryptOpenStorageProvider failed for server test");
+        NCryptBuffer sname_buf{
+            static_cast<ULONG>((std::wcslen(srv_cname) + 1U) * sizeof(wchar_t)),
+            NCRYPTBUFFER_PKCS_KEY_NAME,
+            srv_cname};
+        NCryptBufferDesc sparam{NCRYPTBUFFER_VERSION, 1, &sname_buf};
+        ASSERT_TRUE(
+            NCryptImportKey(
+                srv_prov,
+                0,
+                BCRYPT_RSAFULLPRIVATE_BLOB,
+                &sparam,
+                &srv_nkey,
+                dev_blob.data(),
+                static_cast<ULONG>(dev_blob.size()),
+                NCRYPT_SILENT_FLAG | NCRYPT_OVERWRITE_KEY_FLAG) == ERROR_SUCCESS,
+            "NCryptImportKey(BCRYPT_RSAFULLPRIVATE_BLOB) failed for server test");
+
+        CRYPT_KEY_PROV_INFO skpi{};
+        skpi.pwszContainerName = srv_cname;
+        skpi.pwszProvName = const_cast<LPWSTR>(MS_KEY_STORAGE_PROVIDER);
+        skpi.dwProvType = 0;
+        skpi.dwKeySpec = AT_KEYEXCHANGE;
+        ASSERT_TRUE(CertSetCertificateContextProperty(srv_cert, CERT_KEY_PROV_INFO_PROP_ID, 0, &skpi) != FALSE,
+                    "CertSetCertificateContextProperty failed for server test");
+
+        SCHANNEL_CRED srv_sc{};
+        srv_sc.dwVersion = SCHANNEL_CRED_VERSION;
+        srv_sc.cCreds = 1;
+        srv_sc.paCred = &srv_cert;
+        srv_sc.grbitEnabledProtocols = SP_PROT_TLS1_2_SERVER;
+        srv_sc.dwFlags = SCH_CRED_NO_SYSTEM_MAPPER | SCH_USE_STRONG_CRYPTO;
+
+        CredHandle srv_cred{};
+        TimeStamp srv_exp{};
+        ASSERT_TRUE(
+            AcquireCredentialsHandleW(
+                nullptr,
+                const_cast<SEC_WCHAR*>(UNISP_NAME_W),
+                SECPKG_CRED_INBOUND,
+                nullptr,
+                &srv_sc,
+                nullptr,
+                nullptr,
+                &srv_cred,
+                &srv_exp) == SEC_E_OK,
+            "Server AcquireCredentialsHandleW failed");
+
+        CtxtHandle srv_ctx{};
+        bool srv_has_ctx = false;
+        bool srv_handshake_done = false;
+        bool srv_verified_client_cert = false;
+        bool srv_got_stop_session = false;
+        std::vector<uint8_t> srv_tls_in;
+        std::vector<uint8_t> srv_plain_in;
+        std::deque<std::vector<uint8_t>> tls_dev_to_host;
+        uint16_t tls_mux_tx_seq = 0;
+        uint16_t tls_mux_rx_seq = 0;
+        uint32_t tls_dev_seq = 9000U;
+
+        auto push_tls_mux_tcp = [&](uint16_t sport, uint16_t dport, uint32_t ack, uint8_t flags,
+                                    const std::vector<uint8_t>& pl) {
+            std::vector<uint8_t> pkt(16U + 20U + pl.size(), 0);
+            uint32_t tot = static_cast<uint32_t>(pkt.size());
+            pkt[3] = 6U;
+            pkt[4] = static_cast<uint8_t>((tot >> 24) & 0xFFU);
+            pkt[5] = static_cast<uint8_t>((tot >> 16) & 0xFFU);
+            pkt[6] = static_cast<uint8_t>((tot >> 8) & 0xFFU);
+            pkt[7] = static_cast<uint8_t>(tot & 0xFFU);
+            pkt[8] = 0xFA; pkt[9] = 0xCE; pkt[10] = 0xFA; pkt[11] = 0xCE;
+            pkt[12] = static_cast<uint8_t>((tls_mux_tx_seq >> 8) & 0xFFU);
+            pkt[13] = static_cast<uint8_t>(tls_mux_tx_seq & 0xFFU);
+            pkt[14] = static_cast<uint8_t>((tls_mux_rx_seq >> 8) & 0xFFU);
+            pkt[15] = static_cast<uint8_t>(tls_mux_rx_seq & 0xFFU);
+            ++tls_mux_tx_seq;
+
+            uint8_t* th = pkt.data() + 16U;
+            th[0] = static_cast<uint8_t>((sport >> 8) & 0xFFU);
+            th[1] = static_cast<uint8_t>(sport & 0xFFU);
+            th[2] = static_cast<uint8_t>((dport >> 8) & 0xFFU);
+            th[3] = static_cast<uint8_t>(dport & 0xFFU);
+            th[4] = static_cast<uint8_t>((tls_dev_seq >> 24) & 0xFFU);
+            th[5] = static_cast<uint8_t>((tls_dev_seq >> 16) & 0xFFU);
+            th[6] = static_cast<uint8_t>((tls_dev_seq >> 8) & 0xFFU);
+            th[7] = static_cast<uint8_t>(tls_dev_seq & 0xFFU);
+            th[8] = static_cast<uint8_t>((ack >> 24) & 0xFFU);
+            th[9] = static_cast<uint8_t>((ack >> 16) & 0xFFU);
+            th[10] = static_cast<uint8_t>((ack >> 8) & 0xFFU);
+            th[11] = static_cast<uint8_t>(ack & 0xFFU);
+            th[12] = (5U << 4);
+            th[13] = flags;
+            th[14] = 0x02; th[15] = 0x00;
+            if (!pl.empty()) {
+                std::memcpy(th + 20U, pl.data(), pl.size());
+                tls_dev_seq += static_cast<uint32_t>(pl.size());
+            }
+            if ((flags & 0x02U) != 0) tls_dev_seq += 1U;
+            tls_dev_to_host.push_back(std::move(pkt));
+        };
+
+        UsbmuxRawIoCallbacks tls_io;
+        tls_io.bulk_write = [&](std::span<const uint8_t> pkt) -> bool {
+            uint32_t proto = (static_cast<uint32_t>(pkt[0]) << 24) | (static_cast<uint32_t>(pkt[1]) << 16) |
+                             (static_cast<uint32_t>(pkt[2]) << 8) | static_cast<uint32_t>(pkt[3]);
+            if (proto == 0U) {
+                std::vector<uint8_t> vp(20, 0);
+                vp[7] = 20U; vp[11] = 2U;
+                tls_dev_to_host.push_back(std::move(vp));
+                return true;
+            }
+            if (proto == 2U) return true;
+            if (proto == 6U && pkt.size() >= 36U) {
+                tls_mux_rx_seq = static_cast<uint16_t>((static_cast<uint16_t>(pkt[12]) << 8) | pkt[13]);
+                const uint8_t* th = pkt.data() + 16U;
+                uint16_t hsport = static_cast<uint16_t>((static_cast<uint16_t>(th[0]) << 8) | th[1]);
+                uint16_t hdport = static_cast<uint16_t>((static_cast<uint16_t>(th[2]) << 8) | th[3]);
+                uint32_t hseq = (static_cast<uint32_t>(th[4]) << 24) | (static_cast<uint32_t>(th[5]) << 16) |
+                                (static_cast<uint32_t>(th[6]) << 8) | static_cast<uint32_t>(th[7]);
+                uint8_t flags = th[13];
+                size_t pl_len = pkt.size() - 36U;
+                if ((flags & 0x04U) != 0) return true;
+                if ((flags & 0x02U) != 0) {
+                    push_tls_mux_tcp(hdport, hsport, hseq + 1U, 0x12U, {});
+                    return true;
+                }
+                if (pl_len > 0) {
+                    if (flags != 0x10U) {
+                        // Enforce Apple usbmux TH_ACK-only rule on TLS segments too!
+                        push_tls_mux_tcp(hdport, hsport, hseq, 0x04U, {});
+                        return true;
+                    }
+                    srv_tls_in.insert(srv_tls_in.end(), th + 20U, th + 20U + pl_len);
+                    uint32_t ack_num = hseq + static_cast<uint32_t>(pl_len);
+
+                    while (!srv_tls_in.empty()) {
+                        if (!srv_handshake_done) {
+                            SecBuffer in_b[2]{};
+                            in_b[0].BufferType = SECBUFFER_TOKEN;
+                            in_b[0].cbBuffer = static_cast<ULONG>(srv_tls_in.size());
+                            in_b[0].pvBuffer = srv_tls_in.data();
+                            in_b[1].BufferType = SECBUFFER_EMPTY;
+                            SecBufferDesc in_d{SECBUFFER_VERSION, 2, in_b};
+
+                            SecBuffer out_b{0, SECBUFFER_TOKEN, nullptr};
+                            SecBufferDesc out_d{SECBUFFER_VERSION, 1, &out_b};
+                            ULONG sattrs = 0;
+
+                            SECURITY_STATUS ass = AcceptSecurityContext(
+                                &srv_cred,
+                                srv_has_ctx ? &srv_ctx : nullptr,
+                                &in_d,
+                                ASC_REQ_MUTUAL_AUTH | ASC_REQ_CONFIDENTIALITY | ASC_REQ_STREAM | ASC_REQ_ALLOCATE_MEMORY,
+                                0,
+                                srv_has_ctx ? nullptr : &srv_ctx,
+                                &out_d,
+                                &sattrs,
+                                &srv_exp);
+                            if (ass == SEC_E_INCOMPLETE_MESSAGE) {
+                                if (out_b.pvBuffer) FreeContextBuffer(out_b.pvBuffer);
+                                push_tls_mux_tcp(hdport, hsport, ack_num, 0x10U, {});
+                                break;
+                            }
+                            srv_has_ctx = true;
+                            size_t extra = (in_b[1].BufferType == SECBUFFER_EXTRA) ? in_b[1].cbBuffer : 0U;
+                            size_t cons = (extra < srv_tls_in.size()) ? (srv_tls_in.size() - extra) : srv_tls_in.size();
+                            srv_tls_in.erase(srv_tls_in.begin(), srv_tls_in.begin() + static_cast<ptrdiff_t>(cons));
+
+                            std::vector<uint8_t> reply_tok;
+                            if (out_b.pvBuffer) {
+                                if (out_b.cbBuffer > 0) {
+                                    const auto* p = static_cast<const uint8_t*>(out_b.pvBuffer);
+                                    reply_tok.assign(p, p + out_b.cbBuffer);
+                                }
+                                FreeContextBuffer(out_b.pvBuffer);
+                            }
+                            push_tls_mux_tcp(hdport, hsport, ack_num, 0x10U, reply_tok);
+
+                            if (ass == SEC_E_OK) {
+                                srv_handshake_done = true;
+                                PCCERT_CONTEXT peer_cert = nullptr;
+                                if (QueryContextAttributesW(&srv_ctx, SECPKG_ATTR_REMOTE_CERT_CONTEXT, &peer_cert) == SEC_E_OK &&
+                                    peer_cert != nullptr) {
+                                    srv_verified_client_cert = true;
+                                    CertFreeCertificateContext(peer_cert);
+                                }
+                            } else if (ass != SEC_I_CONTINUE_NEEDED) {
+                                break;
+                            }
+                        } else {
+                            SecBuffer dec_b[4]{};
+                            dec_b[0].BufferType = SECBUFFER_DATA;
+                            dec_b[0].cbBuffer = static_cast<ULONG>(srv_tls_in.size());
+                            dec_b[0].pvBuffer = srv_tls_in.data();
+                            dec_b[1].BufferType = SECBUFFER_EMPTY;
+                            dec_b[2].BufferType = SECBUFFER_EMPTY;
+                            dec_b[3].BufferType = SECBUFFER_EMPTY;
+                            SecBufferDesc dec_d{SECBUFFER_VERSION, 4, dec_b};
+
+                            SECURITY_STATUS dss = DecryptMessage(&srv_ctx, &dec_d, 0, nullptr);
+                            if (dss == SEC_E_INCOMPLETE_MESSAGE) {
+                                break;
+                            }
+                            size_t extra = 0;
+                            for (int bi = 0; bi < 4; ++bi) {
+                                if (dec_b[bi].BufferType == SECBUFFER_DATA && dec_b[bi].cbBuffer > 0) {
+                                    const auto* dp = static_cast<const uint8_t*>(dec_b[bi].pvBuffer);
+                                    srv_plain_in.insert(srv_plain_in.end(), dp, dp + dec_b[bi].cbBuffer);
+                                } else if (dec_b[bi].BufferType == SECBUFFER_EXTRA) {
+                                    extra = dec_b[bi].cbBuffer;
+                                }
+                            }
+                            size_t cons = (extra < srv_tls_in.size()) ? (srv_tls_in.size() - extra) : srv_tls_in.size();
+                            srv_tls_in.erase(srv_tls_in.begin(), srv_tls_in.begin() + static_cast<ptrdiff_t>(cons));
+                            push_tls_mux_tcp(hdport, hsport, ack_num, 0x10U, {});
+
+                            LockdownPlistDict dec_plist;
+                            while (TryPopLockdownPacket(srv_plain_in, dec_plist, nullptr)) {
+                                LockdownPlistNode dn(dec_plist);
+                                if (dn.GetString("Request") == "StopSession" &&
+                                    dn.GetString("SessionID") == "SESSION-TLS-TEST") {
+                                    srv_got_stop_session = true;
+                                }
+                            }
+                            if (dss != SEC_E_OK) break;
+                        }
+                    }
+                }
+            }
+            return true;
+        };
+        tls_io.bulk_read = [&](uint8_t* buf, size_t max_len, uint32_t) -> int {
+            if (tls_dev_to_host.empty()) return 0;
+            auto f = std::move(tls_dev_to_host.front());
+            tls_dev_to_host.pop_front();
+            size_t n = std::min(max_len, f.size());
+            std::memcpy(buf, f.data(), n);
+            return static_cast<int>(n);
+        };
+
+        {
+            UsbmuxLockdownClient tls_mux_client(tls_io);
+            std::string tls_test_err;
+            ASSERT_TRUE(tls_mux_client.OpenTcpConnection(62078, nullptr, &tls_test_err),
+                        ("TLS test OpenTcpConnection failed: " + tls_test_err).c_str());
+            bool tls_ok = PerformLockdownSessionTlsHandshake(
+                tls_mux_client,
+                real_win_rec,
+                "SESSION-TLS-TEST",
+                nullptr,
+                &tls_test_err);
+            if (srv_has_ctx) DeleteSecurityContext(&srv_ctx);
+            FreeCredentialsHandle(&srv_cred);
+            CertFreeCertificateContext(srv_cert);
+            NCryptDeleteKey(srv_nkey, 0);
+            NCryptFreeObject(srv_prov);
+
+            ASSERT_TRUE(tls_ok, ("PerformLockdownSessionTlsHandshake failed: " + tls_test_err).c_str());
+            ASSERT_TRUE(srv_handshake_done && srv_verified_client_cert && srv_got_stop_session,
+                        "Windows Schannel server must verify client HostCertificate and decrypt StopSession plist");
+        }
+    }
 #endif
 
-    // 3. Simulated iPhone usbmux v2 (0xFEEDFACE) + pseudo-TCP port 62078 + lockdownd interactive Trust flow!
-    // Simulates:
-    //   - MUX_PROTO_VERSION (v2.0) -> expects MUX_PROTO_SETUP (0x07)
-    //   - TCP SYN -> replies SYN+ACK -> receives ACK
-    //   - QueryType -> "com.apple.mobile.lockdown"
-    //   - GetValue(DevicePublicKey) -> first returns PasswordProtected, then returns pub_pem!
-    //   - GetValue(WiFiAddress) -> "aa:bb:cc:dd:ee:ff"
-    //   - SetValue(UntrustedHostBUID) -> ok
-    //   - Pair -> first returns PairingDialogResponsePending, second returns Success + EscrowBag!
-    //   - StartSession -> returns SessionID!
+    // 3. Simulated iPhone/iPad usbmux v2 (0xFEEDFACE / 0xFACEFACE) + USB 2.0 512B fragmentation +
+    //    strict TH_ACK (0x10) enforcement + concatenated mux frames + duplicate TCP retransmission!
     std::deque<std::vector<uint8_t>> dev_to_host_queue;
     uint16_t sim_mux_tx_seq = 0;
     uint16_t sim_mux_rx_seq = 0;
     uint32_t sim_dev_seq = 5000U;
     bool got_v2_setup = false;
+    bool saw_illegal_tcp_push_flag = false;
+    bool got_untrusted_buid_before_pair = false;
+    bool current_buid_set = false;
     int get_pubkey_calls = 0;
     int pair_calls = 0;
-    bool start_session_succeeded = false;
+    int start_session_calls = 0;
     std::vector<uint8_t> sim_rx_plist_buf;
 
-    auto push_mux_v2_pkt = [&](uint32_t proto, const std::vector<uint8_t>& body, bool v1_framing = false) {
+    auto make_mux_v2_pkt = [&](uint32_t proto, const std::vector<uint8_t>& body, bool v1_framing = false) {
         size_t hdr_sz = v1_framing ? 8U : 16U;
         std::vector<uint8_t> p(hdr_sz + body.size(), 0);
         uint32_t tot = static_cast<uint32_t>(p.size());
@@ -1012,7 +1401,8 @@ bool TestStandaloneItunesFreePairingEngine() {
         p[6] = static_cast<uint8_t>((tot >> 8) & 0xFFU);
         p[7] = static_cast<uint8_t>(tot & 0xFFU);
         if (!v1_framing) {
-            p[8] = 0xFE; p[9] = 0xED; p[10] = 0xFA; p[11] = 0xCE;
+            // Device-to-host magic is 0xFACEFACE in Apple USBMUX2!
+            p[8] = 0xFA; p[9] = 0xCE; p[10] = 0xFA; p[11] = 0xCE;
             p[12] = static_cast<uint8_t>((sim_mux_tx_seq >> 8) & 0xFFU);
             p[13] = static_cast<uint8_t>(sim_mux_tx_seq & 0xFFU);
             p[14] = static_cast<uint8_t>((sim_mux_rx_seq >> 8) & 0xFFU);
@@ -1020,20 +1410,20 @@ bool TestStandaloneItunesFreePairingEngine() {
             ++sim_mux_tx_seq;
         }
         std::memcpy(p.data() + hdr_sz, body.data(), body.size());
-        dev_to_host_queue.push_back(std::move(p));
+        return p;
     };
 
-    auto push_sim_tcp = [&](uint16_t sport, uint16_t dport, uint32_t ack, uint8_t flags,
-                            const std::vector<uint8_t>& payload) {
+    auto make_sim_tcp_mux = [&](uint16_t sport, uint16_t dport, uint32_t seq_override, uint32_t ack,
+                                uint8_t flags, const std::vector<uint8_t>& payload, bool advance_seq = true) {
         std::vector<uint8_t> body(20 + payload.size(), 0);
         body[0] = static_cast<uint8_t>((sport >> 8) & 0xFFU);
         body[1] = static_cast<uint8_t>(sport & 0xFFU);
         body[2] = static_cast<uint8_t>((dport >> 8) & 0xFFU);
         body[3] = static_cast<uint8_t>(dport & 0xFFU);
-        body[4] = static_cast<uint8_t>((sim_dev_seq >> 24) & 0xFFU);
-        body[5] = static_cast<uint8_t>((sim_dev_seq >> 16) & 0xFFU);
-        body[6] = static_cast<uint8_t>((sim_dev_seq >> 8) & 0xFFU);
-        body[7] = static_cast<uint8_t>(sim_dev_seq & 0xFFU);
+        body[4] = static_cast<uint8_t>((seq_override >> 24) & 0xFFU);
+        body[5] = static_cast<uint8_t>((seq_override >> 16) & 0xFFU);
+        body[6] = static_cast<uint8_t>((seq_override >> 8) & 0xFFU);
+        body[7] = static_cast<uint8_t>(seq_override & 0xFFU);
         body[8] = static_cast<uint8_t>((ack >> 24) & 0xFFU);
         body[9] = static_cast<uint8_t>((ack >> 16) & 0xFFU);
         body[10] = static_cast<uint8_t>((ack >> 8) & 0xFFU);
@@ -1043,12 +1433,19 @@ bool TestStandaloneItunesFreePairingEngine() {
         body[14] = 0x02; body[15] = 0x00;  // Window
         if (!payload.empty()) {
             std::memcpy(body.data() + 20, payload.data(), payload.size());
-            sim_dev_seq += static_cast<uint32_t>(payload.size());
+            if (advance_seq) {
+                sim_dev_seq += static_cast<uint32_t>(payload.size());
+            }
         }
-        if ((flags & 0x02U) != 0) {
+        if (advance_seq && (flags & 0x02U) != 0) {
             sim_dev_seq += 1U;
         }
-        push_mux_v2_pkt(6U, body, false);
+        return make_mux_v2_pkt(6U, body, false);
+    };
+
+    auto push_sim_tcp = [&](uint16_t sport, uint16_t dport, uint32_t ack, uint8_t flags,
+                            const std::vector<uint8_t>& payload) {
+        dev_to_host_queue.push_back(make_sim_tcp_mux(sport, dport, sim_dev_seq, ack, flags, payload, true));
     };
 
     UsbmuxRawIoCallbacks mock_io;
@@ -1059,10 +1456,9 @@ bool TestStandaloneItunesFreePairingEngine() {
                          (static_cast<uint32_t>(pkt[2]) << 8) |
                          static_cast<uint32_t>(pkt[3]);
         if (proto == 0U) {
-            // Reply with MUX_PROTO_VERSION v2.0 (8-byte v1 framing for initial version packet)
             std::vector<uint8_t> vh(12, 0);
             vh[3] = 2U;  // major = 2
-            push_mux_v2_pkt(0U, vh, true);
+            dev_to_host_queue.push_back(make_mux_v2_pkt(0U, vh, true));
             return true;
         }
         if (pkt.size() < 16U) return false;
@@ -1093,6 +1489,15 @@ bool TestStandaloneItunesFreePairingEngine() {
                 return true;
             }
             if (pl_len > 0) {
+                // REGRESSION GUARD FOR message.txt BUG:
+                // Real iOS/iPadOS usbmuxd immediately tears down (TH_RST) any connected TCP segment
+                // whose flags != TH_ACK (0x10) (e.g. TH_ACK | TH_PUSH = 0x18)!
+                if (flags != 0x10U) {
+                    saw_illegal_tcp_push_flag = true;
+                    push_sim_tcp(host_dport, host_sport, host_seq, 0x04U /* TH_RST */, {});
+                    return true;
+                }
+
                 sim_rx_plist_buf.insert(sim_rx_plist_buf.end(), pl, pl + pl_len);
                 uint32_t ack_num = host_seq + static_cast<uint32_t>(pl_len);
                 LockdownPlistDict req_dict;
@@ -1105,7 +1510,9 @@ bool TestStandaloneItunesFreePairingEngine() {
                         reply["Type"] = LockdownPlistNode("com.apple.mobile.lockdown");
                     } else if (req_type == "GetValue") {
                         std::string k = rnode.GetString("Key");
-                        if (k == "DevicePublicKey") {
+                        if (k == "ProductVersion") {
+                            reply["Value"] = LockdownPlistNode("18.2");
+                        } else if (k == "DevicePublicKey") {
                             if (++get_pubkey_calls == 1) {
                                 reply["Error"] = LockdownPlistNode("PasswordProtected");
                             } else {
@@ -1115,8 +1522,13 @@ bool TestStandaloneItunesFreePairingEngine() {
                             reply["Value"] = LockdownPlistNode("aa:bb:cc:dd:ee:ff");
                         }
                     } else if (req_type == "SetValue") {
-                        // UntrustedHostBUID ok
+                        if (rnode.GetString("Key") == "UntrustedHostBUID") {
+                            current_buid_set = !rnode.GetString("Value").empty();
+                        }
                     } else if (req_type == "Pair") {
+                        if (current_buid_set) {
+                            got_untrusted_buid_before_pair = true;
+                        }
                         if (++pair_calls == 1) {
                             reply["Error"] = LockdownPlistNode("PairingDialogResponsePending");
                         } else {
@@ -1125,9 +1537,41 @@ bool TestStandaloneItunesFreePairingEngine() {
                     } else if (req_type == "StartSession") {
                         reply["SessionID"] = LockdownPlistNode("SESSION-OK-1234");
                         reply["EnableSessionSSL"] = LockdownPlistNode(true);
-                        start_session_succeeded = true;
+                        ++start_session_calls;
                     }
-                    push_sim_tcp(host_dport, host_sport, ack_num, 0x18U /* PSH|ACK */, FrameLockdownPacket(reply));
+
+                    std::vector<uint8_t> framed_reply = FrameLockdownPacket(reply);
+                    if (req_type == "GetValue" && rnode.GetString("Key") == "DevicePublicKey" &&
+                        get_pubkey_calls >= 2) {
+                        // Simulate USB 2.0 High-Speed (wMaxPacketSize = 512) multi-chunk Bulk IN splits (< 16384B)!
+                        std::vector<uint8_t> full_mux =
+                            make_sim_tcp_mux(host_dport, host_sport, sim_dev_seq, ack_num, 0x10U, framed_reply, true);
+                        for (size_t off = 0; off < full_mux.size(); off += 512U) {
+                            size_t clen = std::min<size_t>(512U, full_mux.size() - off);
+                            dev_to_host_queue.emplace_back(full_mux.begin() + static_cast<ptrdiff_t>(off),
+                                                           full_mux.begin() + static_cast<ptrdiff_t>(off + clen));
+                        }
+                    } else if (req_type == "QueryType" && framed_reply.size() > 4U) {
+                        // Simulate TWO concatenated mux packets in a single Bulk IN transfer
+                        // (4-byte length TCP segment + XML body TCP segment) PLUS a duplicate TCP retransmission!
+                        uint32_t first_seq = sim_dev_seq;
+                        std::vector<uint8_t> hdr4(framed_reply.begin(), framed_reply.begin() + 4);
+                        std::vector<uint8_t> xml_rest(framed_reply.begin() + 4, framed_reply.end());
+                        std::vector<uint8_t> mux1 =
+                            make_sim_tcp_mux(host_dport, host_sport, sim_dev_seq, ack_num, 0x10U, hdr4, true);
+                        std::vector<uint8_t> mux1_dup =
+                            make_sim_tcp_mux(host_dport, host_sport, first_seq, ack_num, 0x10U, hdr4, false);
+                        std::vector<uint8_t> mux2 =
+                            make_sim_tcp_mux(host_dport, host_sport, sim_dev_seq, ack_num, 0x10U, xml_rest, true);
+
+                        std::vector<uint8_t> coalesced;
+                        coalesced.insert(coalesced.end(), mux1.begin(), mux1.end());
+                        coalesced.insert(coalesced.end(), mux1_dup.begin(), mux1_dup.end());
+                        coalesced.insert(coalesced.end(), mux2.begin(), mux2.end());
+                        dev_to_host_queue.push_back(std::move(coalesced));
+                    } else {
+                        push_sim_tcp(host_dport, host_sport, ack_num, 0x10U, framed_reply);
+                    }
                 }
             }
         }
@@ -1143,8 +1587,9 @@ bool TestStandaloneItunesFreePairingEngine() {
         return static_cast<int>(n);
     };
 
-    std::string test_udid = "00008130-UNITTESTPAIR9999";
-    DeleteCachedPairRecordForUdid(test_udid);
+    // Pass 24-hex unhyphenated USB serial to verify end-to-end canonical UDID caching!
+    std::string raw_usb_serial = "00008130ABCDEF0123456789";
+    DeleteCachedPairRecordForUdid(raw_usb_serial);
 
     UsbmuxLockdownClient mux_client(mock_io);
     std::string mux_err;
@@ -1171,10 +1616,13 @@ bool TestStandaloneItunesFreePairingEngine() {
             return false;
         }
         auto pem = WrapDerAsPem(cder, "CERTIFICATE");
+        auto dummy_priv = WrapDerAsPem(std::vector<uint8_t>{0x30, 0x02, 0x02, 0x00}, "PRIVATE KEY");
         out_rec.system_buid = std::string(buid);
         out_rec.host_id = std::string(hid);
         out_rec.root_certificate_pem = pem;
+        out_rec.root_private_key_pem = dummy_priv;
         out_rec.host_certificate_pem = pem;
+        out_rec.host_private_key_pem = dummy_priv;
         out_rec.device_certificate_pem = pem;
         return true;
     };
@@ -1182,27 +1630,62 @@ bool TestStandaloneItunesFreePairingEngine() {
     std::vector<std::string> pair_logs;
     StandalonePairOutcome outcome = RunLockdownTrustHandshake(
         mux_client,
-        test_udid,
+        raw_usb_serial,
         nullptr,
         [&](std::string_view m) { pair_logs.emplace_back(m); },
         &mux_err,
         synth_cert_gen);
 
+    ASSERT_TRUE(!saw_illegal_tcp_push_flag,
+                "UsbmuxLockdownClient MUST send TH_ACK (0x10) only without TH_PUSH (0x08)");
     ASSERT_TRUE(outcome == StandalonePairOutcome::PairedAndVerified,
                 ("RunLockdownTrustHandshake failed: " + mux_err).c_str());
-    ASSERT_TRUE(get_pubkey_calls == 2 && pair_calls == 2 && start_session_succeeded,
-                "Expected unlock retry + Trust prompt retry + StartSession verification");
-    ASSERT_TRUE(LoadCachedPairRecordForUdid(test_udid).has_value(),
-                "PairRecord should be persisted for subsequent fast-path StartSession");
+    ASSERT_TRUE(got_untrusted_buid_before_pair && get_pubkey_calls == 2 && pair_calls == 2 &&
+                    start_session_calls == 1,
+                "Expected UntrustedHostBUID + unlock retry + Trust prompt retry + StartSession verification");
+    ASSERT_TRUE(LoadCachedPairRecordForUdid("00008130-ABCDEF0123456789").has_value(),
+                "PairRecord should be persisted under canonical hyphenated UDID");
 
-    // Second run on the same UDID must hit the fast-path StartSession without calling Pair again!
+    // Second run on the same UDID must hit the fast-path StartSession (+ TLS callback) without calling Pair again!
     int prev_pair_calls = pair_calls;
+    bool fast_tls_invoked = false;
     StandalonePairOutcome fast_outcome = RunLockdownTrustHandshake(
-        mux_client, test_udid, nullptr, nullptr, &mux_err, synth_cert_gen);
-    ASSERT_TRUE(fast_outcome == StandalonePairOutcome::PairedAndVerified && pair_calls == prev_pair_calls,
-                "Cached PairRecord must verify via fast-path StartSession without re-prompting Trust");
+        mux_client,
+        raw_usb_serial,
+        nullptr,
+        nullptr,
+        &mux_err,
+        synth_cert_gen,
+        [&](UsbmuxLockdownClient&, const IosPairRecord&, std::string_view sid, const std::atomic<bool>*, std::string*) {
+            fast_tls_invoked = (sid == "SESSION-OK-1234");
+            return fast_tls_invoked;
+        });
+    ASSERT_TRUE(fast_outcome == StandalonePairOutcome::PairedAndVerified &&
+                    fast_tls_invoked && pair_calls == prev_pair_calls,
+                "Cached PairRecord must verify via fast-path StartSession + TLS without re-prompting Trust");
 
-    DeleteCachedPairRecordForUdid(test_udid);
+    // Third run: simulate device revoking trust during TLS handshake (LOCKDOWN_E_SSL_ERROR) -> must delete stale
+    // record, re-pair automatically, and succeed!
+    int tls_attempt_idx = 0;
+    StandalonePairOutcome recovery_outcome = RunLockdownTrustHandshake(
+        mux_client,
+        raw_usb_serial,
+        nullptr,
+        nullptr,
+        &mux_err,
+        synth_cert_gen,
+        [&](UsbmuxLockdownClient&, const IosPairRecord&, std::string_view, const std::atomic<bool>*, std::string* err) {
+            if (++tls_attempt_idx == 1) {
+                if (err) *err = "simulated revoked cert";
+                return false;
+            }
+            return true;
+        });
+    ASSERT_TRUE(recovery_outcome == StandalonePairOutcome::PairedAndVerified &&
+                    tls_attempt_idx == 2 && pair_calls == prev_pair_calls + 1,
+                "Rejected cached TLS session must auto-delete stale PairRecord and complete fresh Pair");
+
+    DeleteCachedPairRecordForUdid(raw_usb_serial);
 
     // 4. Verify 36-char HostID/SystemBUID UUID redaction while preserving DirectShow CLSID
     std::string uuid_sample =
@@ -1438,6 +1921,228 @@ bool TestAndroidProtocolAdbAoaAndSafety() {
     return true;
 }
 
+bool TestPipelineStageTraceAndPinpoint() {
+    // 1. Empty log -> no session
+    PipelineTraceAnalysis empty_tr = AnalyzeLogIntoPipelineTrace("[就緒] TJCap 已啟動。\n");
+    ASSERT_TRUE(!empty_tr.has_session && empty_tr.failed_stage == 0 && empty_tr.waiting_stage == 0,
+                "Log without wired capture session should report has_session=false");
+    std::string empty_rpt = FormatPipelineTraceReport(empty_tr, AppLanguage::ZhTW);
+    ASSERT_TRUE(empty_rpt.find("尚未發起有線擷取") != std::string::npos,
+                "Empty session report should explain to start capture first");
+
+    // 2. Re-enumeration timeout at S05 followed by a second retry attempt that stalls at S01
+    std::string log_sample;
+    log_sample += "[啟動] 有線擷取（解析度：原生比例）\n";
+    log_sample += FormatHostStageLine(1, StageTraceState::Passed, "libusb0 slot=\\\\.\\libusb0-0001 VID=05AC PID=12AB") + "\n";
+    log_sample += FormatHostStageLine(2, StageTraceState::Passed, "bNumConfigurations=4 live_cfgs=4") + "\n";
+    log_sample += FormatHostStageLine(3, StageTraceState::Passed, "USBMux v2 TCP:62078 connected") + "\n";
+    log_sample += FormatHostStageLine(4, StageTraceState::Passed, "Model=iPad11,6, iOS=17.5, TLS1.2-OK") + "\n";
+    log_sample += FormatHostStageLine(5, StageTraceState::Waiting, "0x52 sent rc=0; waiting Config #5") + "\n";
+    log_sample += FormatHostStageLine(5, StageTraceState::Failed, "Timed out after 60 polls (saw_detach=0)") + "\n";
+    // Host retries OpenAndClaim from S01
+    log_sample += FormatHostStageLine(1, StageTraceState::Failed, "No Apple USB device found (busses=1)") + "\n";
+
+    PipelineTraceAnalysis tr = AnalyzeLogIntoPipelineTrace(log_sample);
+    ASSERT_TRUE(tr.has_session, "Trace must mark has_session=true");
+    ASSERT_TRUE(tr.attempt_count == 2, "Trace must count 2 attempts after S01 retry");
+    ASSERT_TRUE(tr.prior_failed_stage == 5 && tr.prior_furthest_stage == 5,
+                "Prior attempt failure at S05 must be preserved across host retry");
+    ASSERT_TRUE(tr.prior_fail_detail_utf8.find("saw_detach=0") != std::string::npos,
+                "Prior attempt S05 failure detail must be preserved");
+    ASSERT_TRUE(tr.failed_stage == 1, "Latest attempt failed at S01");
+    std::string rpt_zh = FormatPipelineTraceReport(tr, AppLanguage::ZhTW);
+    ASSERT_TRUE(rpt_zh.find("明確故障環節定位：S01") != std::string::npos &&
+                    rpt_zh.find("上一次嘗試故障於：S05") != std::string::npos &&
+                    rpt_zh.find("saw_detach=0") != std::string::npos,
+                "ZhTW report must highlight both latest S01 failure and prior S05 failure");
+
+    // 3. New capture session resets previous session completely and verifies all 12 stages PASS
+    std::string log_full = log_sample;
+    log_full += "[Start] Wired capture (Resolution: Native)\n";
+    for (uint8_t st = 1; st <= 11; ++st) {
+        log_full += FormatHostStageLine(st, StageTraceState::Passed, "ok") + "\n";
+    }
+    log_full += FormatHostStageLine(12, StageTraceState::Waiting, "[QT] First FEED video sample arrived") + "\n";
+    PipelineTraceAnalysis wait_tr = AnalyzeLogIntoPipelineTrace(log_full);
+    ASSERT_TRUE(wait_tr.attempt_count == 1 && wait_tr.prior_failed_stage == 0 &&
+                    wait_tr.failed_stage == 0 && wait_tr.waiting_stage == 12 &&
+                    wait_tr.last_passed_stage == 11,
+                "Fresh session must reset prior failure and identify S12 WAIT");
+    std::string wait_rpt_en = FormatPipelineTraceReport(wait_tr, AppLanguage::EnUS);
+    ASSERT_TRUE(wait_rpt_en.find("CURRENT STALLED / WAITING STAGE: S12") != std::string::npos,
+                "EnUS report must pinpoint S12 waiting stage");
+
+    log_full += FormatHostStageLine(12, StageTraceState::Passed, "First NV12 frame decoded (1920x1080, D3D11-HW)") + "\n";
+    PipelineTraceAnalysis ok_tr = AnalyzeLogIntoPipelineTrace(log_full);
+    ASSERT_TRUE(ok_tr.failed_stage == 0 && ok_tr.waiting_stage == 0 && ok_tr.last_passed_stage == 12,
+                "All 12 stages passed must clear waiting_stage and set last_passed_stage=12");
+    std::string ok_rpt = FormatPipelineTraceReport(ok_tr, AppLanguage::ZhTW);
+    ASSERT_TRUE(ok_rpt.find("全部 12 階段皆已通過") != std::string::npos,
+                "All-pass report must confirm all 12 stages passed");
+
+    return true;
+}
+
+bool TestBatch1SmoothnessOptimizations() {
+    // 1. Single-pass ConvertAvccToAnnexB(..., only_prepend_on_idr=true)
+    AvcDecoderConfig avc;
+    avc.nal_length_size = 4;
+    avc.sps_list.push_back({0x67, 0x42, 0x00, 0x1E});
+    avc.pps_list.push_back({0x68, 0xCE, 0x38, 0x80});
+
+    std::vector<uint8_t> p_slice = {0x00, 0x00, 0x00, 0x04, 0x41, 0x11, 0x22, 0x33};  // NAL type 1 (non-IDR)
+    bool is_idr_p = true;
+    auto annex_p = CoreMediaCodec::ConvertAvccToAnnexB(p_slice, 4, &avc, &is_idr_p, true);
+    ASSERT_TRUE(!is_idr_p && annex_p.size() == 8 && annex_p[4] == 0x41,
+                "only_prepend_on_idr=true must NOT prepend SPS/PPS onto non-IDR P-frames");
+
+    std::vector<uint8_t> idr_slice = {0x00, 0x00, 0x00, 0x04, 0x65, 0xAA, 0xBB, 0xCC};  // NAL type 5 (IDR)
+    bool is_idr_i = false;
+    auto annex_i = CoreMediaCodec::ConvertAvccToAnnexB(idr_slice, 4, &avc, &is_idr_i, true);
+    ASSERT_TRUE(is_idr_i && annex_i.size() == (8 + 8 + 8) && annex_i[4] == 0x67 &&
+                    annex_i[12] == 0x68 && annex_i[20] == 0x65,
+                "only_prepend_on_idr=true MUST prepend SPS+PPS onto IDR keyframes in a single pass");
+
+    // 2. Verify FEED sends NEED before invoking on_video_ AND sliding-window rx_buffer handles >100KB multi-packet streams
+    std::vector<std::string> event_order;
+    int need_count = 0;
+    int video_count = 0;
+
+    QtSessionConfig qcfg;
+    QtStreamSession session(
+        qcfg,
+        [&](std::span<const uint8_t> pkt) {
+            if (pkt.size() >= 20 && CoreMediaCodec::ReadU32LE(pkt, 4) == magic::kAsyn &&
+                CoreMediaCodec::ReadU32LE(pkt, 16) == magic::kNeed) {
+                ++need_count;
+                event_order.push_back("NEED");
+            }
+            return true;
+        },
+        [&](const EncodedVideoPacket&) {
+            ++video_count;
+            event_order.push_back("VIDEO");
+        },
+        {});
+
+    // Complete CVRP to arm device_video_clock_ref_ (emits initial NEED #1)
+    std::vector<uint8_t> cvrp;
+    CoreMediaCodec::WriteU32LE(cvrp, 36U);
+    CoreMediaCodec::WriteU32LE(cvrp, magic::kSync);
+    CoreMediaCodec::WriteU64LE(cvrp, magic::kEmptyCFType);
+    CoreMediaCodec::WriteU32LE(cvrp, magic::kCvrp);
+    CoreMediaCodec::WriteU64LE(cvrp, 0x01135659D0ULL);
+    CoreMediaCodec::WriteU64LE(cvrp, 0x0113538DA0ULL);
+    ASSERT_TRUE(session.FeedUsbBytes(cvrp), "CVRP feed failed");
+    ASSERT_TRUE(need_count == 1, "CVRP must send initial NEED");
+    event_order.clear();
+
+    // Build 12 FEED packets (~12KB each -> >144KB total) to exercise rx_read_offset_ compaction (>64KB)
+    auto make_feed = [](uint8_t nal_hdr, size_t payload_sz) {
+        std::vector<uint8_t> avcc(4 + payload_sz, 0x55);
+        uint32_t nlen = static_cast<uint32_t>(payload_sz);
+        avcc[0] = static_cast<uint8_t>((nlen >> 24) & 0xFFU);
+        avcc[1] = static_cast<uint8_t>((nlen >> 16) & 0xFFU);
+        avcc[2] = static_cast<uint8_t>((nlen >> 8) & 0xFFU);
+        avcc[3] = static_cast<uint8_t>(nlen & 0xFFU);
+        avcc[4] = nal_hdr;
+
+        std::vector<uint8_t> sdat;
+        CoreMediaCodec::WriteU32LE(sdat, static_cast<uint32_t>(8 + avcc.size()));
+        CoreMediaCodec::WriteU32LE(sdat, magic::kSdat);
+        sdat.insert(sdat.end(), avcc.begin(), avcc.end());
+
+        std::vector<uint8_t> sbuf;
+        CoreMediaCodec::WriteU32LE(sbuf, static_cast<uint32_t>(8 + sdat.size()));
+        CoreMediaCodec::WriteU32LE(sbuf, magic::kSbuf);
+        sbuf.insert(sbuf.end(), sdat.begin(), sdat.end());
+
+        std::vector<uint8_t> feed;
+        CoreMediaCodec::WriteU32LE(feed, static_cast<uint32_t>(20 + sbuf.size()));
+        CoreMediaCodec::WriteU32LE(feed, magic::kAsyn);
+        CoreMediaCodec::WriteU64LE(feed, 0x11223344ULL);
+        CoreMediaCodec::WriteU32LE(feed, magic::kFeed);
+        feed.insert(feed.end(), sbuf.begin(), sbuf.end());
+        return feed;
+    };
+
+    std::vector<uint8_t> big_stream;
+    for (int i = 0; i < 12; ++i) {
+        auto f = make_feed(i == 0 ? 0x65U : 0x41U, 12000U);
+        big_stream.insert(big_stream.end(), f.begin(), f.end());
+    }
+    // Feed in awkward 4093-byte unaligned chunks so sliding-window offset stays non-zero across many calls
+    for (size_t off = 0; off < big_stream.size(); off += 4093U) {
+        size_t clen = std::min<size_t>(4093U, big_stream.size() - off);
+        ASSERT_TRUE(session.FeedUsbBytes(std::span<const uint8_t>(big_stream.data() + off, clen)),
+                    "Sliding-window multi-chunk FEED failed");
+    }
+    ASSERT_TRUE(video_count == 12 && need_count == 13,
+                "Expected strict 1:1 NEED per FEED across 12 frames (1 initial + 12)");
+    ASSERT_TRUE(event_order.size() == 24 && event_order[0] == "NEED" && event_order[1] == "VIDEO" &&
+                    event_order[2] == "NEED" && event_order[3] == "VIDEO",
+                "NEED must be transmitted BEFORE synchronous video decode callback to overlap USB RX and decode");
+
+    // 3. Zero-intermediate-copy VisitLatestNV12Frame + static-screen skip_if_unchanged behavior
+    const std::string shm_name = "IosUsbVcamTestBatch1_" + std::to_string(MonotonicMillisNow());
+    SharedCaptureProducer prod;
+    SharedCaptureConsumer cons;
+    ASSERT_TRUE(prod.Open(shm_name) && cons.Open(shm_name), "Failed opening test SHM for VisitLatestNV12Frame");
+
+    uint64_t last_seq = 0;
+    int visit_calls = 0;
+    auto st0 = cons.VisitLatestNV12Frame(
+        last_seq, true, [&](const uint8_t*, uint32_t, uint32_t, uint64_t, uint64_t) { ++visit_calls; });
+    ASSERT_TRUE(st0 == SharedCaptureConsumer::VideoReadStatus::NoLiveProducer && visit_calls == 0,
+                "Before any published frame, VisitLatestNV12Frame must return NoLiveProducer");
+
+    std::vector<uint8_t> f1(320U * 180U * 3U / 2U, 0x42U);
+    prod.PublishNV12Frame(f1.data(), 320U, 180U, 1000ULL);
+    uint8_t seen_byte = 0;
+    uint32_t seen_w = 0, seen_h = 0;
+    auto st1 = cons.VisitLatestNV12Frame(
+        last_seq, true, [&](const uint8_t* ptr, uint32_t w, uint32_t h, uint64_t, uint64_t) {
+            ++visit_calls;
+            seen_byte = ptr[0];
+            seen_w = w;
+            seen_h = h;
+        });
+    ASSERT_TRUE(st1 == SharedCaptureConsumer::VideoReadStatus::NewFrame && visit_calls == 1 &&
+                    seen_byte == 0x42U && seen_w == 320U && seen_h == 180U && last_seq == 1ULL,
+                "First frame must invoke callback directly with mapped SHM pixels");
+
+    // Static screen with skip_if_unchanged=true -> callback skipped (cache hit!)
+    auto st2 = cons.VisitLatestNV12Frame(
+        last_seq, true, [&](const uint8_t*, uint32_t, uint32_t, uint64_t, uint64_t) { ++visit_calls; });
+    ASSERT_TRUE(st2 == SharedCaptureConsumer::VideoReadStatus::Unchanged && visit_calls == 1,
+                "Unchanged frame with skip_if_unchanged=true must return Unchanged without invoking callback");
+
+    // Static screen with skip_if_unchanged=false -> 1:1 NV12 fast path still reads directly once
+    auto st3 = cons.VisitLatestNV12Frame(
+        last_seq, false, [&](const uint8_t* ptr, uint32_t, uint32_t, uint64_t, uint64_t) {
+            ++visit_calls;
+            seen_byte = ptr[0];
+        });
+    ASSERT_TRUE(st3 == SharedCaptureConsumer::VideoReadStatus::NewFrame && visit_calls == 2 && seen_byte == 0x42U,
+                "skip_if_unchanged=false must still deliver mapped frame for 1:1 NV12 zero-cache path");
+
+    // Publish frame #2 -> must wake cache and deliver updated bytes
+    std::vector<uint8_t> f2(320U * 180U * 3U / 2U, 0x99U);
+    prod.PublishNV12Frame(f2.data(), 320U, 180U, 2000ULL);
+    auto st4 = cons.VisitLatestNV12Frame(
+        last_seq, true, [&](const uint8_t* ptr, uint32_t, uint32_t, uint64_t, uint64_t) {
+            ++visit_calls;
+            seen_byte = ptr[0];
+        });
+    ASSERT_TRUE(st4 == SharedCaptureConsumer::VideoReadStatus::NewFrame && visit_calls == 3 &&
+                    seen_byte == 0x99U && last_seq == 2ULL,
+                "New published frame must invalidate static cache and deliver updated pixels");
+
+    cons.Close();
+    prod.Close();
+    return true;
+}
+
 }  // namespace
 
 int main() {
@@ -1468,6 +2173,10 @@ int main() {
     std::cout << "  [PASS] TestStandaloneItunesFreePairingEngine\n";
     if (!TestAndroidProtocolAdbAoaAndSafety()) return EXIT_FAILURE;
     std::cout << "  [PASS] TestAndroidProtocolAdbAoaAndSafety\n";
+    if (!TestPipelineStageTraceAndPinpoint()) return EXIT_FAILURE;
+    std::cout << "  [PASS] TestPipelineStageTraceAndPinpoint\n";
+    if (!TestBatch1SmoothnessOptimizations()) return EXIT_FAILURE;
+    std::cout << "  [PASS] TestBatch1SmoothnessOptimizations\n";
     std::cout << "[TJCap] All tests passed successfully!\n";
     return EXIT_SUCCESS;
 }

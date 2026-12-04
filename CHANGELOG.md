@@ -21,6 +21,55 @@
 
 ---
 
+## [v2.2.6] - 2026-12-03
+
+### Performance & Smoothness
+- **解除 GUI 每 2 秒定期微卡頓**：將 `ProbeSystemHealth`（`SetupDi` USB 裝置樹、SCM 服務與檔案檢查）與待機 USB 速率偵測改至背景執行緒非同步執行（`StartAsyncHealthProbe` + `kWmHealthProbeDone`），並在擷取進行中停用 2 秒週期性掃描，徹底消除預覽與獨立監視器的定期頓挫；啟動擷取前自動等待背景探測結束，確保零 USB 競爭。
+- **降低串流延遲（`FEED` 先送 `NEED` 再解碼）**：收到完整 `FEED` 封包後，在維持嚴格 1:1 協定流控前提下先送出下一幀 `NEED` 再進入 H.264 解碼，讓 iOS 端傳輸與 PC 端解碼重疊並行。
+- **消除 IDR 關鍵影格重複轉換與 `rx_buffer_` 頻繁搬移**：`CoreMediaCodec::ConvertAvccToAnnexB` 支援單趟條件式補齊 `SPS/PPS`（`only_prepend_on_idr`），省掉 IDR 關鍵影格 50% 的記憶體分配與拷貝；`QtStreamSession::FeedUsbBytes` 改為 `rx_read_offset_` 滑動視窗緩衝，避免每個 USB 分片觸發線性 `memmove`。
+- **DirectShow 虛擬擷取卡免雙重拷貝 + 靜止畫面快取 + 防撕裂校驗**：`SharedCaptureConsumer` 新增零中轉拷貝介面 `VisitLatestNV12Frame`（內含前後 `frame_seq` Seqlock 一致性重試），OBS 1:1 `NV12` 模式改為單次 `memcpy` 直寫樣本緩衝並移除每路來源約 14.7 MB 中轉記憶體；需要縮放或 YUY2/RGB24 轉色時於 iOS 畫面靜止（VFR）期間直接重用快取，大幅降低待機與低動量場景 CPU 佔用。
+- **Windows MMCSS 多媒體執行緒優先權**：新增 `ScopedMmcssPriority`（動態載入 `avrt.dll`，無額外相依），於 `ios_vcam_host` 串流迴圈及 DirectShow 視訊／音訊推流執行緒掛載 MMCSS 優先權，在遊戲或 OBS 編碼吃滿 CPU 時維持穩定 60fps 與 48kHz 音訊。
+
+---
+
+## [v2.2.5] - 2026-12-02
+
+### Added
+- **12 階段黑盒子連線與握手追蹤系統（`S01..S12` 精準定位）**：於 `usb_ios_transport`、`ios_standalone_pair`、`qt_session`、`mf_h264_decoder` 與 `host_main` 全面植入結構化階段遙測（`[Stage Sxx|PASS/WAIT/SKIP/FAIL]`），完整涵蓋 USB 列舉槽位、即時 `GET_DESCRIPTOR` 組態清單、`USBMux/TCP:62078`、裝置機型/iOS 版本/TLS 1.2 驗證、`0x52` 重列舉追蹤（含 `saw_detach`）、組態 #5 切換與常駐信任、`0x2A` 認領與非同步 URB 佇列、QuickTime 4 階段握手（`PING/CWPA/AFMT/CVRP`）及首張 `FEED` / H.264 NV12 解碼輸出；自動保留主機重試前的上一次失敗階段與原因。
+- **底層計數器快照（`[DiagDump]`）與 GPU 解碼器資訊**：於 `OpenAndClaim` 失敗、9 秒無影格看門狗逾時與 Bulk 讀取迴圈提前結束時，自動輸出 USB 傳輸計數器（URB/TX/RX/clear_halt）、QuickTime 協定計數器（封包、FourCC 編碼、SPS/PPS、重同步略過位元組）與 D3D11 GPU 名稱/VRAM/HRESULT 狀態。
+- **Apple USB PnP 裝置樹與驅動堆疊 X 光掃描**：診斷報告新增唯讀 PnP 掃描區塊，列出所有 `VID_05AC` 父子節點之硬體 ID、功能驅動、`UpperFilters`/`LowerFilters`、驅動版本/日期/INF、裝置管理員狀態碼與父層 USB Hub/控制器，並彙整 `libusb0`/`usbaapl64`/Apple 服務狀態、驅動與 DLL 檔案版本及配對紀錄庫筆數（自動遮罩本機帳號與裝置序號）。
+- **獨立工作階段追蹤緩衝與擴充報告容量**：主視窗針對單次有線擷取獨立保存非 `[Stream]` 的結構化診斷事件（不受日誌視窗清空影響），並將診斷報告內附日誌上限由 5.5 KB 提升至 24 KB。
+
+---
+
+## [v2.2.4] - 2026-12-01
+
+### Fixed
+- **修復 `0x52` 重列舉後因 `libusb0.dll` 舊描述子快取導致找不到 `SubClass 0x2A` 介面的問題**：`libusb0.dll` 的 `usb_find_devices()` 僅比對過濾裝置檔名（`\\.\libusb0-0001--0x05ac-0x12ab`），當 iPad / iPhone 在兩次輪詢間完成斷開與重連並沿用同一槽位時，`libusb0.dll` 會丟棄新項目並永久保留舊的 4 組態 `dev->config` 快取。新增 `InspectLiveDeviceConfigs0` 與 `AccumulateRawUsbConfigDescriptor`，改由開啟的控制代碼直接發送 `GET_DESCRIPTOR (0x80/0x06)` 讀取即時組態描述子，立即識別組態 5（`SubClass 0x2A`）。
+- **修正 `0x52` 啟動切換時序與錯誤分類**：關閉配對控制代碼後改以全新控制代碼單次送出 `0x40/0x52`（移除在斷開瞬間連續送出 `0xC0/0x52` 造成延遲錯過重列舉視窗的問題），並在偵測到組態 5 後等待 Windows PnP 穩定；若已通過信任驗證但組態切換逾時，改歸類為 `TJCAP-E302` 並附帶即時組態數診斷資訊。
+
+---
+
+## [v2.2.3] - 2026-12-01
+
+### Fixed
+- **修復信任配對成功後仍無畫面（`TJCAP-E303`）之 `libusb0` USB 2.0 Data Toggle 錯位問題**：將 `libusb0.dll` 同步 `usb_bulk_read`（每次 100ms 逾時皆會呼叫 `ABORT_ENDPOINT` + `RESET_ENDPOINT` 重置主機端 `DATA0/DATA1` 位元，導致 iOS 第二個握手封包 `SYNC CWPA` 被 xHCI 視為重複封包靜默丟棄）全面改為 4 槽 `64KB` 非同步管線化佇列（`usb_reap_async_nocancel`），逾時不取消 URB、不破壞端點資料位元。
+- **補齊標準 USB 線路級 `CLEAR_FEATURE(ENDPOINT_HALT)` 端點喚醒**：認領 `QuickTime` (`SubClass 0x2A`) 介面時，明確透過 `usb_control_msg(0x02, 0x01, 0x0000, ep)` 向 Bulk IN / Bulk OUT 發送標準控制封包喚醒 iOS 媒體端點（取代 Windows xHCI 下不會送出線路封包的 `usb_clear_halt`）。
+- **維持組態 5（Valeria）雙控制代碼 `usbmux` 常駐連線與失敗重置機制**：切換至組態 5 後，以獨立第二個 `libusb0` 控制代碼完成 `StartSession` + Schannel TLS 1.2 驗證並保持 `usbmux` 介面常駐讀取（對齊 `usbmuxd` 行為），避免釋放介面導致 iOS 撤銷 `TrustedHostAttached` 狀態；若 `usbmux` 初始化重試則自動循環切換組態以重新取得 `0xFEEDFACE` 版本交握，且不再靜默忽略組態 5 驗證失敗。
+- **新增 QuickTime 4 階段握手日誌與精準 `TJCAP-E303` 階段提示**：即時輸出 `[QT] Handshake 1/4 (PING) .. 4/4 (CVRP) -> First FEED` 里程碑，並修正 `TJCAP-E303` 在已信任狀態下仍提示點擊「信任」的誤導訊息。
+
+---
+
+## [v2.2.2] - 2026-12-01
+
+### Fixed
+- **修復免 iTunes 獨立配對 `lockdownd` 立即斷線（`RST`）與連帶 `TJCAP-E303`**：`usbmux` 偽 TCP 資料封包改為僅帶 `TH_ACK (0x10)` 旗標（移除會觸發 iOS `usbmux` 強制 `RST` 的 `TH_PUSH`），結束連線改送 `TH_RST (0x04)`；配對失敗時不再靜默吞掉錯誤並強切 QuickTime 組態，避免裝置未信任卻進入 8.5 秒逾時 `TJCAP-E303`。
+- **補齊 `StartSession` 原生 Windows Schannel TLS 1.2 雙向憑證驗證**：收到 `EnableSessionSSL = true` 後，透過 Windows 內建 `secur32` / `ncrypt` / `crypt32` 完成客戶端憑證（`HostCertificate` + `HostPrivateKey`）TLS 1.2 交握與加密 `StopSession`，確保 iOS 設定 `TrustedHostAttached = true`，並自動偵測、清除手機端已重設信任之失效配對檔。
+- **補齊 QuickTime（Valeria）重列舉後的組態 5 信任驗證**：發送 `(0x40, 0x52, 0x0000, 0x0002)` 切換並重新列舉至組態 5 後，先對組態 5 共存的 `usbmux` 介面執行快速 `StartSession` + TLS 驗證再擷取 `QuickTime` 影音介面。
+- **修復 USB 2.0 封包分片重組、24 碼序號正規化與系統健檢誤判**：修正 `< 16384` 位元組分片與黏包串流解析、將新世代 iPhone/iPad 24 碼十六進位 USB 序號轉為標準 `8-16` 連字號 UDID，並修正診斷視窗將 `usbaapl64.sys` 誤判為 Apple 背景服務執行中的問題。
+
+---
+
 ## [v2.2.1] - 2026-11-30
 
 ### Fixed

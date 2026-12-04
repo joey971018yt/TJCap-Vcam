@@ -87,6 +87,43 @@ std::string FormatHostDiagLine(DiagCode code, DiagSeverity sev, std::string_view
 // Parses a line emitted by FormatHostDiagLine (accepts "[TJCAP-DIAG|" and legacy "[JCAST-DIAG|")
 bool ParseHostDiagLine(std::string_view line_utf8, ParsedDiagEvent& out_event);
 
+inline constexpr size_t kPipelineStageCount = 12U;
+
+enum class StageTraceState : uint8_t {
+    NotReached = 0,
+    Waiting = 1,
+    Passed = 2,
+    Skipped = 3,
+    Failed = 4,
+};
+
+struct StageTraceEntry {
+    uint8_t stage_num = 0;  // 1..12
+    StageTraceState state = StageTraceState::NotReached;
+    std::string detail_utf8;
+};
+
+struct PipelineTraceAnalysis {
+    bool has_session = false;
+    int failed_stage = 0;       // 1..12 if any stage explicitly failed, else 0
+    int waiting_stage = 0;      // 1..12 if currently waiting/stalled on a stage, else 0
+    int last_passed_stage = 0;  // highest stage (1..12) that reached Passed/Skipped
+    int attempt_count = 0;      // number of S01.. connection attempts observed in this capture session
+    int prior_failed_stage = 0; // failure stage of the most recent previous attempt (0 = none)
+    int prior_furthest_stage = 0;  // furthest stage reached by the most recent previous attempt
+    std::string prior_fail_detail_utf8;
+    StageTraceEntry stages[kPipelineStageCount]{};
+};
+
+// Formats a structured stage milestone line: "[Stage S04|PASS] <detail>"
+std::string FormatHostStageLine(uint8_t stage_num, StageTraceState state, std::string_view detail_utf8);
+
+// Parses the latest capture session in a host/GUI log buffer into a 12-stage S01..S12 trace
+PipelineTraceAnalysis AnalyzeLogIntoPipelineTrace(std::string_view log_utf8);
+
+// Formats the 12-stage checklist & bottleneck pinpoint block for the diagnostic report
+std::string FormatPipelineTraceReport(const PipelineTraceAnalysis& trace, AppLanguage lang = AppLanguage::ZhTW);
+
 // Translates a Windows process exit code (e.g. 0xC0000005, 0xC0000135) into a localized explanation
 std::string DescribeProcessExitCode(uint32_t exit_code, AppLanguage lang = AppLanguage::ZhTW);
 

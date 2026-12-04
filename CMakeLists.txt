@@ -38,7 +38,9 @@ add_library(ios_vcam_core STATIC
 target_include_directories(ios_vcam_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
-if(UNIX AND NOT APPLE)
+if(WIN32)
+    target_link_libraries(ios_vcam_core PUBLIC bcrypt crypt32 ncrypt secur32 advapi32 shell32)
+elseif(UNIX AND NOT APPLE)
     target_link_libraries(ios_vcam_core PUBLIC pthread rt)
 endif()
 if(WIN32)
@@ -186,6 +188,7 @@ if(WIN32)
         winhttp
         bcrypt
         windowscodecs
+        version
     )
     if(MINGW)
         target_compile_definitions(ios_vcam_gui PRIVATE IOS_VCAM_EMBED_RC_MANIFEST=1)

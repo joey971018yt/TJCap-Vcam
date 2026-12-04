@@ -41,6 +41,17 @@ public:
         const std::atomic<bool>* stop_flag = nullptr,
         std::string* out_error = nullptr);
 
+    // Sends raw stream bytes over an open pseudo-TCP connection using TH_ACK (0x10) only.
+    bool SendRawTcpBytes(
+        std::span<const uint8_t> data,
+        std::string* out_error = nullptr);
+
+    // Pumps incoming USB Bulk IN frames into the mux & pseudo-TCP stream buffer.
+    bool PumpTcpStream(uint32_t timeout_ms, std::string* out_error = nullptr);
+
+    std::vector<uint8_t>& MutableTcpRxStream() { return tcp_rx_stream_; }
+    const std::vector<uint8_t>& TcpRxStream() const { return tcp_rx_stream_; }
+
     // Sends a 4-byte BE framed XML plist and waits for the matching plist response.
     bool ExchangePlist(
         const LockdownPlistDict& request,
@@ -49,7 +60,7 @@ public:
         const std::atomic<bool>* stop_flag = nullptr,
         std::string* out_error = nullptr);
 
-    // Cleanly sends TCP RST/FIN teardown if a connection is open (never blocks on dead pipes).
+    // Cleanly sends TCP RST (0x04) teardown if a connection is open (never blocks on dead pipes).
     void CloseTcpConnection();
 
     uint32_t NegotiatedMuxVersion() const { return mux_version_; }
@@ -63,9 +74,9 @@ private:
 
     bool SendTcpSegment(uint8_t tcp_flags, std::span<const uint8_t> payload);
 
-    // Pumps one incoming USB packet and updates mux / TCP state.
-    // Returns false only on fatal USB disconnect or malformed framing.
+    // Pumps incoming USB data and dispatches all complete mux packets in stream order.
     bool PumpIncomingOnce(uint32_t timeout_ms, std::string* out_error);
+    bool ProcessOneMuxPacket(uint32_t proto, std::span<const uint8_t> pkt, std::string* out_error);
 
     UsbmuxRawIoCallbacks io_;
     uint32_t mux_version_ = 0;  // 0 = uninitialized, 1 = v1 (8B hdr), 2 = v2 (16B 0xFEEDFACE hdr)
@@ -88,8 +99,8 @@ private:
 };
 
 enum class StandalonePairOutcome : uint8_t {
-    PairedAndVerified = 0,     // Existing or newly minted PairRecord verified via StartSession
-    SkippedAppleService = 1,   // Apple Mobile Device Service is running; yielded cleanly to avoid conflict
+    PairedAndVerified = 0,     // Existing or newly minted PairRecord verified via StartSession (+ TLS)
+    SkippedAppleService = 1,   // Apple Mobile Device Service / Apple Devices daemon is running; yielded cleanly
     UserDeniedTrust = 2,       // User tapped "Don't Trust" on iPhone/iPad
     DeviceLockedOrTimeout = 3, // Screen locked or user did not tap "Trust" within timeout
     Cancelled = 4,             // Cancelled via stop_flag
@@ -98,8 +109,26 @@ enum class StandalonePairOutcome : uint8_t {
 
 using StandalonePairLogFn = std::function<void(std::string_view message)>;
 
-// Checks whether Apple's background Mobile Device Service ("Apple Mobile Device Service") is currently running.
-// When true, TJCap yields 100% of usbmux (0xFE/0x02) traffic to Apple's daemon so zero interface conflict can occur!
+using LockdownTlsHandshakeFn = std::function<bool(
+    UsbmuxLockdownClient& mux_client,
+    const IosPairRecord& record,
+    std::string_view session_id,
+    const std::atomic<bool>* stop_flag,
+    std::string* out_error)>;
+
+// Upgrades an open lockdownd TCP connection (after StartSession EnableSessionSSL=true) to TLS 1.2
+// using Windows native Schannel + CNG ephemeral client certificate (HostCertificate + HostPrivateKey),
+// sends an encrypted StopSession request, and cleanly shuts down TLS so iOS sets TrustedHostAttached=true!
+bool PerformLockdownSessionTlsHandshake(
+    UsbmuxLockdownClient& mux_client,
+    const IosPairRecord& record,
+    std::string_view session_id,
+    const std::atomic<bool>* stop_flag = nullptr,
+    std::string* out_error = nullptr);
+
+// Checks whether Apple's user-mode Mobile Device pairing daemon ("Apple Mobile Device Service" or
+// Microsoft Store's "AppleMobileDeviceProcess.exe") is currently running.
+// Note: Does NOT falsely match kernel USB drivers like usbaapl64.sys!
 bool IsAppleMobileDeviceServiceRunning();
 
 // Runs the complete lockdownd trust check & interactive "Trust This Computer?" pairing flow over an already
@@ -115,6 +144,7 @@ StandalonePairOutcome RunLockdownTrustHandshake(
         std::string_view buid,
         std::string_view hid,
         IosPairRecord& out_rec,
-        std::string* err)>& custom_cert_gen = nullptr);
+        std::string* err)>& custom_cert_gen = nullptr,
+    const LockdownTlsHandshakeFn& custom_tls_handshake = nullptr);
 
 }  // namespace ios_vcam

@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.6.0.schema.json
 PackageIdentifier: joey971018yt.TJCap-for-iOS
-PackageVersion: 2.2.0
+PackageVersion: 2.2.6
 PackageLocale: zh-TW
 Publisher: TJCap Project
 PackageName: TJCap for iOS

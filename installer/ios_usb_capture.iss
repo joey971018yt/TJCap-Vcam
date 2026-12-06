@@ -1,8 +1,8 @@
-﻿[Setup]
+[Setup]
 AppId={{8E74A2B1-5C19-4D83-9A41-2F6C8D90E199}
 AppName=TJCap
-AppVersion=3.0.1
-AppVerName=TJCap v3.0.1
+AppVersion=3.1.0
+AppVerName=TJCap v3.1.0
 AppPublisher=TJCap Project
 AppPublisherURL=https://github.com/joey971018yt/TJCap-Vcam
 DefaultDirName={autopf}\TJCap
@@ -17,7 +17,7 @@ Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 OutputDir=..\build-installer
-OutputBaseFilename=TJCap-Setup-v3.0.1
+OutputBaseFilename=TJCap-Setup-v3.1.0
 CloseApplications=yes
 
 [Tasks]

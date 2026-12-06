@@ -1918,8 +1918,8 @@ bool TestAndroidProtocolAdbAoaAndSafety() {
     ASSERT_TRUE(default_adb_cfg.enable_audio &&
                     default_adb_cfg.audio_mode == AdbAudioCaptureMode::MutePhoneSmartPlayback,
                 "Default Android audio policy must be PC-only Smart Playback loopback");
-    ASSERT_TRUE(IOS_VCAM_VER_MAJOR >= 3 && std::string(IOS_VCAM_VER_DISPLAY_STR) == "3.0.1",
-                "Unified TJCap version must be 3.0.1");
+    ASSERT_TRUE(IOS_VCAM_VER_MAJOR >= 3 && std::string(IOS_VCAM_VER_DISPLAY_STR) == "3.1.0",
+                "Unified TJCap version must be 3.1.0");
 
     return true;
 }

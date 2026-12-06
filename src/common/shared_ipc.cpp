@@ -447,7 +447,7 @@ void SharedCaptureProducer::PublishBackbufferSlot(
         const uint32_t target_us = (meta.stream_flags & kStreamFlagHighRefresh) ? 8333U : 16667U;
         const bool session_reset =
             (prev_publish_us_ == 0ULL) ||
-            (now_us <= prev_publish_us_) ||
+            (now_us < prev_publish_us_) ||
             (meta.dropped_frames < prev_dropped_frames_) ||
             ((meta.stream_flags & (kStreamFlagMockSource | kStreamFlagHighRefresh)) !=
              (prev_stream_flags_ & (kStreamFlagMockSource | kStreamFlagHighRefresh))) ||
@@ -458,7 +458,7 @@ void SharedCaptureProducer::PublishBackbufferSlot(
         bool decode_drop_delta = false;
 
         if (!session_reset) {
-            uint64_t raw_interval_us = now_us - prev_publish_us_;
+            const uint64_t raw_interval_us = (now_us >= prev_publish_us_) ? (now_us - prev_publish_us_) : 0ULL;
             if (prev_pts_ns_ > 0ULL && pts_ns > prev_pts_ns_) {
                 uint64_t raw_pts_us = (pts_ns - prev_pts_ns_) / 1000ULL;
                 if (raw_pts_us <= 2000000ULL) {

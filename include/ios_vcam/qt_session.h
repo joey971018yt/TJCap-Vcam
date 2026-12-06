@@ -40,7 +40,7 @@ struct QtSessionConfig {
 class QtStreamSession {
 public:
     using SendUsbPacketFn = std::function<bool(std::span<const uint8_t>)>;
-    using OnVideoPacketFn = std::function<void(const EncodedVideoPacket&)>;
+    using OnVideoPacketFn = std::function<void(EncodedVideoPacket&&)>;
     using OnAudioPacketFn = std::function<void(const DecodedPcmPacket&)>;
 
     explicit QtStreamSession(

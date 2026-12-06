@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstring>
 #include <new>
+#include <thread>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -16,6 +17,50 @@
 #endif
 
 namespace ios_vcam {
+
+#ifdef _WIN32
+namespace {
+
+std::wstring MakeLocalWinName(const std::string& shm_name, const wchar_t* suffix) {
+    std::wstring wname = L"Local\\";
+    for (char c : shm_name) {
+        wname.push_back(static_cast<wchar_t>(static_cast<unsigned char>(c)));
+    }
+    if (suffix) {
+        wname += suffix;
+    }
+    return wname;
+}
+
+HANDLE CreateLowIntegrityNamedEvent(const std::wstring& full_name) {
+    SECURITY_ATTRIBUTES sa{};
+    SECURITY_ATTRIBUTES* sa_ptr = nullptr;
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    using ConvertSddlFn = BOOL(WINAPI*)(LPCWSTR, DWORD, PSECURITY_DESCRIPTOR*, PULONG);
+    if (HMODULE adv = GetModuleHandleW(L"advapi32.dll")) {
+        auto fn = reinterpret_cast<ConvertSddlFn>(
+            reinterpret_cast<void*>(GetProcAddress(adv, "ConvertStringSecurityDescriptorToSecurityDescriptorW")));
+        // Grant Authenticated Users GENERIC_READ | GENERIC_EXECUTE (= SYNCHRONIZE + EVENT_QUERY_STATE)
+        // + Low Mandatory Label so standard-user OBS/Discord can wait on events from an elevated host.
+        if (fn && fn(L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;GRGX;;;AU)S:(ML;;NW;;;LW)", 1, &sd, nullptr)) {
+            sa.nLength = sizeof(sa);
+            sa.lpSecurityDescriptor = sd;
+            sa.bInheritHandle = FALSE;
+            sa_ptr = &sa;
+        }
+    }
+    HANDLE evt = CreateEventW(sa_ptr, FALSE, FALSE, full_name.c_str());
+    if (!evt && sa_ptr) {
+        evt = CreateEventW(nullptr, FALSE, FALSE, full_name.c_str());
+    }
+    if (sd) {
+        LocalFree(sd);
+    }
+    return evt;
+}
+
+}  // namespace
+#endif
 
 uint64_t MonotonicMillisNow() {
     auto now = std::chrono::steady_clock::now().time_since_epoch();
@@ -201,10 +246,7 @@ bool SharedCaptureProducer::Open(const std::string& shm_name) {
     shm_name_ = shm_name;
 
 #ifdef _WIN32
-    std::wstring wname = L"Local\\";
-    for (char c : shm_name) {
-        wname.push_back(static_cast<wchar_t>(static_cast<unsigned char>(c)));
-    }
+    std::wstring wname = MakeLocalWinName(shm_name, nullptr);
     DWORD size_low = static_cast<DWORD>(sizeof(SharedCaptureLayout) & 0xFFFFFFFFULL);
     DWORD size_high = static_cast<DWORD>((static_cast<uint64_t>(sizeof(SharedCaptureLayout)) >> 32) & 0xFFFFFFFFULL);
 
@@ -216,7 +258,7 @@ bool SharedCaptureProducer::Open(const std::string& shm_name) {
     using ConvertSddlFn = BOOL(WINAPI*)(LPCWSTR, DWORD, PSECURITY_DESCRIPTOR*, PULONG);
     if (HMODULE adv = GetModuleHandleW(L"advapi32.dll")) {
         auto fn = reinterpret_cast<ConvertSddlFn>(
-            GetProcAddress(adv, "ConvertStringSecurityDescriptorToSecurityDescriptorW"));
+            reinterpret_cast<void*>(GetProcAddress(adv, "ConvertStringSecurityDescriptorToSecurityDescriptorW")));
         if (fn && fn(L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;GR;;;AU)S:(ML;;NW;;;LW)", 1, &sd, nullptr)) {
             sa.nLength = sizeof(sa);
             sa.lpSecurityDescriptor = sd;
@@ -252,6 +294,8 @@ bool SharedCaptureProducer::Open(const std::string& shm_name) {
         layout_->magic = kShmMagic;
         layout_->version = kShmVersion;
     }
+    dshow_frame_event_ = CreateLowIntegrityNamedEvent(MakeLocalWinName(shm_name, L"_EvtDShow"));
+    preview_frame_event_ = CreateLowIntegrityNamedEvent(MakeLocalWinName(shm_name, L"_EvtPreview"));
 #else
     std::string posix_name = "/" + shm_name;
     int fd = shm_open(posix_name.c_str(), O_CREAT | O_RDWR, 0666);
@@ -296,6 +340,8 @@ void SharedCaptureProducer::Close() {
         layout_->producer_streaming.store(0, std::memory_order_release);
         layout_->producer_heartbeat_ms.store(0, std::memory_order_release);
 #ifdef _WIN32
+        if (dshow_frame_event_) SetEvent(static_cast<HANDLE>(dshow_frame_event_));
+        if (preview_frame_event_) SetEvent(static_cast<HANDLE>(preview_frame_event_));
         UnmapViewOfFile(layout_);
 #else
         munmap(layout_, sizeof(SharedCaptureLayout));
@@ -303,6 +349,14 @@ void SharedCaptureProducer::Close() {
         layout_ = nullptr;
     }
 #ifdef _WIN32
+    if (dshow_frame_event_) {
+        CloseHandle(static_cast<HANDLE>(dshow_frame_event_));
+        dshow_frame_event_ = nullptr;
+    }
+    if (preview_frame_event_) {
+        CloseHandle(static_cast<HANDLE>(preview_frame_event_));
+        preview_frame_event_ = nullptr;
+    }
     if (mapping_handle_) {
         CloseHandle(static_cast<HANDLE>(mapping_handle_));
         mapping_handle_ = nullptr;
@@ -461,6 +515,11 @@ void SharedCaptureProducer::PublishBackbufferSlot(
     layout_->producer_heartbeat_ms.store(now_ms, std::memory_order_release);
     layout_->producer_streaming.store(1U, std::memory_order_release);
 
+#ifdef _WIN32
+    if (dshow_frame_event_) SetEvent(static_cast<HANDLE>(dshow_frame_event_));
+    if (preview_frame_event_) SetEvent(static_cast<HANDLE>(preview_frame_event_));
+#endif
+
     write_slot_cursor_ = (slot_index + 1U) % static_cast<uint32_t>(kVideoSlotCount);
 }
 
@@ -501,10 +560,19 @@ void SharedCaptureProducer::PushAudioPcmS16LE(const int16_t* stereo_samples, siz
     }
 
     uint64_t wpos = layout_->audio_write_frame_pos.load(std::memory_order_relaxed);
-    for (size_t i = 0; i < stereo_frame_count; ++i) {
-        size_t idx = static_cast<size_t>((wpos + i) & kAudioRingMask) * kAudioChannels;
-        layout_->audio_ring_samples[idx] = stereo_samples[i * 2];
-        layout_->audio_ring_samples[idx + 1] = stereo_samples[i * 2 + 1];
+    const size_t start_frame = static_cast<size_t>(wpos & kAudioRingMask);
+    const size_t first_part = std::min<size_t>(
+        stereo_frame_count, static_cast<size_t>(kAudioRingFrames) - start_frame);
+    std::memcpy(
+        layout_->audio_ring_samples + start_frame * kAudioChannels,
+        stereo_samples,
+        first_part * kAudioBytesPerFrame);
+    const size_t second_part = stereo_frame_count - first_part;
+    if (second_part > 0) {
+        std::memcpy(
+            layout_->audio_ring_samples,
+            stereo_samples + first_part * kAudioChannels,
+            second_part * kAudioBytesPerFrame);
     }
     layout_->audio_write_frame_pos.store(wpos + stereo_frame_count, std::memory_order_release);
     TouchHeartbeat(true);
@@ -527,10 +595,7 @@ bool SharedCaptureConsumer::Open(const std::string& shm_name) {
         return true;
     }
 #ifdef _WIN32
-    std::wstring wname = L"Local\\";
-    for (char c : shm_name) {
-        wname.push_back(static_cast<wchar_t>(static_cast<unsigned char>(c)));
-    }
+    std::wstring wname = MakeLocalWinName(shm_name, nullptr);
     HANDLE hMap = OpenFileMappingW(FILE_MAP_READ, FALSE, wname.c_str());
     if (!hMap) {
         return false;
@@ -568,6 +633,7 @@ bool SharedCaptureConsumer::Open(const std::string& shm_name) {
     shm_fd_ = fd;
     layout_ = candidate;
 #endif
+    shm_name_ = shm_name;
     audio_cursor_initialized_ = false;
     return true;
 }
@@ -582,6 +648,14 @@ void SharedCaptureConsumer::Close() {
         layout_ = nullptr;
     }
 #ifdef _WIN32
+    if (dshow_frame_event_) {
+        CloseHandle(static_cast<HANDLE>(dshow_frame_event_));
+        dshow_frame_event_ = nullptr;
+    }
+    if (preview_frame_event_) {
+        CloseHandle(static_cast<HANDLE>(preview_frame_event_));
+        preview_frame_event_ = nullptr;
+    }
     if (mapping_handle_) {
         CloseHandle(static_cast<HANDLE>(mapping_handle_));
         mapping_handle_ = nullptr;
@@ -592,6 +666,7 @@ void SharedCaptureConsumer::Close() {
         shm_fd_ = -1;
     }
 #endif
+    shm_name_.clear();
     audio_cursor_initialized_ = false;
     telem_prev_mono_ms_ = 0;
     telem_prev_frames_ = 0;
@@ -629,6 +704,70 @@ bool SharedCaptureConsumer::QueryAdvertisedDimensions(uint32_t& out_width, uint3
     }
     AlignAdaptiveDimensions(w, h, out_width, out_height);
     return true;
+}
+
+bool SharedCaptureConsumer::WaitForNewVideoFrame(
+    uint64_t last_seen_seq,
+    uint32_t timeout_ms,
+    FrameWaitChannel channel) {
+    if (!layout_) {
+        if (timeout_ms > 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(std::min<uint32_t>(timeout_ms, 8U)));
+        }
+        return false;
+    }
+    if (!IsProducerAlive()) {
+        return false;
+    }
+    uint64_t cur = layout_->total_video_frames.load(std::memory_order_acquire);
+    if (cur > 0 && cur != last_seen_seq) {
+        return true;
+    }
+    if (timeout_ms == 0) {
+        return false;
+    }
+
+#ifdef _WIN32
+    void*& evt_slot = (channel == FrameWaitChannel::Preview) ? preview_frame_event_ : dshow_frame_event_;
+    if (!evt_slot && !shm_name_.empty()) {
+        const wchar_t* suffix = (channel == FrameWaitChannel::Preview) ? L"_EvtPreview" : L"_EvtDShow";
+        evt_slot = OpenEventW(SYNCHRONIZE, FALSE, MakeLocalWinName(shm_name_, suffix).c_str());
+    }
+    HANDLE evt = static_cast<HANDLE>(evt_slot);
+#else
+    (void)channel;
+#endif
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    while (true) {
+        auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
+            return false;
+        }
+        uint32_t rem_ms = static_cast<uint32_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
+        if (rem_ms == 0) {
+            rem_ms = 1U;
+        }
+
+#ifdef _WIN32
+        if (evt) {
+            WaitForSingleObject(evt, rem_ms);
+        } else {
+            std::this_thread::sleep_for(std::chrono::milliseconds(std::min<uint32_t>(rem_ms, 2U)));
+        }
+#else
+        std::this_thread::sleep_for(std::chrono::milliseconds(std::min<uint32_t>(rem_ms, 1U)));
+#endif
+
+        if (!IsProducerAlive()) {
+            return false;
+        }
+        cur = layout_->total_video_frames.load(std::memory_order_acquire);
+        if (cur > 0 && cur != last_seen_seq) {
+            return true;
+        }
+    }
 }
 
 bool SharedCaptureConsumer::ReadLatestNV12Frame(
@@ -1003,12 +1142,23 @@ size_t SharedCaptureConsumer::ReadAudioPcmS16LE(int16_t* out_stereo_samples, siz
     uint64_t avail = wpos - audio_read_cursor_;
     size_t to_copy = static_cast<size_t>(std::min<uint64_t>(avail, requested_stereo_frames));
 
-    for (size_t i = 0; i < to_copy; ++i) {
-        size_t idx = static_cast<size_t>((audio_read_cursor_ + i) & kAudioRingMask) * kAudioChannels;
-        out_stereo_samples[i * 2] = layout_->audio_ring_samples[idx];
-        out_stereo_samples[i * 2 + 1] = layout_->audio_ring_samples[idx + 1];
+    if (to_copy > 0) {
+        const size_t start_frame = static_cast<size_t>(audio_read_cursor_ & kAudioRingMask);
+        const size_t first_part = std::min<size_t>(
+            to_copy, static_cast<size_t>(kAudioRingFrames) - start_frame);
+        std::memcpy(
+            out_stereo_samples,
+            layout_->audio_ring_samples + start_frame * kAudioChannels,
+            first_part * kAudioBytesPerFrame);
+        const size_t second_part = to_copy - first_part;
+        if (second_part > 0) {
+            std::memcpy(
+                out_stereo_samples + first_part * kAudioChannels,
+                layout_->audio_ring_samples,
+                second_part * kAudioBytesPerFrame);
+        }
+        audio_read_cursor_ += to_copy;
     }
-    audio_read_cursor_ += to_copy;
 
     if (to_copy < requested_stereo_frames) {
         std::memset(

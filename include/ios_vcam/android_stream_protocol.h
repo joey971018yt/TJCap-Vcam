@@ -64,7 +64,7 @@ struct AndroidPcmAudioPacket {
 class ScrcpyVideoStreamParser {
 public:
     using OnDeviceMetaFn = std::function<void(const std::string& device_name)>;
-    using OnVideoPacketFn = std::function<void(const AndroidEncodedVideoPacket&)>;
+    using OnVideoPacketFn = std::function<void(AndroidEncodedVideoPacket&&)>;
 
     explicit ScrcpyVideoStreamParser(
         bool expect_dummy_byte = true,
@@ -155,7 +155,7 @@ private:
 class TJCapAoaStreamParser {
 public:
     using OnDeviceHelloFn = std::function<void(const std::string& model, int sdk_int, uint32_t w, uint32_t h)>;
-    using OnVideoPacketFn = std::function<void(const AndroidEncodedVideoPacket&)>;
+    using OnVideoPacketFn = std::function<void(AndroidEncodedVideoPacket&&)>;
     using OnAudioPacketFn = std::function<void(const AndroidPcmAudioPacket&)>;
     using OnAudioDisabledFn = std::function<void(int sdk_int)>;
 

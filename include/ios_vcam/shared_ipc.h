@@ -241,6 +241,11 @@ struct alignas(64) SharedCaptureLayout {
 uint64_t MonotonicMillisNow();
 uint64_t MonotonicMicrosNow();
 
+enum class FrameWaitChannel : uint8_t {
+    DShow = 0,
+    Preview = 1,
+};
+
 class SharedCaptureProducer {
 public:
     SharedCaptureProducer() = default;
@@ -295,6 +300,8 @@ private:
     uint32_t prev_stream_flags_ = 0;
 #ifdef _WIN32
     void* mapping_handle_ = nullptr;
+    void* dshow_frame_event_ = nullptr;
+    void* preview_frame_event_ = nullptr;
 #else
     int shm_fd_ = -1;
     bool owns_unlink_ = false;
@@ -317,6 +324,13 @@ public:
 
     // Queries currently advertised active resolution from producer (returns false if no live producer)
     bool QueryAdvertisedDimensions(uint32_t& out_width, uint32_t& out_height) const;
+
+    // Waits up to timeout_ms for a published frame newer than last_seen_seq using a cross-process
+    // Windows Named Event (or low-overhead timed wait fallback). Returns true when a new frame is ready.
+    bool WaitForNewVideoFrame(
+        uint64_t last_seen_seq,
+        uint32_t timeout_ms,
+        FrameWaitChannel channel = FrameWaitChannel::DShow);
 
     // Copies latest NV12 frame into out_nv12 (must have capacity >= out_frame_w * out_frame_h * 3 / 2, up to kMaxNv12FrameBytes)
     bool ReadLatestNV12Frame(
@@ -376,6 +390,7 @@ public:
 
 private:
     SharedCaptureLayout* layout_ = nullptr;
+    std::string shm_name_;
     uint64_t audio_read_cursor_ = 0;
     bool audio_cursor_initialized_ = false;
 
@@ -387,6 +402,8 @@ private:
     double telem_peak_mbps_ = 0.0;
 #ifdef _WIN32
     void* mapping_handle_ = nullptr;
+    void* dshow_frame_event_ = nullptr;
+    void* preview_frame_event_ = nullptr;
 #else
     int shm_fd_ = -1;
 #endif

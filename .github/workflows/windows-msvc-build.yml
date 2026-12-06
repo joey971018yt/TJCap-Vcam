@@ -58,7 +58,7 @@ jobs:
             Copy-Item "companion\*" "release-msvc-win64\companion\"
           }
 
-          # Create clean Portable App ZIP (TJCap-Portable-v3.0.0.zip)
+          # Create clean Portable App ZIP (TJCap-Portable-v3.0.1.zip)
           New-Item -ItemType Directory -Force -Path "build-installer\TJCap" | Out-Null
           Copy-Item "release-msvc-win64\TJCap.exe" "build-installer\TJCap\"
           Copy-Item "release-msvc-win64\ios_vcam_gui.exe" "build-installer\TJCap\"
@@ -74,7 +74,7 @@ jobs:
           Copy-Item -Recurse "release-msvc-win64\drivers" "build-installer\TJCap\drivers"
           Copy-Item -Recurse "release-msvc-win64\runtime" "build-installer\TJCap\runtime"
           Copy-Item -Recurse "release-msvc-win64\companion" "build-installer\TJCap\companion"
-          Compress-Archive -Path "build-installer\TJCap" -DestinationPath "build-installer\TJCap-Portable-v3.0.0.zip" -Force
+          Compress-Archive -Path "build-installer\TJCap" -DestinationPath "build-installer\TJCap-Portable-v3.0.1.zip" -Force
 
       - name: Build Windows App Setup.exe via Inno Setup 6
         shell: pwsh
@@ -95,8 +95,8 @@ jobs:
           name: tjcap-win64-packages
           path: |
             release-msvc-win64/
-            build-installer/TJCap-Setup-v3.0.0.exe
-            build-installer/TJCap-Portable-v3.0.0.zip
+            build-installer/TJCap-Setup-v3.0.1.exe
+            build-installer/TJCap-Portable-v3.0.1.zip
 
       - name: Publish TJCap Setup.exe & Portable.zip to GitHub Release (Tag only)
         if: startsWith(github.ref, 'refs/tags/v')
@@ -108,15 +108,15 @@ jobs:
           $notes = @"
           ## TJCap $tag
 
-          ### 主要變更 / What's New
-          - **單一統一版本 (`TJCap`)**：將原本的 TJCap for iOS 與 TJCap for Android 合併為單一 Windows 應用程式，共用 `TJCap (Video)` 與 `TJCap (Audio)` DirectShow 虛擬擷取卡（保留原有 CLSID，OBS 場景無須重建）。
-          - **非侵入式背景偵測 + 手動模式切換**：背景同步偵測 iOS 與 Android USB 裝置並顯示狀態提示，但絕不自動誤切模式，由使用者明確選擇 `iOS (iPhone / iPad)` 或 `Android`。
-          - **完整 Android 有線擷取能力**：內建零驅動過濾 ADB 直連（免裝手機 App，最高 3840p / 120 FPS / 手機靜音僅電腦與 OBS 發聲）與 Companion APK USB AOA 免偵錯備援。
-          - **升級 WASAPI 電腦音訊監聽引擎**：預設跟隨 Windows 預設播放裝置並支援耳機 / 藍牙熱切換自動重連，同步保留 OBS 靜音直出與 VB-Audio Virtual Cable 選項。
+          ### 雙平台深度效能與低延遲優化（零驅動／協定衝突）/ Unified Performance & Low-Latency Pipeline
+          1. **iOS + Android USB/ADB 接收與 H.264 解碼完全解耦**：新增 `BoundedVideoDecodeQueue`（容量 2 幀、滿載時優先淘汰最舊非 IDR 影格並保留關鍵影格）與獨立 MMCSS 解碼執行緒，搭配 iOS 零拷貝 `ParseSampleBufferView` 與雙平台 move 零拷貝移交，避免重負載場景阻塞 USB Bulk IN / ADB 讀取、音訊串流與時脈回覆。
+          2. **位元精確 SSE2 SIMD 向量化 + 查表快取影像管線**：以 x86-64 SSE2 加速 `NV12→YUY2`、`NV12→BGRA32`、`NV12→RGB24` 與預覽雙線性縮放；`ScaleAndLetterboxNV12` 導入水平 LUT 快取、移除 UV 內迴圈百萬次 64 位元除法，並於比例吻合時略過整幀黑邊重寫。
+          3. **OBS DirectShow 跨行程事件相位鎖定喚醒 + 音訊零卡頓優化**：共享記憶體新增跨權限 Windows Named Events（`_EvtDShow`／`_EvtPreview`），新影格寫入立即喚醒 OBS（消除 0–16.7ms 相位抖動，靜止畫面仍維持穩定 60fps CFR）；音訊環狀緩衝改為連續 `memcpy`，並於 WASAPI 監聽與 Android ADB 音訊執行緒掛載 MMCSS `Pro Audio` 優先權。
+          4. **消除預覽與獨立監視器 GDI 震盪與 15.6ms `WM_TIMER` 瓶頸**：新增 `CachedGdiBackbuffer` 持續重用離屏點陣圖並改採 `SetDIBitsToDevice` 直寫；`LiveMonitorWindow` 將像素縮放移至事件驅動背景執行緒，不僅大幅降低 GUI 主執行緒負載，更解鎖 Android 90/120fps 高更新率獨立監視器輸出。
 
           ### 下載說明 / Downloads
-          - **安裝版 (Recommended)**：`TJCap-Setup-v3.0.0.exe`（舊版安裝版可透過程式內「檢查更新」一鍵無縫升級並自動清理舊捷徑）
-          - **免安裝便攜版 (Portable)**：`TJCap-Portable-v3.0.0.zip`（舊版 `v2.2.x` 便攜版更新後請改執行資料夾內的 `TJCap.exe`，舊 `TJCap for iOS.exe` 可直接刪除）
+          - **安裝版 (Recommended)**：`TJCap-Setup-v3.0.1.exe`（已安裝舊版的使用者可直接在程式內點擊「檢查更新 / 升級」完成更新）
+          - **免安裝便攜版 (Portable)**：`TJCap-Portable-v3.0.1.zip`
           - **Android 免偵錯備援 App（選用）**：`TJCap-Companion-v1.0.0.apk`
           "@
           gh release view $tag >$null 2>&1
@@ -125,14 +125,14 @@ jobs:
               --title "TJCap $tag" `
               --notes $notes
             gh release upload $tag `
-              "build-installer\TJCap-Setup-v3.0.0.exe" `
-              "build-installer\TJCap-Portable-v3.0.0.zip" `
+              "build-installer\TJCap-Setup-v3.0.1.exe" `
+              "build-installer\TJCap-Portable-v3.0.1.zip" `
               "companion\TJCap-Companion-v1.0.0.apk" `
               --clobber
           } else {
             gh release create $tag `
-              "build-installer\TJCap-Setup-v3.0.0.exe" `
-              "build-installer\TJCap-Portable-v3.0.0.zip" `
+              "build-installer\TJCap-Setup-v3.0.1.exe" `
+              "build-installer\TJCap-Portable-v3.0.1.zip" `
               "companion\TJCap-Companion-v1.0.0.apk" `
               --title "TJCap $tag" `
               --notes $notes

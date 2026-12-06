@@ -32,7 +32,7 @@ struct UsbAoaSessionConfig {
 
 class UsbAoaSession {
 public:
-    using OnVideoPacketFn = std::function<void(const AndroidEncodedVideoPacket&)>;
+    using OnVideoPacketFn = std::function<void(AndroidEncodedVideoPacket&&)>;
     using OnAudioPacketFn = std::function<void(const AndroidPcmAudioPacket&)>;
     using OnAudioDisabledFn = std::function<void(int android_sdk, bool is_error)>;
 

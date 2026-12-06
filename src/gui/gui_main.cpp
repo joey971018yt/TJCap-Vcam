@@ -6,6 +6,7 @@
 #include "ios_vcam/dshow_guids.h"
 #include "ios_vcam/image_convert.h"
 #include "ios_vcam/ios_standalone_pair.h"
+#include "ios_vcam/mmcss_guard.h"
 #include "ios_vcam/screenshot_util.h"
 #include "ios_vcam/shared_ipc.h"
 #include "ios_vcam/usb_android_probe.h"
@@ -14,6 +15,7 @@
 
 #include <windows.h>
 #include <windowsx.h>
+#include <mmsystem.h>
 #include <objbase.h>
 #include <cfgmgr32.h>
 #include <commctrl.h>
@@ -3198,6 +3200,52 @@ int DrawLiveMonitorFrameTimeHudGdi(
     return panel_rc.bottom;
 }
 
+struct CachedGdiBackbuffer {
+    HDC dc = nullptr;
+    HBITMAP bmp = nullptr;
+    HGDIOBJ old_bmp = nullptr;
+    int width = 0;
+    int height = 0;
+
+    CachedGdiBackbuffer() = default;
+    ~CachedGdiBackbuffer() { Reset(); }
+    CachedGdiBackbuffer(const CachedGdiBackbuffer&) = delete;
+    CachedGdiBackbuffer& operator=(const CachedGdiBackbuffer&) = delete;
+
+    void Reset() {
+        if (dc) {
+            if (old_bmp) SelectObject(dc, old_bmp);
+            if (bmp) DeleteObject(bmp);
+            DeleteDC(dc);
+        }
+        dc = nullptr;
+        bmp = nullptr;
+        old_bmp = nullptr;
+        width = 0;
+        height = 0;
+    }
+
+    HDC Ensure(HDC ref_dc, int w, int h) {
+        if (w <= 0 || h <= 0) return nullptr;
+        if (dc && bmp && width == w && height == h) {
+            return dc;
+        }
+        Reset();
+        dc = CreateCompatibleDC(ref_dc);
+        if (!dc) return nullptr;
+        bmp = CreateCompatibleBitmap(ref_dc, w, h);
+        if (!bmp) {
+            DeleteDC(dc);
+            dc = nullptr;
+            return nullptr;
+        }
+        old_bmp = SelectObject(dc, bmp);
+        width = w;
+        height = h;
+        return dc;
+    }
+};
+
 void DrawPreviewCanvasGdi(
     HDC dst_hdc,
     const RECT& target_rc,
@@ -3213,40 +3261,61 @@ void DrawPreviewCanvasGdi(
     HFONT font_bold,
     HFONT font_normal,
     bool border_hovered = false,
+    CachedGdiBackbuffer* cache = nullptr,
     const LiveMonitorFrameTimeHudData* ft_hud = nullptr) {
     int w = target_rc.right - target_rc.left;
     int h = target_rc.bottom - target_rc.top;
     if (w <= 4 || h <= 4) return;
 
-    HDC mem_dc = CreateCompatibleDC(dst_hdc);
-    HBITMAP mem_bmp = CreateCompatibleBitmap(dst_hdc, w, h);
-    HGDIOBJ old_bmp = SelectObject(mem_dc, mem_bmp);
+    HDC mem_dc = nullptr;
+    HBITMAP temp_bmp = nullptr;
+    HGDIOBJ temp_old_bmp = nullptr;
+    if (cache) {
+        mem_dc = cache->Ensure(dst_hdc, w, h);
+    }
+    if (!mem_dc) {
+        mem_dc = CreateCompatibleDC(dst_hdc);
+        temp_bmp = CreateCompatibleBitmap(dst_hdc, w, h);
+        temp_old_bmp = SelectObject(mem_dc, temp_bmp);
+    }
 
     RECT local_rc{0, 0, w, h};
-    HBRUSH outer_br = CreateSolidBrush(draw_border ? StudioTheme::kBgCanvas : RGB(0, 0, 0));
-    FillRect(mem_dc, &local_rc, outer_br);
-    DeleteObject(outer_br);
+    const bool valid_frame =
+        has_frame && fit_w > 0 && fit_h > 0 &&
+        bgra_topdown.size() >= static_cast<size_t>(fit_w) * fit_h * 4ULL;
 
-    COLORREF canvas_bg = has_frame ? RGB(5, 7, 11) : RGB(15, 20, 29);
-    COLORREF border_col = border_hovered ? StudioTheme::kAccentBlueHover : StudioTheme::kBorderSubtle;
+    int pad = draw_border ? 2 : 0;
+    int avail_w = std::max(2, w - pad * 2);
+    int avail_h = std::max(2, h - pad * 2);
+    int draw_w = valid_frame ? std::min(avail_w, static_cast<int>(fit_w)) : 0;
+    int draw_h = valid_frame ? std::min(avail_h, static_cast<int>(fit_h)) : 0;
+    int off_x = pad + (avail_w - draw_w) / 2;
+    int off_y = pad + (avail_h - draw_h) / 2;
+
     if (draw_border) {
+        HBRUSH outer_br = CreateSolidBrush(StudioTheme::kBgCanvas);
+        FillRect(mem_dc, &local_rc, outer_br);
+        DeleteObject(outer_br);
+
+        COLORREF canvas_bg = valid_frame ? RGB(5, 7, 11) : RGB(15, 20, 29);
+        COLORREF border_col = border_hovered ? StudioTheme::kAccentBlueHover : StudioTheme::kBorderSubtle;
         DrawRoundedRectGdi(mem_dc, local_rc, 8, canvas_bg, border_col, 1);
+    } else if (valid_frame) {
+        // Fill ONLY pillarbox/letterbox margins with zero-allocation BLACKNESS PatBlt;
+        // when aspect-matched fullscreen (draw_w == w && draw_h == h), skip background fill entirely!
+        const int bot_h = h - (off_y + draw_h);
+        const int right_w = w - (off_x + draw_w);
+        if (off_y > 0) PatBlt(mem_dc, 0, 0, w, off_y, BLACKNESS);
+        if (bot_h > 0) PatBlt(mem_dc, 0, off_y + draw_h, w, bot_h, BLACKNESS);
+        if (off_x > 0) PatBlt(mem_dc, 0, off_y, off_x, draw_h, BLACKNESS);
+        if (right_w > 0) PatBlt(mem_dc, off_x + draw_w, off_y, right_w, draw_h, BLACKNESS);
     } else {
-        HBRUSH bg_brush = CreateSolidBrush(canvas_bg);
+        HBRUSH bg_brush = CreateSolidBrush(RGB(15, 20, 29));
         FillRect(mem_dc, &local_rc, bg_brush);
         DeleteObject(bg_brush);
     }
 
-    if (has_frame && fit_w > 0 && fit_h > 0 &&
-        bgra_topdown.size() >= static_cast<size_t>(fit_w) * fit_h * 4ULL) {
-        int pad = draw_border ? 2 : 0;
-        int avail_w = std::max(2, w - pad * 2);
-        int avail_h = std::max(2, h - pad * 2);
-        int draw_w = std::min(avail_w, static_cast<int>(fit_w));
-        int draw_h = std::min(avail_h, static_cast<int>(fit_h));
-        int off_x = pad + (avail_w - draw_w) / 2;
-        int off_y = pad + (avail_h - draw_h) / 2;
-
+    if (valid_frame) {
         BITMAPINFO bmi{};
         bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
         bmi.bmiHeader.biWidth = static_cast<LONG>(fit_w);
@@ -3255,20 +3324,37 @@ void DrawPreviewCanvasGdi(
         bmi.bmiHeader.biBitCount = 32;
         bmi.bmiHeader.biCompression = BI_RGB;
 
-        StretchDIBits(
-            mem_dc,
-            off_x,
-            off_y,
-            draw_w,
-            draw_h,
-            0,
-            0,
-            static_cast<int>(fit_w),
-            static_cast<int>(fit_h),
-            bgra_topdown.data(),
-            &bmi,
-            DIB_RGB_COLORS,
-            SRCCOPY);
+        if (draw_w == static_cast<int>(fit_w) && draw_h == static_cast<int>(fit_h)) {
+            // 1:1 direct DIB blit (bypasses GDI StretchDIBits scaling engine)
+            SetDIBitsToDevice(
+                mem_dc,
+                off_x,
+                off_y,
+                fit_w,
+                fit_h,
+                0,
+                0,
+                0,
+                fit_h,
+                bgra_topdown.data(),
+                &bmi,
+                DIB_RGB_COLORS);
+        } else {
+            StretchDIBits(
+                mem_dc,
+                off_x,
+                off_y,
+                draw_w,
+                draw_h,
+                0,
+                0,
+                static_cast<int>(fit_w),
+                static_cast<int>(fit_h),
+                bgra_topdown.data(),
+                &bmi,
+                DIB_RGB_COLORS,
+                SRCCOPY);
+        }
     } else {
         // Subtle dashed inner guide frame in standby state
         if (draw_border && w > 80 && h > 60) {
@@ -3320,9 +3406,11 @@ void DrawPreviewCanvasGdi(
     }
 
     BitBlt(dst_hdc, target_rc.left, target_rc.top, w, h, mem_dc, 0, 0, SRCCOPY);
-    SelectObject(mem_dc, old_bmp);
-    DeleteObject(mem_bmp);
-    DeleteDC(mem_dc);
+    if (temp_bmp) {
+        SelectObject(mem_dc, temp_old_bmp);
+        DeleteObject(temp_bmp);
+        DeleteDC(mem_dc);
+    }
 }
 
 class LiveMonitorWindow {
@@ -3439,11 +3527,14 @@ public:
 
         fullscreen_ = false;
         topmost_ = false;
-        last_seq_ = 0;
         last_ft_seq_ = 0;
         ft_samples_.clear();
         ft_stats_ = FrameTimeWindowStats{};
-        force_refresh_ = true;
+        target_cw_.store(static_cast<uint32_t>(std::max(2, client_w)), std::memory_order_relaxed);
+        target_ch_.store(static_cast<uint32_t>(std::max(2, client_h)), std::memory_order_relaxed);
+        target_iconic_.store(false, std::memory_order_relaxed);
+        force_resample_.store(true, std::memory_order_release);
+        paint_posted_.store(false, std::memory_order_release);
 
         hwnd_ = CreateWindowExW(
             0,
@@ -3465,28 +3556,47 @@ public:
         if (icon_big_) SendMessageW(hwnd_, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icon_big_));
         if (icon_small_) SendMessageW(hwnd_, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icon_small_));
 
-        SetTimer(hwnd_, kTimerId, 16, nullptr);
-        TickFrame(true);
+        RECT rc{};
+        GetClientRect(hwnd_, &rc);
+        target_cw_.store(static_cast<uint32_t>(std::max<LONG>(2, rc.right - rc.left)), std::memory_order_relaxed);
+        target_ch_.store(static_cast<uint32_t>(std::max<LONG>(2, rc.bottom - rc.top)), std::memory_order_relaxed);
+
+        // Low-frequency UI timer (250ms) handles only HUD text & toast expiry;
+        // actual 60fps NV12->BGRA sampling runs off-UI-thread via event-driven sampler_thread_.
+        SetTimer(hwnd_, kTimerId, 250, nullptr);
+        TickHudAndToast(true);
+        StartSamplerThread();
         ShowWindow(hwnd_, SW_SHOWNORMAL);
         UpdateWindow(hwnd_);
     }
 
     void CloseMonitor() {
+        StopSamplerThread();
         HWND w = hwnd_;
         hwnd_ = nullptr;
         if (w && IsWindow(w)) {
             KillTimer(w, kTimerId);
             DestroyWindow(w);
         }
+        backbuffer_.Reset();
         shm_.Close();
-        frame_bgra_.clear();
         ft_samples_.clear();
         ft_stats_ = FrameTimeWindowStats{};
-        has_live_frame_ = false;
+        last_ft_seq_ = 0;
+        {
+            std::lock_guard<std::mutex> lk(frame_mtx_);
+            frame_bgra_.clear();
+            has_live_frame_ = false;
+            fit_w_ = 0;
+            fit_h_ = 0;
+            src_w_ = 0;
+            src_h_ = 0;
+        }
     }
 
 private:
     static constexpr UINT_PTR kTimerId = 1;
+    static constexpr UINT kWmFrameReady = WM_APP + 17;
     static constexpr int kCmdShot = 3001;
     static constexpr int kCmdOpenDir = 3002;
     static constexpr int kCmdFullscreen = 3003;
@@ -3498,11 +3608,122 @@ private:
 
     const wchar_t* T(const wchar_t* zh, const wchar_t* en) const { return LText(lang_, zh, en); }
 
+    void StartSamplerThread() {
+        StopSamplerThread();
+        HWND target_hwnd = hwnd_;
+        if (!target_hwnd) return;
+        sampler_stop_.store(false, std::memory_order_release);
+        sampler_thread_ = std::thread([this, target_hwnd]() {
+            timeBeginPeriod(1);
+            ScopedMmcssPriority mmcss(L"Playback", THREAD_PRIORITY_ABOVE_NORMAL);
+
+            SharedCaptureConsumer worker_shm;
+            std::vector<uint8_t> worker_bgra;
+            uint64_t worker_last_seq = 0;
+            bool worker_had_live = false;
+            uint32_t prev_cw = 0;
+            uint32_t prev_ch = 0;
+
+            while (!sampler_stop_.load(std::memory_order_acquire)) {
+                if (target_iconic_.load(std::memory_order_relaxed)) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+                    continue;
+                }
+
+                if (!worker_shm.IsOpen()) {
+                    worker_shm.Open(kDefaultShmName);
+                }
+
+                uint32_t cw = std::max<uint32_t>(2U, target_cw_.load(std::memory_order_relaxed));
+                uint32_t ch = std::max<uint32_t>(2U, target_ch_.load(std::memory_order_relaxed));
+                bool force = force_resample_.exchange(false, std::memory_order_acq_rel) ||
+                             (cw != prev_cw || ch != prev_ch);
+
+                if (!force && worker_shm.IsOpen() && worker_shm.IsProducerAlive()) {
+                    // Event-driven wakeup on producer publish (zero 15.6ms WM_TIMER quantization!)
+                    worker_shm.WaitForNewVideoFrame(worker_last_seq, 25U, FrameWaitChannel::Preview);
+                    if (sampler_stop_.load(std::memory_order_acquire)) {
+                        break;
+                    }
+                    cw = std::max<uint32_t>(2U, target_cw_.load(std::memory_order_relaxed));
+                    ch = std::max<uint32_t>(2U, target_ch_.load(std::memory_order_relaxed));
+                    if (force_resample_.exchange(false, std::memory_order_acq_rel) ||
+                        cw != prev_cw || ch != prev_ch) {
+                        force = true;
+                    }
+                }
+
+                bool updated = false;
+                uint32_t fit_w = 0, fit_h = 0, sw = 0, sh = 0;
+                bool alive = worker_shm.ReadLatestPreviewBGRA32(
+                    cw, ch, force, worker_last_seq, worker_bgra, fit_w, fit_h, sw, sh, &updated);
+
+                if (alive) {
+                    prev_cw = cw;
+                    prev_ch = ch;
+                    if (updated || !worker_had_live) {
+                        worker_had_live = true;
+                        {
+                            std::lock_guard<std::mutex> lk(frame_mtx_);
+                            has_live_frame_ = true;
+                            fit_w_ = fit_w;
+                            fit_h_ = fit_h;
+                            src_w_ = sw;
+                            src_h_ = sh;
+                            frame_bgra_.swap(worker_bgra);
+                        }
+                        if (!paint_posted_.exchange(true, std::memory_order_acq_rel)) {
+                            PostMessageW(target_hwnd, kWmFrameReady, 0, 0);
+                        }
+                    }
+                } else {
+                    if (worker_had_live) {
+                        worker_had_live = false;
+                        worker_last_seq = 0;
+                        {
+                            std::lock_guard<std::mutex> lk(frame_mtx_);
+                            has_live_frame_ = false;
+                            fit_w_ = 0;
+                            fit_h_ = 0;
+                            src_w_ = 0;
+                            src_h_ = 0;
+                        }
+                        if (!paint_posted_.exchange(true, std::memory_order_acq_rel)) {
+                            PostMessageW(target_hwnd, kWmFrameReady, 0, 0);
+                        }
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                }
+            }
+
+            worker_shm.Close();
+            timeEndPeriod(1);
+        });
+    }
+
+    void StopSamplerThread() {
+        sampler_stop_.store(true, std::memory_order_release);
+        if (sampler_thread_.joinable()) {
+            sampler_thread_.join();
+        }
+        paint_posted_.store(false, std::memory_order_release);
+    }
+
+    void GetFrameMeta(bool& live, uint32_t& sw, uint32_t& sh) const {
+        std::lock_guard<std::mutex> lk(frame_mtx_);
+        live = has_live_frame_;
+        sw = src_w_;
+        sh = src_h_;
+    }
+
     void UpdateTitleBar() {
         if (!hwnd_ || fullscreen_) return;
+        bool live = false;
+        uint32_t sw = 0, sh = 0;
+        GetFrameMeta(live, sw, sh);
         std::wstring t = L"TJCap Live Monitor";
-        if (has_live_frame_ && src_w_ > 0 && src_h_ > 0) {
-            t += L" (" + std::to_wstring(src_w_) + L"×" + std::to_wstring(src_h_) + L")";
+        if (live && sw > 0 && sh > 0) {
+            t += L" (" + std::to_wstring(sw) + L"×" + std::to_wstring(sh) + L")";
         }
         if (topmost_) t += T(L" [置頂]", L" [On Top]");
         t += T(L" — F11: 全螢幕 ｜ Tab: HUD ｜ F12: 截圖",
@@ -3533,7 +3754,7 @@ private:
                     mi.rcMonitor.bottom - mi.rcMonitor.top,
                     SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
                 fullscreen_ = true;
-                force_refresh_ = true;
+                force_resample_.store(true, std::memory_order_release);
                 ShowToast(
                     T(L"無邊框全螢幕（Esc 退出｜Tab 切換影格時間 HUD）",
                       L"Borderless Fullscreen (Esc to exit | Tab for Frame-Time HUD)"),
@@ -3551,7 +3772,7 @@ private:
                 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
             fullscreen_ = false;
-            force_refresh_ = true;
+            force_resample_.store(true, std::memory_order_release);
             last_title_.clear();
             UpdateTitleBar();
         }
@@ -3575,9 +3796,15 @@ private:
             1600);
     }
 
-    void RefreshFrameTimeHudData() {
-        shm_.ReadStreamHealth(hud_snap_);
-        hud_text_ = FormatLiveMonitorHudBadge(hud_snap_, lang_);
+    void RefreshFrameTimeSamplesOnly() {
+        if (!shm_.IsOpen()) {
+            shm_.Open(kDefaultShmName);
+        }
+        if (!hud_snap_.active || hud_snap_.waiting_first_frame) {
+            if (shm_.ReadStreamHealth(hud_snap_)) {
+                hud_text_ = FormatLiveMonitorHudBadge(hud_snap_, lang_);
+            }
+        }
         if (show_frametime_graph_ && hud_snap_.active && !hud_snap_.waiting_first_frame) {
             shm_.ReadRecentFrameTimeSamples(ft_samples_, 160U);
             ft_stats_ = AnalyzeFrameTimeWindow(
@@ -3587,6 +3814,28 @@ private:
                 hud_snap_.mock_source,
                 hud_snap_.last_frame_age_ms);
             last_ft_seq_ = ft_samples_.empty() ? 0ULL : ft_samples_.back().frame_seq;
+        }
+    }
+
+    void RefreshFrameTimeHudData() {
+        if (!shm_.IsOpen()) {
+            shm_.Open(kDefaultShmName);
+        }
+        bool alive = shm_.ReadStreamHealth(hud_snap_);
+        hud_text_ = alive ? FormatLiveMonitorHudBadge(hud_snap_, lang_) : std::wstring{};
+        if (alive && show_frametime_graph_ && hud_snap_.active && !hud_snap_.waiting_first_frame) {
+            shm_.ReadRecentFrameTimeSamples(ft_samples_, 160U);
+            ft_stats_ = AnalyzeFrameTimeWindow(
+                ft_samples_.data(),
+                ft_samples_.size(),
+                hud_snap_.high_refresh,
+                hud_snap_.mock_source,
+                hud_snap_.last_frame_age_ms);
+            last_ft_seq_ = ft_samples_.empty() ? 0ULL : ft_samples_.back().frame_seq;
+        } else if (!alive) {
+            ft_samples_.clear();
+            ft_stats_ = FrameTimeWindowStats{};
+            last_ft_seq_ = 0;
         }
     }
 
@@ -3627,14 +3876,17 @@ private:
     }
 
     void FitWindowToSourceAspect() {
-        if (!hwnd_ || src_w_ == 0 || src_h_ == 0) return;
+        bool live = false;
+        uint32_t sw = 0, sh = 0;
+        GetFrameMeta(live, sw, sh);
+        if (!hwnd_ || sw == 0 || sh == 0) return;
         if (fullscreen_) ToggleFullscreen();
 
         RECT rc{};
         GetClientRect(hwnd_, &rc);
         int cur_cw = std::max(240, static_cast<int>(rc.right - rc.left));
         int target_cw = cur_cw;
-        int target_ch = static_cast<int>((static_cast<int64_t>(target_cw) * src_h_ + src_w_ / 2) / src_w_);
+        int target_ch = static_cast<int>((static_cast<int64_t>(target_cw) * sh + sw / 2) / sw);
 
         MONITORINFO mi{};
         mi.cbSize = sizeof(mi);
@@ -3642,7 +3894,7 @@ private:
             int max_h = (mi.rcWork.bottom - mi.rcWork.top) * 86 / 100;
             if (target_ch > max_h) {
                 target_ch = max_h;
-                target_cw = static_cast<int>((static_cast<int64_t>(target_ch) * src_w_ + src_h_ / 2) / src_h_);
+                target_cw = static_cast<int>((static_cast<int64_t>(target_ch) * sw + sh / 2) / sh);
             }
         }
 
@@ -3658,12 +3910,16 @@ private:
             adj.right - adj.left,
             adj.bottom - adj.top,
             SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-        force_refresh_ = true;
+        force_resample_.store(true, std::memory_order_release);
     }
 
     void ShowContextMenu(int screen_x, int screen_y) {
         HMENU menu = CreatePopupMenu();
         if (!menu) return;
+        bool live = false;
+        uint32_t sw = 0, sh = 0;
+        GetFrameMeta(live, sw, sh);
+
         AppendMenuW(
             menu,
             MF_STRING,
@@ -3700,7 +3956,7 @@ private:
             T(L"視窗永遠置頂\tCtrl+T", L"Always on Top\tCtrl+T"));
         AppendMenuW(
             menu,
-            MF_STRING | ((has_live_frame_ && src_w_ > 0) ? 0 : MF_GRAYED),
+            MF_STRING | ((live && sw > 0) ? 0 : MF_GRAYED),
             kCmdFitAspect,
             T(L"依來源比例調整視窗", L"Fit Window to Source Aspect"));
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -3716,32 +3972,8 @@ private:
         DestroyMenu(menu);
     }
 
-    void TickFrame(bool force) {
+    void TickHudAndToast(bool force) {
         if (!hwnd_ || IsIconic(hwnd_)) return;
-
-        RECT rc{};
-        GetClientRect(hwnd_, &rc);
-        uint32_t cw = static_cast<uint32_t>(std::max<LONG>(2, rc.right - rc.left));
-        uint32_t ch = static_cast<uint32_t>(std::max<LONG>(2, rc.bottom - rc.top));
-
-        if (!shm_.IsOpen()) {
-            shm_.Open(kDefaultShmName);
-        }
-
-        bool updated = false;
-        uint32_t fit_w = 0, fit_h = 0, sw = 0, sh = 0;
-        bool alive = shm_.ReadLatestPreviewBGRA32(
-            cw,
-            ch,
-            force || force_refresh_,
-            last_seq_,
-            frame_bgra_,
-            fit_w,
-            fit_h,
-            sw,
-            sh,
-            &updated);
-        force_refresh_ = false;
 
         uint64_t now_tick = GetTickCount64();
         bool toast_expired = (!toast_text_.empty() && now_tick >= toast_until_ms_);
@@ -3752,56 +3984,39 @@ private:
         bool hud_changed = false;
         if (show_hud_ && (force || now_tick >= next_hud_sample_ms_)) {
             next_hud_sample_ms_ = now_tick + 250ULL;
-            shm_.ReadStreamHealth(hud_snap_);
-            std::wstring next_hud = FormatLiveMonitorHudBadge(hud_snap_, lang_);
+            if (!shm_.IsOpen()) {
+                shm_.Open(kDefaultShmName);
+            }
+            bool alive = shm_.ReadStreamHealth(hud_snap_);
+            std::wstring next_hud = alive ? FormatLiveMonitorHudBadge(hud_snap_, lang_) : std::wstring{};
             if (next_hud != hud_text_) {
                 hud_text_ = std::move(next_hud);
                 hud_changed = true;
             }
+            if (show_frametime_graph_) {
+                if (alive && hud_snap_.active && !hud_snap_.waiting_first_frame) {
+                    shm_.ReadRecentFrameTimeSamples(ft_samples_, 160U);
+                    uint64_t newest_seq = ft_samples_.empty() ? 0ULL : ft_samples_.back().frame_seq;
+                    ft_stats_ = AnalyzeFrameTimeWindow(
+                        ft_samples_.data(),
+                        ft_samples_.size(),
+                        hud_snap_.high_refresh,
+                        hud_snap_.mock_source,
+                        hud_snap_.last_frame_age_ms);
+                    if (newest_seq != last_ft_seq_ || (!hud_snap_.mock_source && hud_snap_.last_frame_age_ms > 45ULL)) {
+                        last_ft_seq_ = newest_seq;
+                        hud_changed = true;
+                    }
+                } else if (!ft_samples_.empty()) {
+                    ft_samples_.clear();
+                    ft_stats_ = FrameTimeWindowStats{};
+                    last_ft_seq_ = 0;
+                    hud_changed = true;
+                }
+            }
         }
 
-        if (show_hud_ && show_frametime_graph_ && alive &&
-            (force || updated || now_tick >= next_ft_sample_ms_)) {
-            next_ft_sample_ms_ = now_tick + 50ULL;
-            if (!hud_snap_.active || hud_snap_.waiting_first_frame) {
-                shm_.ReadStreamHealth(hud_snap_);
-                hud_text_ = FormatLiveMonitorHudBadge(hud_snap_, lang_);
-            }
-            shm_.ReadRecentFrameTimeSamples(ft_samples_, 160U);
-            uint64_t newest_seq = ft_samples_.empty() ? 0ULL : ft_samples_.back().frame_seq;
-            ft_stats_ = AnalyzeFrameTimeWindow(
-                ft_samples_.data(),
-                ft_samples_.size(),
-                hud_snap_.high_refresh,
-                hud_snap_.mock_source,
-                hud_snap_.last_frame_age_ms);
-            if (newest_seq != last_ft_seq_ || (!hud_snap_.mock_source && hud_snap_.last_frame_age_ms > 45ULL)) {
-                last_ft_seq_ = newest_seq;
-                hud_changed = true;
-            }
-        }
-
-        if (alive) {
-            bool dim_changed = (!has_live_frame_ || sw != src_w_ || sh != src_h_);
-            has_live_frame_ = true;
-            fit_w_ = fit_w;
-            fit_h_ = fit_h;
-            src_w_ = sw;
-            src_h_ = sh;
-            if (dim_changed) {
-                UpdateTitleBar();
-            }
-            if (updated || dim_changed || toast_expired || hud_changed) {
-                InvalidateRect(hwnd_, nullptr, FALSE);
-            }
-        } else if (has_live_frame_ || toast_expired || hud_changed) {
-            has_live_frame_ = false;
-            last_seq_ = 0;
-            last_ft_seq_ = 0;
-            ft_samples_.clear();
-            ft_stats_ = FrameTimeWindowStats{};
-            hud_text_.clear();
-            UpdateTitleBar();
+        if (toast_expired || hud_changed) {
             InvalidateRect(hwnd_, nullptr, FALSE);
         }
     }
@@ -3839,19 +4054,35 @@ private:
                         suggested->bottom - suggested->top,
                         SWP_NOZORDER | SWP_NOACTIVATE);
                 }
+                force_resample_.store(true, std::memory_order_release);
                 InvalidateRect(hwnd_, nullptr, FALSE);
                 return 0;
             }
 
-            case WM_SIZE:
-                force_refresh_ = true;
-                TickFrame(true);
+            case WM_SIZE: {
+                RECT rc{};
+                GetClientRect(hwnd_, &rc);
+                target_iconic_.store(wParam == SIZE_MINIMIZED || IsIconic(hwnd_), std::memory_order_relaxed);
+                target_cw_.store(static_cast<uint32_t>(std::max<LONG>(2, rc.right - rc.left)), std::memory_order_relaxed);
+                target_ch_.store(static_cast<uint32_t>(std::max<LONG>(2, rc.bottom - rc.top)), std::memory_order_relaxed);
+                force_resample_.store(true, std::memory_order_release);
                 InvalidateRect(hwnd_, nullptr, FALSE);
                 return 0;
+            }
+
+            case kWmFrameReady: {
+                paint_posted_.store(false, std::memory_order_release);
+                if (show_hud_ && show_frametime_graph_) {
+                    RefreshFrameTimeSamplesOnly();
+                }
+                UpdateTitleBar();
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return 0;
+            }
 
             case WM_TIMER:
                 if (wParam == kTimerId) {
-                    TickFrame(false);
+                    TickHudAndToast(false);
                 }
                 return 0;
 
@@ -3860,6 +4091,7 @@ private:
                 HDC hdc = BeginPaint(hwnd_, &ps);
                 RECT rc{};
                 GetClientRect(hwnd_, &rc);
+                std::lock_guard<std::mutex> lk(frame_mtx_);
                 std::wstring badge;
                 bool is_toast = false;
                 if (!toast_text_.empty() && GetTickCount64() < toast_until_ms_) {
@@ -3900,6 +4132,7 @@ private:
                     font_bold_,
                     font_normal_,
                     false,
+                    &backbuffer_,
                     ft_hud_ptr);
                 EndPaint(hwnd_, &ps);
                 return 0;
@@ -4004,19 +4237,27 @@ private:
     UINT dpi_ = 96;
     AppLanguage lang_ = AppLanguage::ZhTW;
     HBRUSH dark_bg_brush_ = nullptr;
+    CachedGdiBackbuffer backbuffer_;
 
     std::function<void(HWND)> on_screenshot_;
     std::function<void()> on_open_folder_;
 
-    SharedCaptureConsumer shm_;
-    uint64_t last_seq_ = 0;
-    bool force_refresh_ = true;
+    SharedCaptureConsumer shm_;  // UI-thread O(1) telemetry/dimensions handle only
+    mutable std::mutex frame_mtx_;
     bool has_live_frame_ = false;
     uint32_t fit_w_ = 0;
     uint32_t fit_h_ = 0;
     uint32_t src_w_ = 0;
     uint32_t src_h_ = 0;
     std::vector<uint8_t> frame_bgra_;
+
+    std::atomic<bool> sampler_stop_{false};
+    std::atomic<bool> force_resample_{true};
+    std::atomic<bool> paint_posted_{false};
+    std::atomic<bool> target_iconic_{false};
+    std::atomic<uint32_t> target_cw_{1120};
+    std::atomic<uint32_t> target_ch_{630};
+    std::thread sampler_thread_;
 
     bool fullscreen_ = false;
     bool topmost_ = false;
@@ -6974,7 +7215,8 @@ private:
             idle_sub,
             font_bold_,
             font_normal_,
-            hover_preview_card_);
+            hover_preview_card_,
+            &inline_backbuffer_);
     }
 
     void TakeFullResolutionScreenshot(HWND source_hwnd) {
@@ -7456,6 +7698,7 @@ private:
                 return 0;
 
             case WM_DESTROY:
+                inline_backbuffer_.Reset();
                 if (font_normal_) DeleteObject(font_normal_);
                 if (font_bold_) DeleteObject(font_bold_);
                 if (font_title_) DeleteObject(font_title_);
@@ -7567,6 +7810,7 @@ private:
     uint32_t inline_src_h_ = 0;
     uint32_t inline_bitrate_kbps_ = 0;
     std::vector<uint8_t> inline_bgra_;
+    CachedGdiBackbuffer inline_backbuffer_;
     std::wstring inline_toast_text_;
     uint64_t inline_toast_until_ms_ = 0;
     std::unique_ptr<LiveMonitorWindow> live_monitor_;

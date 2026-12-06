@@ -1,22 +1,23 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
 PackageIdentifier: joey971018yt.TJCap-for-iOS
-PackageVersion: 2.2.6
+PackageVersion: 3.0.1
 PackageLocale: en-US
 Publisher: TJCap Project
 PublisherUrl: https://github.com/joey971018yt
-PublisherSupportUrl: https://github.com/joey971018yt/TJCap-for-iOS/issues
-PackageName: TJCap for iOS
-PackageUrl: https://github.com/joey971018yt/TJCap-for-iOS
+PublisherSupportUrl: https://github.com/joey971018yt/TJCap-Vcam/issues
+PackageName: TJCap
+PackageUrl: https://github.com/joey971018yt/TJCap-Vcam
 License: Apache-2.0
-LicenseUrl: https://github.com/joey971018yt/TJCap-for-iOS/blob/main/LICENSE
-ShortDescription: Wired USB virtual capture card for iPhone and iPad on Windows 10/11.
+LicenseUrl: https://github.com/joey971018yt/TJCap-Vcam/blob/main/LICENSE
+ShortDescription: Wired USB virtual capture card for iPhone, iPad, and Android on Windows 10/11.
 Description: >-
-  Streams up to native 2K+ 60fps video and 48kHz stereo audio from iPhone or iPad over USB into OBS Studio, Discord, and Zoom via DirectShow. Includes standalone iTunes-free pairing, D3D11VA hardware H.264 decoding, fullscreen monitor, and lossless PNG capture.
+  Streams up to native 2K+/4K 60fps (up to 120fps on Android) video and 48kHz stereo audio over USB into OBS Studio, Discord, and Zoom via DirectShow. Includes standalone iTunes-free iOS pairing, zero-APK Android ADB capture, D3D11VA hardware H.264 decoding, fullscreen monitor, and lossless PNG capture.
 Moniker: tjcap-for-ios
 Tags:
   - ios
   - iphone
   - ipad
+  - android
   - capture-card
   - virtual-camera
   - screen-mirroring
@@ -24,6 +25,6 @@ Tags:
   - streaming
   - directshow
   - quicktime
-ReleaseNotesUrl: https://github.com/joey971018yt/TJCap-for-iOS/releases/tag/v2.2.6
+ReleaseNotesUrl: https://github.com/joey971018yt/TJCap-Vcam/releases/tag/v3.0.1
 ManifestType: defaultLocale
 ManifestVersion: 1.6.0

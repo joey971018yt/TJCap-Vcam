@@ -4,11 +4,11 @@
 
 #define IOS_VCAM_VER_MAJOR 3
 #define IOS_VCAM_VER_MINOR 0
-#define IOS_VCAM_VER_PATCH 0
+#define IOS_VCAM_VER_PATCH 1
 #define IOS_VCAM_VER_BUILD 0
-#define IOS_VCAM_VER_STR          "3.0.0.0"
-#define IOS_VCAM_VER_DISPLAY_STR  "3.0.0"
-#define IOS_VCAM_VER_DISPLAY_WSTR L"3.0.0"
+#define IOS_VCAM_VER_STR          "3.0.1.0"
+#define IOS_VCAM_VER_DISPLAY_STR  "3.0.1"
+#define IOS_VCAM_VER_DISPLAY_WSTR L"3.0.1"
 
 #define IOS_VCAM_GITHUB_OWNER     "joey971018yt"
 #define IOS_VCAM_GITHUB_REPO      "TJCap-Vcam"

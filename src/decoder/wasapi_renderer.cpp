@@ -1,5 +1,6 @@
 #include "ios_vcam/wasapi_renderer.h"
 #include "ios_vcam/diagnostics.h"
+#include "ios_vcam/mmcss_guard.h"
 #include "ios_vcam/shared_ipc.h"
 
 #include <algorithm>
@@ -254,6 +255,7 @@ std::string QueryFriendlyName(IMMDevice* dev) {
 void WasapiAudioRouter::WorkerLoop(std::string shm_name, std::wstring device_id) {
 #ifdef _WIN32
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    ScopedMmcssPriority mmcss(L"Pro Audio", THREAD_PRIORITY_TIME_CRITICAL);
 
     const bool follow_default = device_id.empty();
     IMMDeviceEnumerator* enumerator = nullptr;

@@ -271,8 +271,11 @@ MfH264Decoder::~MfH264Decoder() {
 }
 
 bool MfH264Decoder::Initialize(bool prefer_d3d11_hw, std::string* out_error) {
-    gpu_adapter_name_.clear();
-    init_stage_note_.clear();
+    {
+        std::lock_guard<std::mutex> lk(diag_mtx_);
+        gpu_adapter_name_.clear();
+        init_stage_note_.clear();
+    }
     input_samples_.store(0, std::memory_order_relaxed);
     input_fail_count_.store(0, std::memory_order_relaxed);
     decoded_frames_.store(0, std::memory_order_relaxed);
@@ -306,6 +309,8 @@ bool MfH264Decoder::Initialize(bool prefer_d3d11_hw, std::string* out_error) {
         return false;
     }
 
+    std::string adapter_name;
+    std::string stage_note;
     IMFAttributes* attrs = nullptr;
     if (SUCCEEDED(impl_->decoder->GetAttributes(&attrs)) && attrs) {
         // Enable zero-B-frame low-latency mode
@@ -351,7 +356,7 @@ bool MfH264Decoder::Initialize(bool prefer_d3d11_hw, std::string* out_error) {
                                               static_cast<unsigned>(desc.DeviceId),
                                               static_cast<unsigned long long>(desc.DedicatedVideoMemory / (1024ULL * 1024ULL)),
                                               static_cast<unsigned>(chosen));
-                                gpu_adapter_name_ = std::string(name_utf8) + vend;
+                                adapter_name = std::string(name_utf8) + vend;
                             }
                             adapter->Release();
                         }
@@ -369,7 +374,7 @@ bool MfH264Decoder::Initialize(bool prefer_d3d11_hw, std::string* out_error) {
                     HMODULE mfplat_mod = GetModuleHandleW(L"mfplat.dll");
                     auto create_dxgi_mgr = mfplat_mod
                                                ? reinterpret_cast<PFN_MFCreateDXGIDeviceManager>(
-                                                     GetProcAddress(mfplat_mod, "MFCreateDXGIDeviceManager"))
+                                                     reinterpret_cast<void*>(GetProcAddress(mfplat_mod, "MFCreateDXGIDeviceManager")))
                                                : nullptr;
                     if (create_dxgi_mgr &&
                         SUCCEEDED(create_dxgi_mgr(&impl_->dxgi_reset_token, &impl_->dxgi_mgr)) &&
@@ -378,21 +383,26 @@ bool MfH264Decoder::Initialize(bool prefer_d3d11_hw, std::string* out_error) {
                             SUCCEEDED(impl_->decoder->ProcessMessage(
                                 MFT_MESSAGE_SET_D3D_MANAGER,
                                 reinterpret_cast<ULONG_PTR>(impl_->dxgi_mgr)))) {
-                            hw_accelerated_ = true;
+                            hw_accelerated_.store(true, std::memory_order_release);
                         } else {
-                            init_stage_note_ = "MFT_MESSAGE_SET_D3D_MANAGER rejected -> software decode";
+                            stage_note = "MFT_MESSAGE_SET_D3D_MANAGER rejected -> software decode";
                         }
                     } else {
-                        init_stage_note_ = "MFCreateDXGIDeviceManager unavailable -> software decode";
+                        stage_note = "MFCreateDXGIDeviceManager unavailable -> software decode";
                     }
                 } else {
-                    init_stage_note_ = "D3D11CreateDevice(VIDEO_SUPPORT) failed -> software decode";
+                    stage_note = "D3D11CreateDevice(VIDEO_SUPPORT) failed -> software decode";
                 }
             } else {
-                init_stage_note_ = "H.264 MFT not D3D11-aware -> software decode";
+                stage_note = "H.264 MFT not D3D11-aware -> software decode";
             }
         }
         attrs->Release();
+    }
+    {
+        std::lock_guard<std::mutex> lk(diag_mtx_);
+        gpu_adapter_name_ = std::move(adapter_name);
+        init_stage_note_ = std::move(stage_note);
     }
 
     if (!impl_->ConfigureInputType(1920, 1080) || !impl_->NegotiateOutputType()) {
@@ -429,19 +439,26 @@ void MfH264Decoder::Shutdown() {
         MFShutdown();
         impl_->mf_started = false;
     }
-    hw_accelerated_ = false;
+    hw_accelerated_.store(false, std::memory_order_release);
 #endif
 }
 
 std::string MfH264Decoder::GetDecoderDiagSummary() const {
+    std::string gpu_name;
+    std::string note;
+    {
+        std::lock_guard<std::mutex> lk(diag_mtx_);
+        gpu_name = gpu_adapter_name_;
+        note = init_stage_note_;
+    }
     char buf[512] = {0};
     std::snprintf(
         buf,
         sizeof(buf),
         "mode=%s gpu=\"%s\" coded=%ux%u crop=%ux%u in=%llu in_fail=%llu out_frames=%llu stream_change=%llu "
         "last_in_hr=0x%08X last_out_hr=0x%08X%s%s",
-        hw_accelerated_ ? "D3D11-HW" : "Software",
-        gpu_adapter_name_.empty() ? "n/a" : gpu_adapter_name_.c_str(),
+        hw_accelerated_.load(std::memory_order_acquire) ? "D3D11-HW" : "Software",
+        gpu_name.empty() ? "n/a" : gpu_name.c_str(),
         diag_coded_w_.load(std::memory_order_relaxed),
         diag_coded_h_.load(std::memory_order_relaxed),
         diag_crop_w_.load(std::memory_order_relaxed),
@@ -452,8 +469,8 @@ std::string MfH264Decoder::GetDecoderDiagSummary() const {
         static_cast<unsigned long long>(stream_change_count_.load(std::memory_order_relaxed)),
         static_cast<unsigned>(last_input_hr_.load(std::memory_order_relaxed)),
         static_cast<unsigned>(last_output_hr_.load(std::memory_order_relaxed)),
-        init_stage_note_.empty() ? "" : " note=",
-        init_stage_note_.c_str());
+        note.empty() ? "" : " note=",
+        note.c_str());
     return std::string(buf);
 }
 

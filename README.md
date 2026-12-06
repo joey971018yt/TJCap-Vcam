@@ -48,9 +48,9 @@
 
 可於 [Releases](https://github.com/joey971018yt/TJCap-Vcam/releases) 取得 Windows x64 安裝版或便攜版（舊版 `TJCap for iOS` 使用者亦可透過程式內更新升級）：
 
-1. **安裝版（建議）**：`TJCap-Setup-v3.0.1.exe`  
+1. **安裝版（建議）**：`TJCap-Setup-v3.1.0.exe`  
    自動註冊 `TJCap (Video)` / `TJCap (Audio)` DirectShow 虛擬擷取卡、安裝 WHQL 簽章 `libusb0` 服務並清理舊版捷徑。
-2. **免安裝便攜版**：`TJCap-Portable-v3.0.1.zip`  
+2. **免安裝便攜版**：`TJCap-Portable-v3.1.0.zip`  
    完整解壓縮後執行 `TJCap.exe`。
 
 ### 快速開始

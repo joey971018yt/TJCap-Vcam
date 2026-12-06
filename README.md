@@ -31,7 +31,7 @@
 - **iOS 有線直連（免裝 iTunes）**：實作 Apple QuickTime / Valeria (`SubClass 0x2A`) 媒體協定，內建 `usbmux` + `lockdownd` 免 iTunes 信任配對引擎（Windows 原生 `BCrypt` 憑證），若已安裝 iTunes / Apple 裝置則自動共存。
 - **Android 零驅動過濾直連**：內建 ADB + `tjcap-server.jar`（免裝手機端 App，最高 120 FPS，預設手機自動靜音、僅電腦與 OBS 發聲）；另附 `TJCap Companion APK` + USB AOA 免開 USB 偵錯備援模式。
 - **原生比例輸出與硬體解碼**：保留手機 / 平板原始比例（無黑邊），並提供固定 16:9 畫布；預設以 `D3D11VA` GPU 硬體解碼，顯卡驅動重置（TDR）時自動切換 CPU 軟解。
-- **電腦音訊監聽與獨立監視器**：預設跟隨 Windows 預設播放裝置並支援耳機 / 藍牙熱切換重連；內建獨立無邊框全螢幕視窗（`F11`）、即時遙測 HUD（`Tab`）與原圖 PNG 截圖（`F12`，同步寫入剪貼簿）。
+- **電腦音訊監聽與獨立監視器**：預設跟隨 Windows 預設播放裝置並支援耳機 / 藍牙熱切換重連；內建獨立無邊框全螢幕視窗（`F11`）、RivaTuner 風格即時影格時間折線圖 HUD（`Tab` 切換、`G` 精簡模式，一眼分辨手機端 VFR / USB 線材抖動 / PC 解碼負載）與原圖 PNG 截圖（`F12`，同步寫入剪貼簿）。
 
 | 項目 | TJCap (iOS + Android) | 無線投屏軟體 | HDMI 擷取卡 + 轉接頭 |
 | :--- | :--- | :--- | :--- |

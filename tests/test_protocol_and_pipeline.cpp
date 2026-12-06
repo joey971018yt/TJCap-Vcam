@@ -2143,6 +2143,144 @@ bool TestBatch1SmoothnessOptimizations() {
     return true;
 }
 
+bool TestFrameTimeGraphClassificationAndShmRing() {
+    // 1. 60fps & 120fps smooth baselines
+    ASSERT_TRUE(
+        ClassifyFrameTimeSample(16700U, 16667U, 1800U, 3200U, kStreamFlagHwAccelerated, false) ==
+            FrameDropCause::Smooth,
+        "Steady 60fps with fast decode must classify as Smooth");
+    ASSERT_TRUE(
+        ClassifyFrameTimeSample(
+            8350U, 8333U, 1400U, 2400U, kStreamFlagHwAccelerated | kStreamFlagHighRefresh, false) ==
+            FrameDropCause::Smooth,
+        "Steady 120fps with fast decode must classify as Smooth");
+
+    // 2. Phone-side VFR (30fps pacing, long static pause, or 60fps under 120fps target)
+    ASSERT_TRUE(
+        ClassifyFrameTimeSample(33500U, 33333U, 1700U, 2900U, kStreamFlagHwAccelerated, false) ==
+            FrameDropCause::PhoneVfr,
+        "30fps mobile pacing matching PTS delta must classify as PhoneVfr");
+    ASSERT_TRUE(
+        ClassifyFrameTimeSample(500000U, 492000U, 1500U, 2600U, kStreamFlagHwAccelerated, false) ==
+            FrameDropCause::PhoneVfr,
+        "500ms static screen VFR pause with <2% drift must classify as PhoneVfr (not USB jitter)");
+    ASSERT_TRUE(
+        ClassifyFrameTimeSample(
+            16700U, 16667U, 1500U, 2600U, kStreamFlagHwAccelerated | kStreamFlagHighRefresh, false) ==
+            FrameDropCause::PhoneVfr,
+        "60fps phone output under 120fps target must classify as PhoneVfr");
+
+    // 3. USB cable / transport jitter (delayed arrival vs steady PTS, plus catch-up burst bunching)
+    ASSERT_TRUE(
+        ClassifyFrameTimeSample(38500U, 16667U, 1600U, 3000U, kStreamFlagHwAccelerated, false) ==
+            FrameDropCause::UsbJitter,
+        "38.5ms host arrival on 16.7ms phone PTS with fast PC decode must classify as UsbJitter");
+    ASSERT_TRUE(
+        ClassifyFrameTimeSample(4000U, 16667U, 1500U, 2800U, kStreamFlagHwAccelerated, false) ==
+            FrameDropCause::UsbJitter,
+        "4ms burst catch-up arrival on 16.7ms phone PTS must classify as UsbJitter");
+
+    // 4. PC decode / pipeline load (high decode/pipeline ms or decoder packet drop)
+    ASSERT_TRUE(
+        ClassifyFrameTimeSample(24000U, 16667U, 12800U, 15200U, 0U, false) ==
+            FrameDropCause::PcDecodeLoad,
+        "15.2ms PC decode+scale load at 60fps must classify as PcDecodeLoad");
+    ASSERT_TRUE(
+        ClassifyFrameTimeSample(
+            11500U, 8333U, 6400U, 7800U, kStreamFlagHighRefresh, false) ==
+            FrameDropCause::PcDecodeLoad,
+        "7.8ms PC decode+scale load at 120fps must classify as PcDecodeLoad");
+    ASSERT_TRUE(
+        ClassifyFrameTimeSample(16700U, 16667U, 2000U, 3000U, kStreamFlagHwAccelerated, true) ==
+            FrameDropCause::PcDecodeLoad,
+        "Decoder frame drop must always classify as PcDecodeLoad");
+
+    // 5. Rolling window analyzer (P99, 1% Low FPS, dominant bottleneck verdict)
+    {
+        std::vector<FrameTimeSample> vfr_win(100);
+        for (size_t i = 0; i < vfr_win.size(); ++i) {
+            vfr_win[i].frame_seq = i + 1U;
+            vfr_win[i].frame_interval_us = (i % 5U == 0U) ? 33400U : 16700U;
+            vfr_win[i].pts_delta_us = (i % 5U == 0U) ? 33333U : 16667U;
+            vfr_win[i].pipeline_us = 2900U;
+            vfr_win[i].cause = static_cast<uint8_t>(
+                (i % 5U == 0U) ? FrameDropCause::PhoneVfr : FrameDropCause::Smooth);
+        }
+        FrameTimeWindowStats st = AnalyzeFrameTimeWindow(vfr_win.data(), vfr_win.size(), false, false, 16ULL);
+        ASSERT_TRUE(st.dominant_cause == FrameDropCause::PhoneVfr && st.vfr_count == 20U &&
+                        st.usb_jitter_count == 0U && st.pc_load_count == 0U,
+                    "VFR window dominant cause and counts mismatch");
+        ASSERT_TRUE(st.p99_frame_ms >= 33.0 && st.low_1pct_fps > 28.0 && st.low_1pct_fps < 32.0,
+                    "P99 and 1% Low FPS calculation mismatch");
+    }
+    {
+        std::vector<FrameTimeSample> usb_win(60);
+        for (size_t i = 0; i < usb_win.size(); ++i) {
+            usb_win[i].frame_seq = i + 1U;
+            usb_win[i].pts_delta_us = 16667U;
+            usb_win[i].pipeline_us = 3000U;
+            if (i == 20U || i == 40U) {
+                usb_win[i].frame_interval_us = 41000U;
+                usb_win[i].cause = static_cast<uint8_t>(FrameDropCause::UsbJitter);
+            } else {
+                usb_win[i].frame_interval_us = 16700U;
+                usb_win[i].cause = static_cast<uint8_t>(FrameDropCause::Smooth);
+            }
+        }
+        FrameTimeWindowStats st = AnalyzeFrameTimeWindow(usb_win.data(), usb_win.size(), false, false, 16ULL);
+        ASSERT_TRUE(st.dominant_cause == FrameDropCause::UsbJitter && st.usb_jitter_count == 2U &&
+                        st.max_usb_jitter_ms > 20.0,
+                    "USB jitter window dominant cause and jitter metrics mismatch");
+    }
+
+    // 6. End-to-end lock-free SHM ring wraparound (300 frames > 256 ring slots)
+    const std::string shm_name = "TJCapUnitTestFrameTimeRingV1";
+    SharedCaptureProducer prod;
+    SharedCaptureConsumer cons;
+    ASSERT_TRUE(prod.Open(shm_name), "Failed to open SHM producer for frame-time ring test");
+    ASSERT_TRUE(cons.Open(shm_name), "Failed to open SHM consumer for frame-time ring test");
+
+    std::vector<uint8_t> nv12(320U * 180U * 3U / 2U, 0x80U);
+    constexpr uint32_t kPublishCount = 300U;
+    for (uint32_t i = 0; i < kPublishCount; ++i) {
+        FrameTelemetryMeta meta{};
+        meta.fps_x100 = 6000U;
+        meta.decode_latency_us = 2500U;
+        meta.pipeline_latency_us = 3200U;
+        meta.stream_flags = kStreamFlagHwAccelerated | kStreamFlagMockSource;
+        meta.dropped_frames = (i >= 295U) ? 1U : 0U;
+        meta.inst_decode_latency_us = (i == 290U) ? 14200U : 1900U;
+        meta.inst_pipeline_latency_us = (i == 290U) ? 16800U : 3100U;
+        prod.PublishNV12Frame(
+            nv12.data(), 320U, 180U, static_cast<uint64_t>(i + 1U) * 16666667ULL, 320U, 180U, 18000U, meta);
+    }
+
+    std::vector<FrameTimeSample> ring_samples;
+    size_t got = cons.ReadRecentFrameTimeSamples(ring_samples, 160U);
+    ASSERT_TRUE(got == 160U && ring_samples.size() == 160U,
+                "ReadRecentFrameTimeSamples must return exact 160 samples after 300-frame wraparound");
+    ASSERT_TRUE(ring_samples.front().frame_seq == 141ULL && ring_samples.back().frame_seq == 300ULL,
+                "Frame-time ring ordering / wraparound sequence mismatch");
+    for (size_t i = 1; i < ring_samples.size(); ++i) {
+        ASSERT_TRUE(ring_samples[i].frame_seq == ring_samples[i - 1U].frame_seq + 1ULL,
+                    "Frame-time ring sequences must be strictly contiguous");
+    }
+
+    // Index 150 corresponds to frame_seq 291 (i == 290, 16.8ms PC spike); index 155 is frame_seq 296 (i == 295, drop)
+    ASSERT_TRUE(ring_samples[150].pipeline_us == 16800U &&
+                    static_cast<FrameDropCause>(ring_samples[150].cause) == FrameDropCause::PcDecodeLoad,
+                "Instantaneous PC pipeline spike must be preserved in SHM frame-time ring");
+    ASSERT_TRUE((ring_samples[155].flags & kFrameTimeSampleFlagDecodeDrop) != 0U &&
+                    static_cast<FrameDropCause>(ring_samples[155].cause) == FrameDropCause::PcDecodeLoad,
+                "Decode drop flag must be recorded and classified as PcDecodeLoad");
+
+    prod.Close();
+    ASSERT_TRUE(cons.ReadRecentFrameTimeSamples(ring_samples, 160U) == 0U,
+                "ReadRecentFrameTimeSamples must return 0 once producer closes");
+    cons.Close();
+    return true;
+}
+
 }  // namespace
 
 int main() {
@@ -2177,6 +2315,8 @@ int main() {
     std::cout << "  [PASS] TestPipelineStageTraceAndPinpoint\n";
     if (!TestBatch1SmoothnessOptimizations()) return EXIT_FAILURE;
     std::cout << "  [PASS] TestBatch1SmoothnessOptimizations\n";
+    if (!TestFrameTimeGraphClassificationAndShmRing()) return EXIT_FAILURE;
+    std::cout << "  [PASS] TestFrameTimeGraphClassificationAndShmRing\n";
     std::cout << "[TJCap] All tests passed successfully!\n";
     return EXIT_SUCCESS;
 }

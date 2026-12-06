@@ -2818,6 +2818,386 @@ void DrawSparklineGdi(
     DeleteObject(line_pen);
 }
 
+struct LiveMonitorFrameTimeHudData {
+    const StreamHealthSnapshot* health = nullptr;
+    const std::vector<FrameTimeSample>* samples = nullptr;
+    FrameTimeWindowStats stats{};
+    AppLanguage lang = AppLanguage::ZhTW;
+    HFONT font_small = nullptr;
+    HFONT font_mono = nullptr;
+    UINT dpi = 96;
+    bool show_graph = true;
+};
+
+void DrawTranslucentRoundedRectGdi(
+    HDC hdc,
+    const RECT& rc,
+    int radius,
+    COLORREF fill_col,
+    BYTE alpha,
+    COLORREF border_col,
+    int border_px = 1) {
+    int w = rc.right - rc.left;
+    int h = rc.bottom - rc.top;
+    if (w <= 2 || h <= 2) return;
+
+    int diam = std::max(0, radius * 2);
+    HRGN rgn = CreateRoundRectRgn(rc.left, rc.top, rc.right + 1, rc.bottom + 1, diam, diam);
+    if (rgn) {
+        SelectClipRgn(hdc, rgn);
+    }
+
+    HDC fill_dc = CreateCompatibleDC(hdc);
+    HBITMAP fill_bmp = CreateCompatibleBitmap(hdc, 1, 1);
+    if (fill_dc && fill_bmp) {
+        HGDIOBJ old_bmp = SelectObject(fill_dc, fill_bmp);
+        SetPixel(fill_dc, 0, 0, fill_col);
+        BLENDFUNCTION bf{};
+        bf.BlendOp = AC_SRC_OVER;
+        bf.BlendFlags = 0;
+        bf.SourceConstantAlpha = alpha;
+        bf.AlphaFormat = 0;
+        AlphaBlend(hdc, rc.left, rc.top, w, h, fill_dc, 0, 0, 1, 1, bf);
+        SelectObject(fill_dc, old_bmp);
+    }
+    if (fill_bmp) DeleteObject(fill_bmp);
+    if (fill_dc) DeleteDC(fill_dc);
+
+    if (rgn) {
+        SelectClipRgn(hdc, nullptr);
+        DeleteObject(rgn);
+    }
+
+    if (border_px > 0) {
+        HPEN pen = CreatePen(PS_SOLID, border_px, border_col);
+        HGDIOBJ old_pen = SelectObject(hdc, pen);
+        HGDIOBJ old_br = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+        RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, diam, diam);
+        SelectObject(hdc, old_pen);
+        SelectObject(hdc, old_br);
+        DeleteObject(pen);
+    }
+}
+
+COLORREF FrameDropCauseColor(FrameDropCause cause) {
+    switch (cause) {
+        case FrameDropCause::PhoneVfr:
+            return RGB(56, 189, 248);  // Sky Blue — Phone-side VFR / static screen
+        case FrameDropCause::UsbJitter:
+            return RGB(251, 191, 36);  // Amber — USB cable / transport jitter
+        case FrameDropCause::PcDecodeLoad:
+            return RGB(248, 113, 113);  // Coral Red — PC decode / pipeline overload
+        case FrameDropCause::Smooth:
+        default:
+            return RGB(74, 222, 128);  // Emerald Green — Smooth pacing
+    }
+}
+
+// Draws a RivaTuner-style translucent Frame-Time Graph HUD directly onto the double-buffered monitor DC.
+// Returns the bottom Y coordinate of the drawn HUD panel (or 0 if skipped due to tiny viewport).
+int DrawLiveMonitorFrameTimeHudGdi(
+    HDC hdc,
+    int canvas_w,
+    int canvas_h,
+    const LiveMonitorFrameTimeHudData& hud,
+    HFONT font_bold,
+    HFONT font_normal) {
+    if (!hud.health || !hud.health->active || hud.health->waiting_first_frame || !hud.show_graph) {
+        return 0;
+    }
+    const UINT dpi = (hud.dpi >= 96U) ? hud.dpi : 96U;
+    auto S = [&](int px) { return MulDiv(px, static_cast<int>(dpi), 96); };
+
+    const int margin = S(12);
+    const int min_w = S(320);
+    const int min_h = S(188);
+    if (canvas_w < min_w || canvas_h < min_h) {
+        return 0;
+    }
+
+    const int panel_w = std::min(canvas_w - margin * 2, S(468));
+    const int panel_h = S(172);
+    const RECT panel_rc{margin, margin, margin + panel_w, margin + panel_h};
+
+    const StreamHealthSnapshot& s = *hud.health;
+    const FrameTimeWindowStats& st = hud.stats;
+    const bool en = (hud.lang == AppLanguage::EnUS);
+    const COLORREF dom_col = FrameDropCauseColor(st.dominant_cause);
+
+    COLORREF panel_border = RGB(44, 72, 112);
+    COLORREF pill_bg = RGB(16, 60, 44);
+    const wchar_t* verdict_txt = en ? L"● Smooth" : L"● 流暢穩定";
+    if (st.dominant_cause == FrameDropCause::PhoneVfr) {
+        panel_border = RGB(36, 118, 168);
+        pill_bg = RGB(14, 52, 78);
+        verdict_txt = en ? L"● Phone VFR" : L"● 手機端 VFR";
+    } else if (st.dominant_cause == FrameDropCause::UsbJitter) {
+        panel_border = RGB(166, 118, 28);
+        pill_bg = RGB(74, 52, 16);
+        verdict_txt = en ? L"● USB Jitter" : L"● USB 線材抖動";
+    } else if (st.dominant_cause == FrameDropCause::PcDecodeLoad) {
+        panel_border = RGB(178, 52, 58);
+        pill_bg = RGB(78, 24, 30);
+        verdict_txt = en ? L"● PC Decode Load" : L"● PC 解碼負載";
+    }
+
+    DrawTranslucentRoundedRectGdi(hdc, panel_rc, S(9), RGB(9, 13, 21), 218, panel_border, 1);
+
+    // Left vertical status accent stripe
+    RECT stripe{panel_rc.left + S(5), panel_rc.top + S(8), panel_rc.left + S(8), panel_rc.bottom - S(8)};
+    DrawRoundedRectGdi(hdc, stripe, S(2), dom_col, dom_col, 0);
+
+    HFONT f_small = hud.font_small ? hud.font_small : font_normal;
+    HFONT f_mono = hud.font_mono ? hud.font_mono : f_small;
+    SetBkMode(hdc, TRANSPARENT);
+    HGDIOBJ old_font = SelectObject(hdc, f_small);
+
+    // --- Row 1: Header KPIs + Root-Cause Verdict Pill ---
+    RECT v_calc{0, 0, S(180), S(22)};
+    DrawTextW(hdc, verdict_txt, -1, &v_calc, DT_CALCRECT | DT_SINGLELINE);
+    int pill_w = static_cast<int>(v_calc.right - v_calc.left) + S(14);
+    int pill_h = S(20);
+    RECT verdict_rc{
+        panel_rc.right - S(10) - pill_w,
+        panel_rc.top + S(8),
+        panel_rc.right - S(10),
+        panel_rc.top + S(8) + pill_h,
+    };
+    DrawRoundedRectGdi(hdc, verdict_rc, pill_h / 2, pill_bg, dom_col, 1);
+    SetTextColor(hdc, dom_col);
+    DrawTextW(hdc, verdict_txt, -1, &verdict_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+    wchar_t hdr_buf[160] = {0};
+    double low1_fps = (st.low_1pct_fps > 0.1) ? std::min(st.low_1pct_fps, s.high_refresh ? 144.0 : 120.0) : s.fps;
+    std::swprintf(
+        hdr_buf,
+        160,
+        L"%.1f FPS  ·  1%% Low %.1f  ·  %.1f Mbps  ·  %u×%u",
+        s.fps,
+        low1_fps,
+        s.bitrate_mbps,
+        s.frame_width,
+        s.frame_height);
+    SelectObject(hdc, font_bold);
+    SetTextColor(hdc, RGB(238, 244, 255));
+    RECT hdr_rc{panel_rc.left + S(15), panel_rc.top + S(7), verdict_rc.left - S(8), panel_rc.top + S(29)};
+    DrawTextW(hdc, hdr_buf, -1, &hdr_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+    // --- Row 2: RivaTuner-Style Real-Time Frame-Time Plot Well ---
+    RECT graph_rc{panel_rc.left + S(14), panel_rc.top + S(34), panel_rc.right - S(10), panel_rc.top + S(114)};
+    DrawTranslucentRoundedRectGdi(hdc, graph_rc, S(6), RGB(5, 8, 14), 236, RGB(34, 48, 70), 1);
+
+    const double target_ms = s.high_refresh ? 8.333 : 16.667;
+    const double half_ms = s.high_refresh ? 16.667 : 33.333;
+    const double pc_warn_ms = s.high_refresh ? 7.0 : 13.0;
+    double y_max_ms = s.high_refresh ? 33.3 : 50.0;
+    double peak_vis = std::max(st.p99_frame_ms, st.max_frame_ms);
+    if (!s.mock_source && s.last_frame_age_ms > 50ULL) {
+        peak_vis = std::max(peak_vis, static_cast<double>(std::min<uint64_t>(s.last_frame_age_ms, 120ULL)));
+    }
+    if (peak_vis > 85.0) {
+        y_max_ms = 120.0;
+    } else if (peak_vis > 52.0) {
+        y_max_ms = 80.0;
+    } else if (s.high_refresh && peak_vis > 34.0) {
+        y_max_ms = 50.0;
+    }
+
+    const int axis_w = S(42);
+    const int plot_l = graph_rc.left + S(4);
+    const int plot_r = std::max<int>(plot_l + S(20), static_cast<int>(graph_rc.right) - axis_w);
+    const int plot_t = graph_rc.top + S(5);
+    const int plot_b = graph_rc.bottom - S(4);
+    const int plot_w = plot_r - plot_l;
+    const int plot_h = std::max(12, plot_b - plot_t);
+
+    auto ms_to_y = [&](double ms) -> int {
+        double norm = std::clamp(ms / y_max_ms, 0.0, 1.0);
+        return plot_b - static_cast<int>(norm * plot_h + 0.5);
+    };
+
+    // Horizontal reference budget guides (target FPS + half FPS)
+    auto draw_guide = [&](double guide_ms, COLORREF line_col, COLORREF txt_col, const wchar_t* lbl) {
+        if (guide_ms > y_max_ms * 0.96) return;
+        int gy = ms_to_y(guide_ms);
+        HPEN gpen = CreatePen(PS_DOT, 1, line_col);
+        HGDIOBJ op = SelectObject(hdc, gpen);
+        MoveToEx(hdc, plot_l, gy, nullptr);
+        LineTo(hdc, plot_r, gy);
+        SelectObject(hdc, op);
+        DeleteObject(gpen);
+
+        SelectObject(hdc, f_small);
+        SetTextColor(hdc, txt_col);
+        RECT lrc{plot_r + S(3), gy - S(7), graph_rc.right - S(3), gy + S(7)};
+        DrawTextW(hdc, lbl, -1, &lrc, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    };
+
+    wchar_t top_lbl[24] = {0};
+    std::swprintf(top_lbl, 24, L"%.0fms", y_max_ms);
+    SelectObject(hdc, f_small);
+    SetTextColor(hdc, RGB(96, 114, 140));
+    RECT top_lrc{plot_r + S(3), graph_rc.top + S(1), graph_rc.right - S(3), graph_rc.top + S(14)};
+    DrawTextW(hdc, top_lbl, -1, &top_lrc, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+
+    draw_guide(half_ms, RGB(46, 60, 82), RGB(114, 132, 158), s.high_refresh ? L"16.7ms" : L"33.3ms");
+    draw_guide(target_ms, RGB(30, 92, 66), RGB(74, 186, 128), s.high_refresh ? L"8.3ms" : L"16.7ms");
+
+    // Plot rolling samples right-aligned (newest at right edge, streaming left like RivaTuner)
+    if (hud.samples && !hud.samples->empty()) {
+        const auto& samples = *hud.samples;
+        constexpr size_t kPlotSlots = 160U;
+        const size_t n = std::min(samples.size(), kPlotSlots);
+        const size_t start_idx = samples.size() - n;
+
+        HPEN pen_smooth = CreatePen(PS_SOLID, S(2), FrameDropCauseColor(FrameDropCause::Smooth));
+        HPEN pen_vfr = CreatePen(PS_SOLID, S(2), FrameDropCauseColor(FrameDropCause::PhoneVfr));
+        HPEN pen_usb = CreatePen(PS_SOLID, S(2), FrameDropCauseColor(FrameDropCause::UsbJitter));
+        HPEN pen_pc = CreatePen(PS_SOLID, S(2), FrameDropCauseColor(FrameDropCause::PcDecodeLoad));
+        HPEN pen_pipe_ok = CreatePen(PS_SOLID, 1, RGB(82, 68, 134));
+        HPEN pen_pipe_hot = CreatePen(PS_SOLID, 1, RGB(196, 54, 62));
+        HPEN pen_pts_ref = CreatePen(PS_SOLID, 1, RGB(56, 189, 248));
+
+        auto cause_pen = [&](FrameDropCause c) -> HPEN {
+            switch (c) {
+                case FrameDropCause::PhoneVfr: return pen_vfr;
+                case FrameDropCause::UsbJitter: return pen_usb;
+                case FrameDropCause::PcDecodeLoad: return pen_pc;
+                case FrameDropCause::Smooth:
+                default: return pen_smooth;
+            }
+        };
+
+        auto slot_x = [&](size_t offset_from_right) -> int {
+            double frac = static_cast<double>(offset_from_right) / static_cast<double>(kPlotSlots - 1U);
+            return plot_r - static_cast<int>(frac * plot_w + 0.5);
+        };
+
+        // Pass 1: Bottom PC decode/pipeline duration bars + phone PTS reference markers on USB jitter spikes
+        HGDIOBJ op = SelectObject(hdc, pen_pipe_ok);
+        for (size_t i = 0; i < n; ++i) {
+            const FrameTimeSample& smp = samples[start_idx + i];
+            const size_t from_right = (n - 1U) - i;
+            const int x = slot_x(from_right);
+            const double pipe_ms = static_cast<double>(smp.pipeline_us) / 1000.0;
+            if (pipe_ms > 0.2) {
+                const int py = ms_to_y(pipe_ms);
+                SelectObject(hdc, (pipe_ms >= pc_warn_ms) ? pen_pipe_hot : pen_pipe_ok);
+                MoveToEx(hdc, x, plot_b, nullptr);
+                LineTo(hdc, x, py);
+            }
+            if (static_cast<FrameDropCause>(smp.cause) == FrameDropCause::UsbJitter &&
+                smp.pts_delta_us >= 2000U && smp.pts_delta_us <= 2000000U) {
+                const int pts_y = ms_to_y(static_cast<double>(smp.pts_delta_us) / 1000.0);
+                SelectObject(hdc, pen_pts_ref);
+                MoveToEx(hdc, x - 1, pts_y, nullptr);
+                LineTo(hdc, x + 2, pts_y);
+            }
+        }
+
+        // Pass 2: Main RivaTuner frame-time polyline, color-segmented by per-frame root cause
+        int prev_x = 0, prev_y = 0;
+        for (size_t i = 0; i < n; ++i) {
+            const FrameTimeSample& smp = samples[start_idx + i];
+            const size_t from_right = (n - 1U) - i;
+            const int x = slot_x(from_right);
+            const int y = ms_to_y(static_cast<double>(smp.frame_interval_us) / 1000.0);
+            if (i > 0) {
+                SelectObject(hdc, cause_pen(static_cast<FrameDropCause>(smp.cause)));
+                MoveToEx(hdc, prev_x, prev_y, nullptr);
+                LineTo(hdc, x, y);
+            }
+            prev_x = x;
+            prev_y = y;
+        }
+
+        // If device is currently pausing in VFR (e.g., static screen > 45ms), show live blue aging marker at right edge
+        if (!s.mock_source && s.last_frame_age_ms > 45ULL) {
+            int age_y = ms_to_y(static_cast<double>(s.last_frame_age_ms));
+            SelectObject(hdc, pen_vfr);
+            MoveToEx(hdc, std::max(plot_l, plot_r - S(10)), age_y, nullptr);
+            LineTo(hdc, plot_r, age_y);
+        }
+
+        SelectObject(hdc, op);
+        DeleteObject(pen_smooth);
+        DeleteObject(pen_vfr);
+        DeleteObject(pen_usb);
+        DeleteObject(pen_pc);
+        DeleteObject(pen_pipe_ok);
+        DeleteObject(pen_pipe_hot);
+        DeleteObject(pen_pts_ref);
+    }
+
+    // --- Row 3: Monospace Frame-Time / PC Decode / USB Jitter Breakdown ---
+    const wchar_t* dec_lbl = s.mock_source
+                                 ? (en ? L"Test" : L"測試")
+                                 : (s.hw_accelerated ? L"D3D11VA" : (en ? L"CPU SW" : L"CPU軟解"));
+    double avg_ft = (st.sample_count > 0) ? st.avg_frame_ms : (s.fps > 0.1 ? (1000.0 / s.fps) : 0.0);
+    double p99_ft = (st.sample_count > 0) ? st.p99_frame_ms : avg_ft;
+    double pc_ms = (st.sample_count > 0) ? st.avg_pipeline_ms : s.pipeline_latency_ms;
+    wchar_t stat_buf[200] = {0};
+    std::swprintf(
+        stat_buf,
+        200,
+        en ? L"FT %.1fms (P99 %.1f)  |  PC %.1fms (%ls)  |  USB +/-%.1fms"
+           : L"影格 %.1fms (P99 %.1f) ｜ PC解碼 %.1fms (%ls) ｜ USB抖動 ±%.1fms",
+        avg_ft,
+        p99_ft,
+        pc_ms,
+        dec_lbl,
+        st.avg_usb_jitter_ms);
+    SelectObject(hdc, f_mono);
+    SetTextColor(hdc, RGB(203, 213, 225));
+    RECT stat_rc{panel_rc.left + S(14), panel_rc.top + S(118), panel_rc.right - S(10), panel_rc.top + S(138)};
+    DrawTextW(hdc, stat_buf, -1, &stat_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+    // --- Row 4: Color-Coded Root-Cause Legend + Live Spike Counters + Hotkey Hint ---
+    SelectObject(hdc, f_small);
+    int lx = panel_rc.left + S(14);
+    const int ly_top = panel_rc.top + S(142);
+    const int ly_bot = panel_rc.top + S(162);
+
+    const int hint_w = S(112);
+    const int legend_max_r = panel_rc.right - hint_w - S(14);
+    auto draw_legend_item = [&](COLORREF col, const std::wstring& txt) {
+        if (lx + S(16) >= legend_max_r) return;
+        int dot_sz = S(7);
+        int dot_y = (ly_top + ly_bot - dot_sz) / 2;
+        RECT drc{lx, dot_y, lx + dot_sz, dot_y + dot_sz};
+        DrawRoundedRectGdi(hdc, drc, S(2), col, col, 0);
+        lx += dot_sz + S(4);
+
+        RECT tc{0, 0, S(160), S(20)};
+        DrawTextW(hdc, txt.c_str(), -1, &tc, DT_CALCRECT | DT_SINGLELINE);
+        int tw = static_cast<int>(tc.right - tc.left);
+        RECT trc{lx, ly_top, std::min(legend_max_r, lx + tw + S(2)), ly_bot};
+        if (trc.right > trc.left) {
+            SetTextColor(hdc, RGB(180, 196, 218));
+            DrawTextW(hdc, txt.c_str(), -1, &trc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        }
+        lx += tw + S(9);
+    };
+
+    draw_legend_item(FrameDropCauseColor(FrameDropCause::Smooth), en ? L"Smooth" : L"穩定");
+    draw_legend_item(
+        FrameDropCauseColor(FrameDropCause::PhoneVfr),
+        (en ? L"VFR " : L"手機VFR ") + std::to_wstring(st.vfr_count));
+    draw_legend_item(
+        FrameDropCauseColor(FrameDropCause::UsbJitter),
+        (en ? L"USB " : L"USB抖動 ") + std::to_wstring(st.usb_jitter_count));
+    draw_legend_item(
+        FrameDropCauseColor(FrameDropCause::PcDecodeLoad),
+        (en ? L"PC " : L"PC解碼 ") + std::to_wstring(st.pc_load_count));
+
+    SetTextColor(hdc, RGB(112, 128, 152));
+    RECT hint_rc{panel_rc.right - hint_w - S(8), ly_top, panel_rc.right - S(10), ly_bot};
+    DrawTextW(hdc, en ? L"Tab: HUD | G: Mini" : L"Tab:隱藏｜G:精簡", -1, &hint_rc, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+
+    SelectObject(hdc, old_font);
+    return panel_rc.bottom;
+}
+
 void DrawPreviewCanvasGdi(
     HDC dst_hdc,
     const RECT& target_rc,
@@ -2832,7 +3212,8 @@ void DrawPreviewCanvasGdi(
     const std::wstring& idle_subtitle,
     HFONT font_bold,
     HFONT font_normal,
-    bool border_hovered = false) {
+    bool border_hovered = false,
+    const LiveMonitorFrameTimeHudData* ft_hud = nullptr) {
     int w = target_rc.right - target_rc.left;
     int h = target_rc.bottom - target_rc.top;
     if (w <= 4 || h <= 4) return;
@@ -2913,14 +3294,21 @@ void DrawPreviewCanvasGdi(
         SelectObject(mem_dc, old_font);
     }
 
-    if (!badge_text.empty()) {
+    int hud_bottom_y = 0;
+    if (has_frame && ft_hud && ft_hud->show_graph) {
+        hud_bottom_y = DrawLiveMonitorFrameTimeHudGdi(mem_dc, w, h, *ft_hud, font_bold, font_normal);
+    }
+
+    const bool draw_badge = !badge_text.empty() && (badge_is_toast || hud_bottom_y == 0);
+    if (draw_badge) {
         SetBkMode(mem_dc, TRANSPARENT);
         HGDIOBJ old_f = SelectObject(mem_dc, font_normal);
         RECT calc_rc{0, 0, w - 28, 32};
         DrawTextW(mem_dc, badge_text.c_str(), -1, &calc_rc, DT_CALCRECT | DT_SINGLELINE);
         int pill_w = std::min(w - 20, static_cast<int>(calc_rc.right - calc_rc.left) + 20);
         int pill_h = static_cast<int>(calc_rc.bottom - calc_rc.top) + 8;
-        RECT pill_rc{10, 10, 10 + pill_w, 10 + pill_h};
+        int pill_y = (hud_bottom_y > 0) ? (hud_bottom_y + 8) : 10;
+        RECT pill_rc{10, pill_y, 10 + pill_w, pill_y + pill_h};
 
         COLORREF pill_bg = badge_is_toast ? RGB(14, 62, 42) : RGB(15, 22, 34);
         COLORREF pill_bd = badge_is_toast ? RGB(52, 211, 153) : RGB(59, 130, 246);
@@ -2945,6 +3333,8 @@ public:
         HICON icon_small,
         HFONT font_bold,
         HFONT font_normal,
+        HFONT font_small,
+        HFONT font_mono,
         AppLanguage lang,
         std::function<void(HWND)> on_screenshot,
         std::function<void()> on_open_folder)
@@ -2953,6 +3343,8 @@ public:
           icon_small_(icon_small),
           font_bold_(font_bold),
           font_normal_(font_normal),
+          font_small_(font_small),
+          font_mono_(font_mono),
           lang_(lang),
           on_screenshot_(std::move(on_screenshot)),
           on_open_folder_(std::move(on_open_folder)) {}
@@ -2989,6 +3381,7 @@ public:
     }
 
     void ShowOrActivate(UINT dpi) {
+        dpi_ = (dpi >= 96U) ? dpi : 96U;
         if (IsOpen()) {
             if (IsIconic(hwnd_)) {
                 ShowWindow(hwnd_, SW_RESTORE);
@@ -3047,13 +3440,16 @@ public:
         fullscreen_ = false;
         topmost_ = false;
         last_seq_ = 0;
+        last_ft_seq_ = 0;
+        ft_samples_.clear();
+        ft_stats_ = FrameTimeWindowStats{};
         force_refresh_ = true;
 
         hwnd_ = CreateWindowExW(
             0,
             kCls,
-            T(L"TJCap Live Monitor — F11: 全螢幕 ｜ Tab: 數據 HUD ｜ F12: 截圖",
-              L"TJCap Live Monitor — F11: Fullscreen | Tab: HUD | F12: Screenshot"),
+            T(L"TJCap Live Monitor — F11: 全螢幕 ｜ Tab: 影格時間 HUD ｜ F12: 截圖",
+              L"TJCap Live Monitor — F11: Fullscreen | Tab: Frame-Time HUD | F12: Screenshot"),
             style,
             pos_x,
             pos_y,
@@ -3084,6 +3480,8 @@ public:
         }
         shm_.Close();
         frame_bgra_.clear();
+        ft_samples_.clear();
+        ft_stats_ = FrameTimeWindowStats{};
         has_live_frame_ = false;
     }
 
@@ -3096,6 +3494,7 @@ private:
     static constexpr int kCmdFitAspect = 3005;
     static constexpr int kCmdClose = 3006;
     static constexpr int kCmdToggleHud = 3007;
+    static constexpr int kCmdToggleGraph = 3008;
 
     const wchar_t* T(const wchar_t* zh, const wchar_t* en) const { return LText(lang_, zh, en); }
 
@@ -3136,8 +3535,8 @@ private:
                 fullscreen_ = true;
                 force_refresh_ = true;
                 ShowToast(
-                    T(L"無邊框全螢幕（Esc 退出｜Tab 切換 HUD）",
-                      L"Borderless Fullscreen (Esc to exit | Tab for HUD)"),
+                    T(L"無邊框全螢幕（Esc 退出｜Tab 切換影格時間 HUD）",
+                      L"Borderless Fullscreen (Esc to exit | Tab for Frame-Time HUD)"),
                     2000);
             }
         } else {
@@ -3176,15 +3575,29 @@ private:
             1600);
     }
 
+    void RefreshFrameTimeHudData() {
+        shm_.ReadStreamHealth(hud_snap_);
+        hud_text_ = FormatLiveMonitorHudBadge(hud_snap_, lang_);
+        if (show_frametime_graph_ && hud_snap_.active && !hud_snap_.waiting_first_frame) {
+            shm_.ReadRecentFrameTimeSamples(ft_samples_, 160U);
+            ft_stats_ = AnalyzeFrameTimeWindow(
+                ft_samples_.data(),
+                ft_samples_.size(),
+                hud_snap_.high_refresh,
+                hud_snap_.mock_source,
+                hud_snap_.last_frame_age_ms);
+            last_ft_seq_ = ft_samples_.empty() ? 0ULL : ft_samples_.back().frame_seq;
+        }
+    }
+
     void ToggleHud() {
         show_hud_ = !show_hud_;
         if (show_hud_) {
-            shm_.ReadStreamHealth(hud_snap_);
-            hud_text_ = FormatLiveMonitorHudBadge(hud_snap_, lang_);
+            RefreshFrameTimeHudData();
             if (hud_text_.empty()) {
                 ShowToast(
-                    T(L"數據 HUD 已開啟（擷取開始後顯示）",
-                      L"Telemetry HUD enabled"),
+                    T(L"影格時間 HUD 已開啟（擷取開始後顯示）",
+                      L"Frame-Time HUD enabled"),
                     1800);
             } else {
                 InvalidateRect(hwnd_, nullptr, FALSE);
@@ -3196,6 +3609,21 @@ private:
                   L"Telemetry HUD hidden (Tab / F3)"),
                 1600);
         }
+    }
+
+    void ToggleFrameTimeGraph() {
+        show_frametime_graph_ = !show_frametime_graph_;
+        if (show_frametime_graph_ && !show_hud_) {
+            show_hud_ = true;
+        }
+        if (show_hud_) {
+            RefreshFrameTimeHudData();
+        }
+        ShowToast(
+            show_frametime_graph_
+                ? T(L"影格時間折線圖 HUD：已開啟", L"Frame-Time Graph HUD: On")
+                : T(L"已切換為精簡單行數據條（按 G 恢復折線圖）", L"Compact HUD bar (press G for graph)"),
+            1600);
     }
 
     void FitWindowToSourceAspect() {
@@ -3254,6 +3682,12 @@ private:
             kCmdToggleHud,
             T(L"顯示串流數據 HUD\tTab / F3",
               L"Show Telemetry HUD\tTab / F3"));
+        AppendMenuW(
+            menu,
+            MF_STRING | ((show_hud_ && show_frametime_graph_) ? MF_CHECKED : 0),
+            kCmdToggleGraph,
+            T(L"影格時間折線圖 (RivaTuner HUD)\tG",
+              L"Frame-Time Graph (RivaTuner HUD)\tG"));
         AppendMenuW(
             menu,
             MF_STRING | (fullscreen_ ? MF_CHECKED : 0),
@@ -3317,11 +3751,32 @@ private:
 
         bool hud_changed = false;
         if (show_hud_ && (force || now_tick >= next_hud_sample_ms_)) {
-            next_hud_sample_ms_ = now_tick + 450ULL;
+            next_hud_sample_ms_ = now_tick + 250ULL;
             shm_.ReadStreamHealth(hud_snap_);
             std::wstring next_hud = FormatLiveMonitorHudBadge(hud_snap_, lang_);
             if (next_hud != hud_text_) {
                 hud_text_ = std::move(next_hud);
+                hud_changed = true;
+            }
+        }
+
+        if (show_hud_ && show_frametime_graph_ && alive &&
+            (force || updated || now_tick >= next_ft_sample_ms_)) {
+            next_ft_sample_ms_ = now_tick + 50ULL;
+            if (!hud_snap_.active || hud_snap_.waiting_first_frame) {
+                shm_.ReadStreamHealth(hud_snap_);
+                hud_text_ = FormatLiveMonitorHudBadge(hud_snap_, lang_);
+            }
+            shm_.ReadRecentFrameTimeSamples(ft_samples_, 160U);
+            uint64_t newest_seq = ft_samples_.empty() ? 0ULL : ft_samples_.back().frame_seq;
+            ft_stats_ = AnalyzeFrameTimeWindow(
+                ft_samples_.data(),
+                ft_samples_.size(),
+                hud_snap_.high_refresh,
+                hud_snap_.mock_source,
+                hud_snap_.last_frame_age_ms);
+            if (newest_seq != last_ft_seq_ || (!hud_snap_.mock_source && hud_snap_.last_frame_age_ms > 45ULL)) {
+                last_ft_seq_ = newest_seq;
                 hud_changed = true;
             }
         }
@@ -3342,6 +3797,9 @@ private:
         } else if (has_live_frame_ || toast_expired || hud_changed) {
             has_live_frame_ = false;
             last_seq_ = 0;
+            last_ft_seq_ = 0;
+            ft_samples_.clear();
+            ft_stats_ = FrameTimeWindowStats{};
             hud_text_.clear();
             UpdateTitleBar();
             InvalidateRect(hwnd_, nullptr, FALSE);
@@ -3365,6 +3823,25 @@ private:
         switch (msg) {
             case WM_ERASEBKGND:
                 return 1;
+
+            case WM_DPICHANGED: {
+                UINT new_dpi = HIWORD(wParam);
+                if (new_dpi >= 96U) {
+                    dpi_ = new_dpi;
+                }
+                if (const auto* suggested = reinterpret_cast<const RECT*>(lParam)) {
+                    SetWindowPos(
+                        hwnd_,
+                        nullptr,
+                        suggested->left,
+                        suggested->top,
+                        suggested->right - suggested->left,
+                        suggested->bottom - suggested->top,
+                        SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return 0;
+            }
 
             case WM_SIZE:
                 force_refresh_ = true;
@@ -3391,6 +3868,22 @@ private:
                 } else if (show_hud_ && has_live_frame_ && !hud_text_.empty()) {
                     badge = hud_text_;
                 }
+
+                LiveMonitorFrameTimeHudData ft_hud{};
+                const LiveMonitorFrameTimeHudData* ft_hud_ptr = nullptr;
+                if (show_hud_ && show_frametime_graph_ && has_live_frame_ &&
+                    hud_snap_.active && !hud_snap_.waiting_first_frame) {
+                    ft_hud.health = &hud_snap_;
+                    ft_hud.samples = &ft_samples_;
+                    ft_hud.stats = ft_stats_;
+                    ft_hud.lang = lang_;
+                    ft_hud.font_small = font_small_;
+                    ft_hud.font_mono = font_mono_;
+                    ft_hud.dpi = dpi_;
+                    ft_hud.show_graph = true;
+                    ft_hud_ptr = &ft_hud;
+                }
+
                 DrawPreviewCanvasGdi(
                     hdc,
                     rc,
@@ -3402,10 +3895,12 @@ private:
                     badge,
                     is_toast,
                     T(L"等待視訊輸入...", L"Waiting for video signal..."),
-                    T(L"請於主視窗點擊「開始擷取」（F11 全螢幕｜Tab 數據 HUD｜F12 截圖）",
-                      L"Click 'Start Capture' in the main window (F11 Fullscreen | Tab HUD | F12 Screenshot)"),
+                    T(L"請於主視窗點擊「開始擷取」（F11 全螢幕｜Tab 影格時間 HUD｜F12 截圖）",
+                      L"Click 'Start Capture' in the main window (F11 Fullscreen | Tab Frame-Time HUD | F12 Screenshot)"),
                     font_bold_,
-                    font_normal_);
+                    font_normal_,
+                    false,
+                    ft_hud_ptr);
                 EndPaint(hwnd_, &ps);
                 return 0;
             }
@@ -3439,6 +3934,10 @@ private:
                     ToggleHud();
                     return 0;
                 }
+                if (wParam == 'G' && !ctrl) {
+                    ToggleFrameTimeGraph();
+                    return 0;
+                }
                 if (wParam == VK_F12 || (ctrl && wParam == 'S')) {
                     if (on_screenshot_) on_screenshot_(hwnd_);
                     return 0;
@@ -3462,6 +3961,10 @@ private:
                 }
                 if (id == kCmdToggleHud) {
                     ToggleHud();
+                    return 0;
+                }
+                if (id == kCmdToggleGraph) {
+                    ToggleFrameTimeGraph();
                     return 0;
                 }
                 if (id == kCmdFullscreen) {
@@ -3496,6 +3999,9 @@ private:
     HICON icon_small_ = nullptr;
     HFONT font_bold_ = nullptr;
     HFONT font_normal_ = nullptr;
+    HFONT font_small_ = nullptr;
+    HFONT font_mono_ = nullptr;
+    UINT dpi_ = 96;
     AppLanguage lang_ = AppLanguage::ZhTW;
     HBRUSH dark_bg_brush_ = nullptr;
 
@@ -3515,8 +4021,13 @@ private:
     bool fullscreen_ = false;
     bool topmost_ = false;
     bool show_hud_ = true;
+    bool show_frametime_graph_ = true;
     uint64_t next_hud_sample_ms_ = 0;
+    uint64_t next_ft_sample_ms_ = 0;
+    uint64_t last_ft_seq_ = 0;
     StreamHealthSnapshot hud_snap_{};
+    std::vector<FrameTimeSample> ft_samples_;
+    FrameTimeWindowStats ft_stats_{};
     std::wstring hud_text_;
     DWORD style_prev_ = 0;
     WINDOWPLACEMENT wp_prev_{};
@@ -4292,6 +4803,8 @@ private:
             icon_small_,
             font_bold_,
             font_normal_,
+            font_small_,
+            font_mono_,
             lang_,
             [this](HWND owner) { TakeFullResolutionScreenshot(owner); },
             [this]() { OpenScreenshotsFolder(); });

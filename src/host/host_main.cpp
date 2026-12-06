@@ -269,6 +269,8 @@ int RunMockPipeline(SharedCaptureProducer& producer, const HostOptions& opts) {
             meta.pipeline_latency_us = std::max(100U, ema_pipe_us);
             meta.stream_flags = kStreamFlagHwAccelerated | kStreamFlagMockSource | kStreamFlagAdaptiveRes;
             meta.dropped_frames = 0U;
+            meta.inst_decode_latency_us = cur_us / 2U;
+            meta.inst_pipeline_latency_us = std::max(100U, cur_us);
 
             producer.PublishBackbufferSlot(
                 slot, mock_w, mock_h, frame_idx * kFrameIntervalNs, mock_w, mock_h, 18000U, meta);
@@ -552,6 +554,8 @@ int RunIosCaptureLoop(SharedCaptureProducer& producer, const HostOptions& opts) 
                             meta.pipeline_latency_us = ema_pipe_us;
                             meta.stream_flags = session_flags.load(std::memory_order_relaxed);
                             meta.dropped_frames = decode_drops;
+                            meta.inst_decode_latency_us = cur_dec_us;
+                            meta.inst_pipeline_latency_us = cur_pipe_us;
 
                             producer.PublishBackbufferSlot(
                                 slot, out_w, out_h, view.pts_ns, view.width, view.height, latest_kbps, meta);
@@ -1057,6 +1061,8 @@ int RunAndroidCaptureLoop(SharedCaptureProducer& producer, const HostOptions& op
                         meta.pipeline_latency_us = ema_pipe_us;
                         meta.stream_flags = session_flags.load(std::memory_order_relaxed);
                         meta.dropped_frames = decode_drops;
+                        meta.inst_decode_latency_us = cur_dec_us;
+                        meta.inst_pipeline_latency_us = cur_pipe_us;
 
                         producer.PublishBackbufferSlot(
                             slot, out_w, out_h, view.pts_ns, view.width, view.height, latest_kbps, meta);

@@ -22,6 +22,11 @@ uint64_t MonotonicMillisNow() {
     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(now).count());
 }
 
+uint64_t MonotonicMicrosNow() {
+    auto now = std::chrono::steady_clock::now().time_since_epoch();
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(now).count());
+}
+
 StreamHealthGrade EvaluateStreamHealthGrade(const StreamHealthSnapshot& s) {
     if (!s.active) {
         return StreamHealthGrade::Idle;
@@ -39,6 +44,152 @@ StreamHealthGrade EvaluateStreamHealthGrade(const StreamHealthSnapshot& s) {
         return StreamHealthGrade::Warning;
     }
     return StreamHealthGrade::Excellent;
+}
+
+FrameDropCause ClassifyFrameTimeSample(
+    uint32_t frame_interval_us,
+    uint32_t pts_delta_us,
+    uint32_t decode_us,
+    uint32_t pipeline_us,
+    uint32_t stream_flags,
+    bool decode_drop_occurred) {
+    const bool high_refresh = (stream_flags & kStreamFlagHighRefresh) != 0U;
+    const bool mock_source = (stream_flags & kStreamFlagMockSource) != 0U;
+
+    const uint32_t target_us = high_refresh ? 8333U : 16667U;
+    const uint32_t smooth_cap_us = high_refresh ? 12500U : 22500U;
+    const uint32_t pc_load_us = high_refresh ? 7000U : 13000U;
+    const uint32_t usb_jitter_us = high_refresh ? 5000U : 8000U;
+
+    // 1. PC decode / NV12 pipeline bottleneck (direct measurement or decoder drop)
+    if (decode_drop_occurred ||
+        pipeline_us >= pc_load_us ||
+        decode_us >= (pc_load_us * 90U / 100U) ||
+        (frame_interval_us > smooth_cap_us && pipeline_us >= (frame_interval_us * 55U / 100U))) {
+        return FrameDropCause::PcDecodeLoad;
+    }
+
+    // 2. USB cable / transport jitter (host arrival timing diverges sharply from device PTS pacing)
+    const bool valid_pts = (pts_delta_us >= 2000U && pts_delta_us <= 2000000U);
+    if (valid_pts) {
+        const uint32_t drift_us =
+            (frame_interval_us >= pts_delta_us) ? (frame_interval_us - pts_delta_us) : (pts_delta_us - frame_interval_us);
+
+        // Delayed arrival: USB stalled / retransmitted beyond device PTS pacing
+        if (frame_interval_us > smooth_cap_us &&
+            frame_interval_us > pts_delta_us + usb_jitter_us &&
+            static_cast<uint64_t>(drift_us) * 100ULL >= static_cast<uint64_t>(pts_delta_us) * 22ULL) {
+            return FrameDropCause::UsbJitter;
+        }
+
+        // Burst bunching: frames arrived back-to-back right after a USB stall release
+        if (pts_delta_us >= (target_us * 75U / 100U) &&
+            frame_interval_us <= (target_us * 45U / 100U) &&
+            pts_delta_us >= frame_interval_us + usb_jitter_us) {
+            return FrameDropCause::UsbJitter;
+        }
+    } else if (!mock_source && frame_interval_us > 0U && frame_interval_us <= (target_us * 40U / 100U)) {
+        return FrameDropCause::UsbJitter;
+    }
+
+    // 3. Phone-side VFR / 30fps / ProMotion / static screen pacing
+    if (frame_interval_us > smooth_cap_us) {
+        if (valid_pts && pts_delta_us > smooth_cap_us) {
+            return FrameDropCause::PhoneVfr;
+        }
+        if (!mock_source) {
+            return FrameDropCause::PhoneVfr;
+        }
+    }
+
+    return FrameDropCause::Smooth;
+}
+
+FrameTimeWindowStats AnalyzeFrameTimeWindow(
+    const FrameTimeSample* samples,
+    size_t sample_count,
+    bool high_refresh,
+    bool mock_source,
+    uint64_t last_frame_age_ms) {
+    FrameTimeWindowStats out{};
+    if (!samples || sample_count == 0) {
+        if (!mock_source && last_frame_age_ms > 250ULL) {
+            out.dominant_cause = FrameDropCause::PhoneVfr;
+        }
+        return out;
+    }
+
+    out.sample_count = sample_count;
+    std::vector<double> sorted_ms;
+    sorted_ms.reserve(sample_count);
+
+    double sum_ft_ms = 0.0;
+    double sum_pipe_ms = 0.0;
+    double sum_jitter_ms = 0.0;
+    size_t jitter_samples = 0;
+
+    for (size_t i = 0; i < sample_count; ++i) {
+        const FrameTimeSample& s = samples[i];
+        double ft_ms = static_cast<double>(s.frame_interval_us) / 1000.0;
+        double pipe_ms = static_cast<double>(s.pipeline_us) / 1000.0;
+        sorted_ms.push_back(ft_ms);
+        sum_ft_ms += ft_ms;
+        sum_pipe_ms += pipe_ms;
+        if (ft_ms > out.max_frame_ms) out.max_frame_ms = ft_ms;
+        if (pipe_ms > out.max_pipeline_ms) out.max_pipeline_ms = pipe_ms;
+
+        if (s.pts_delta_us >= 2000U && s.pts_delta_us <= 2000000U) {
+            uint32_t d = (s.frame_interval_us >= s.pts_delta_us)
+                             ? (s.frame_interval_us - s.pts_delta_us)
+                             : (s.pts_delta_us - s.frame_interval_us);
+            double j_ms = static_cast<double>(d) / 1000.0;
+            sum_jitter_ms += j_ms;
+            ++jitter_samples;
+            if (j_ms > out.max_usb_jitter_ms) out.max_usb_jitter_ms = j_ms;
+        }
+
+        switch (static_cast<FrameDropCause>(s.cause)) {
+            case FrameDropCause::PhoneVfr:
+                ++out.vfr_count;
+                break;
+            case FrameDropCause::UsbJitter:
+                ++out.usb_jitter_count;
+                break;
+            case FrameDropCause::PcDecodeLoad:
+                ++out.pc_load_count;
+                break;
+            case FrameDropCause::Smooth:
+            default:
+                ++out.smooth_count;
+                break;
+        }
+    }
+
+    out.avg_frame_ms = sum_ft_ms / static_cast<double>(sample_count);
+    out.avg_pipeline_ms = sum_pipe_ms / static_cast<double>(sample_count);
+    if (jitter_samples > 0) {
+        out.avg_usb_jitter_ms = sum_jitter_ms / static_cast<double>(jitter_samples);
+    }
+
+    std::sort(sorted_ms.begin(), sorted_ms.end());
+    size_t p99_idx = (sample_count * 99U) / 100U;
+    if (p99_idx >= sample_count) p99_idx = sample_count - 1U;
+    out.p99_frame_ms = sorted_ms[p99_idx];
+    if (out.p99_frame_ms > 0.1) {
+        out.low_1pct_fps = 1000.0 / out.p99_frame_ms;
+    }
+
+    const double pc_spike_ms = high_refresh ? 9.0 : 16.7;
+    if (out.pc_load_count >= 2U || (out.pc_load_count >= 1U && out.max_pipeline_ms >= pc_spike_ms)) {
+        out.dominant_cause = FrameDropCause::PcDecodeLoad;
+    } else if (out.usb_jitter_count >= 2U || (out.usb_jitter_count >= 1U && out.max_usb_jitter_ms >= 16.0)) {
+        out.dominant_cause = FrameDropCause::UsbJitter;
+    } else if (out.vfr_count >= 2U || (!mock_source && last_frame_age_ms > 250ULL)) {
+        out.dominant_cause = FrameDropCause::PhoneVfr;
+    } else {
+        out.dominant_cause = FrameDropCause::Smooth;
+    }
+    return out;
 }
 
 SharedCaptureProducer::~SharedCaptureProducer() {
@@ -131,6 +282,11 @@ bool SharedCaptureProducer::Open(const std::string& shm_name) {
     layout_->total_audio_packets.store(0, std::memory_order_release);
     layout_->live_bitrate_kbps.store(0, std::memory_order_release);
     layout_->live_fps_x100.store(0, std::memory_order_release);
+    layout_->frame_time_write_pos.store(0, std::memory_order_release);
+    prev_publish_us_ = 0;
+    prev_pts_ns_ = 0;
+    prev_dropped_frames_ = 0;
+    prev_stream_flags_ = 0;
     TouchHeartbeat(true);
     return true;
 }
@@ -162,6 +318,10 @@ void SharedCaptureProducer::Close() {
         owns_unlink_ = false;
     }
 #endif
+    prev_publish_us_ = 0;
+    prev_pts_ns_ = 0;
+    prev_dropped_frames_ = 0;
+    prev_stream_flags_ = 0;
 }
 
 void SharedCaptureProducer::SetAdvertisedDimensions(uint32_t width, uint32_t height) {
@@ -210,8 +370,9 @@ void SharedCaptureProducer::PublishBackbufferSlot(
     uint32_t fw = 0, fh = 0;
     AlignAdaptiveDimensions(frame_width, frame_height, fw, fh);
 
-    uint64_t now_ms = MonotonicMillisNow();
-    uint64_t seq = layout_->total_video_frames.load(std::memory_order_relaxed) + 1ULL;
+    const uint64_t now_us = MonotonicMicrosNow();
+    const uint64_t now_ms = now_us / 1000ULL;
+    const uint64_t seq = layout_->total_video_frames.load(std::memory_order_relaxed) + 1ULL;
     VideoSlotHeader& hdr = layout_->slot_headers[slot_index];
     hdr.frame_seq = seq;
     hdr.pts_ns = pts_ns;
@@ -226,6 +387,66 @@ void SharedCaptureProducer::PublishBackbufferSlot(
     hdr.stream_flags = meta.stream_flags;
     hdr.dropped_frames = meta.dropped_frames;
     hdr.publish_mono_ms = now_ms;
+
+    // Record per-frame timing sample into lock-free ring buffer for Frame-Time Graph HUD
+    {
+        const uint32_t target_us = (meta.stream_flags & kStreamFlagHighRefresh) ? 8333U : 16667U;
+        const bool session_reset =
+            (prev_publish_us_ == 0ULL) ||
+            (now_us <= prev_publish_us_) ||
+            (meta.dropped_frames < prev_dropped_frames_) ||
+            ((meta.stream_flags & (kStreamFlagMockSource | kStreamFlagHighRefresh)) !=
+             (prev_stream_flags_ & (kStreamFlagMockSource | kStreamFlagHighRefresh))) ||
+            (prev_pts_ns_ > 0ULL && pts_ns > 0ULL && pts_ns < prev_pts_ns_);
+
+        uint32_t frame_interval_us = target_us;
+        uint32_t pts_delta_us = 0U;
+        bool decode_drop_delta = false;
+
+        if (!session_reset) {
+            uint64_t raw_interval_us = now_us - prev_publish_us_;
+            if (prev_pts_ns_ > 0ULL && pts_ns > prev_pts_ns_) {
+                uint64_t raw_pts_us = (pts_ns - prev_pts_ns_) / 1000ULL;
+                if (raw_pts_us <= 2000000ULL) {
+                    pts_delta_us = static_cast<uint32_t>(std::min<uint64_t>(raw_pts_us, 500000ULL));
+                }
+            }
+            if (raw_interval_us > 2500000ULL && pts_delta_us == 0U) {
+                // Reconnect / long idle gap without continuous PTS
+                frame_interval_us = target_us;
+            } else {
+                frame_interval_us = static_cast<uint32_t>(std::clamp<uint64_t>(raw_interval_us, 500ULL, 500000ULL));
+            }
+            decode_drop_delta = (meta.dropped_frames > prev_dropped_frames_);
+        }
+
+        const uint32_t inst_dec_us =
+            (meta.inst_decode_latency_us > 0U) ? meta.inst_decode_latency_us : meta.decode_latency_us;
+        const uint32_t inst_pipe_us =
+            (meta.inst_pipeline_latency_us > 0U) ? meta.inst_pipeline_latency_us : meta.pipeline_latency_us;
+
+        const FrameDropCause cause = ClassifyFrameTimeSample(
+            frame_interval_us, pts_delta_us, inst_dec_us, inst_pipe_us, meta.stream_flags, decode_drop_delta);
+
+        FrameTimeSample sample{};
+        sample.frame_seq = seq;
+        sample.frame_interval_us = frame_interval_us;
+        sample.pts_delta_us = pts_delta_us;
+        sample.decode_us = inst_dec_us;
+        sample.pipeline_us = inst_pipe_us;
+        sample.stream_flags = static_cast<uint16_t>(meta.stream_flags & 0xFFFFU);
+        sample.cause = static_cast<uint8_t>(cause);
+        sample.flags = decode_drop_delta ? kFrameTimeSampleFlagDecodeDrop : 0U;
+
+        const uint64_t wpos = layout_->frame_time_write_pos.load(std::memory_order_relaxed);
+        layout_->frame_time_ring[static_cast<size_t>(wpos & kFrameTimeRingMask)] = sample;
+        layout_->frame_time_write_pos.store(wpos + 1ULL, std::memory_order_release);
+
+        prev_publish_us_ = now_us;
+        prev_pts_ns_ = pts_ns;
+        prev_dropped_frames_ = meta.dropped_frames;
+        prev_stream_flags_ = meta.stream_flags;
+    }
 
     layout_->active_width.store(fw, std::memory_order_release);
     layout_->active_height.store(fh, std::memory_order_release);
@@ -717,6 +938,46 @@ bool SharedCaptureConsumer::ReadStreamHealth(StreamHealthSnapshot& out_snapshot)
     out_snapshot.usb_speed_code = static_cast<uint8_t>((hdr.stream_flags >> 8) & 0xFU);
     out_snapshot.grade = EvaluateStreamHealthGrade(out_snapshot);
     return true;
+}
+
+size_t SharedCaptureConsumer::ReadRecentFrameTimeSamples(
+    std::vector<FrameTimeSample>& out_samples,
+    size_t max_samples) const {
+    out_samples.clear();
+    if (!layout_ || max_samples == 0) {
+        return 0;
+    }
+    if (!IsProducerAlive(2200ULL)) {
+        return 0;
+    }
+
+    const size_t safe_cap = std::min<size_t>(max_samples, kFrameTimeRingSize - 4U);
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        const uint64_t wpos_before = layout_->frame_time_write_pos.load(std::memory_order_acquire);
+        if (wpos_before == 0ULL) {
+            return 0;
+        }
+        const size_t count = static_cast<size_t>(std::min<uint64_t>(wpos_before, safe_cap));
+        const uint64_t start_pos = wpos_before - count;
+
+        out_samples.resize(count);
+        for (size_t i = 0; i < count; ++i) {
+            out_samples[i] = layout_->frame_time_ring[static_cast<size_t>((start_pos + i) & kFrameTimeRingMask)];
+        }
+
+        std::atomic_thread_fence(std::memory_order_acquire);
+        const uint64_t wpos_after = layout_->frame_time_write_pos.load(std::memory_order_acquire);
+        if (wpos_after < start_pos || (wpos_after - start_pos) > (kFrameTimeRingSize - 2U)) {
+            if (attempt == 0) {
+                continue;
+            }
+            out_samples.clear();
+            return 0;
+        }
+        return out_samples.size();
+    }
+    out_samples.clear();
+    return 0;
 }
 
 size_t SharedCaptureConsumer::ReadAudioPcmS16LE(int16_t* out_stereo_samples, size_t requested_stereo_frames) {

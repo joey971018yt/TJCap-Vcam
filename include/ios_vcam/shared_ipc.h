@@ -91,12 +91,56 @@ enum class StreamHealthGrade : uint8_t {
     Warning = 4,        // High decode latency (>14ms) or bandwidth/frame drop bottleneck
 };
 
+inline constexpr size_t kFrameTimeRingSize = 256U;  // Power of two (~4.2s @ 60fps, ~2.1s @ 120fps)
+inline constexpr size_t kFrameTimeRingMask = kFrameTimeRingSize - 1U;
+inline constexpr uint8_t kFrameTimeSampleFlagDecodeDrop = 1U << 0;
+
+enum class FrameDropCause : uint8_t {
+    Smooth = 0,        // Within frame budget, low USB jitter, low PC decode load
+    PhoneVfr = 1,      // Mobile-side VFR / 30fps / static screen (phone PTS delta matches host arrival interval)
+    UsbJitter = 2,     // USB cable or transport jitter (host arrival interval diverges sharply from phone PTS)
+    PcDecodeLoad = 3,  // PC H.264 decode / NV12 scale pipeline exceeded budget or dropped a packet
+};
+
+struct FrameTimeSample {
+    uint64_t frame_seq = 0;         // Monotonic frame sequence number
+    uint32_t frame_interval_us = 0; // Host inter-frame arrival interval (microseconds)
+    uint32_t pts_delta_us = 0;      // Device PTS delta between consecutive frames (0 if unavailable)
+    uint32_t decode_us = 0;         // Instantaneous PC H.264 decode duration (microseconds)
+    uint32_t pipeline_us = 0;       // Instantaneous PC decode + scale/letterbox duration (microseconds)
+    uint16_t stream_flags = 0;      // Low 16 bits of VideoSlotHeader::stream_flags
+    uint8_t cause = 0;              // static_cast<uint8_t>(FrameDropCause)
+    uint8_t flags = 0;              // Bit 0: kFrameTimeSampleFlagDecodeDrop
+    uint32_t reserved = 0;
+};
+static_assert(sizeof(FrameTimeSample) == 32, "FrameTimeSample must remain 32 bytes for cache-aligned IPC ring");
+
+struct FrameTimeWindowStats {
+    size_t sample_count = 0;
+    double avg_frame_ms = 0.0;
+    double p99_frame_ms = 0.0;
+    double low_1pct_fps = 0.0;
+    double max_frame_ms = 0.0;
+    double avg_pipeline_ms = 0.0;
+    double max_pipeline_ms = 0.0;
+    double avg_usb_jitter_ms = 0.0;
+    double max_usb_jitter_ms = 0.0;
+
+    uint32_t smooth_count = 0;
+    uint32_t vfr_count = 0;
+    uint32_t usb_jitter_count = 0;
+    uint32_t pc_load_count = 0;
+    FrameDropCause dominant_cause = FrameDropCause::Smooth;
+};
+
 struct FrameTelemetryMeta {
     uint32_t fps_x100 = 0;
     uint32_t decode_latency_us = 0;
     uint32_t pipeline_latency_us = 0;
     uint32_t stream_flags = 0;
     uint32_t dropped_frames = 0;
+    uint32_t inst_decode_latency_us = 0;    // Per-frame instantaneous decode latency (0 => fallback to decode_latency_us)
+    uint32_t inst_pipeline_latency_us = 0;  // Per-frame instantaneous pipeline latency (0 => fallback to pipeline_latency_us)
 };
 
 struct StreamHealthSnapshot {
@@ -129,6 +173,21 @@ struct StreamHealthSnapshot {
 };
 
 StreamHealthGrade EvaluateStreamHealthGrade(const StreamHealthSnapshot& s);
+
+FrameDropCause ClassifyFrameTimeSample(
+    uint32_t frame_interval_us,
+    uint32_t pts_delta_us,
+    uint32_t decode_us,
+    uint32_t pipeline_us,
+    uint32_t stream_flags,
+    bool decode_drop_occurred = false);
+
+FrameTimeWindowStats AnalyzeFrameTimeWindow(
+    const FrameTimeSample* samples,
+    size_t sample_count,
+    bool high_refresh = false,
+    bool mock_source = false,
+    uint64_t last_frame_age_ms = 0ULL);
 
 struct alignas(64) VideoSlotHeader {
     uint64_t frame_seq = 0;
@@ -172,9 +231,15 @@ struct alignas(64) SharedCaptureLayout {
     // Lock-free SPMC (Single-Producer Multi-Consumer) 48kHz stereo LPCM ring buffer
     std::atomic<uint64_t> audio_write_frame_pos{0};
     alignas(64) int16_t audio_ring_samples[kAudioRingFrames * kAudioChannels];
+
+    // Lock-free SPMC per-frame timing ring buffer for RivaTuner-style Frame-Time Graph HUD.
+    // Appended after audio_ring_samples to preserve existing prefix byte offsets.
+    alignas(64) std::atomic<uint64_t> frame_time_write_pos{0};
+    alignas(64) FrameTimeSample frame_time_ring[kFrameTimeRingSize];
 };
 
 uint64_t MonotonicMillisNow();
+uint64_t MonotonicMicrosNow();
 
 class SharedCaptureProducer {
 public:
@@ -224,6 +289,10 @@ private:
     SharedCaptureLayout* layout_ = nullptr;
     uint32_t write_slot_cursor_ = 1;
     std::string shm_name_;
+    uint64_t prev_publish_us_ = 0;
+    uint64_t prev_pts_ns_ = 0;
+    uint32_t prev_dropped_frames_ = 0;
+    uint32_t prev_stream_flags_ = 0;
 #ifdef _WIN32
     void* mapping_handle_ = nullptr;
 #else
@@ -297,6 +366,11 @@ public:
 
     // Reads real-time FPS, Mbps bitrate, peak Mbps, decode/pipeline ms latency, and health grade in O(1) without touching pixel buffers
     bool ReadStreamHealth(StreamHealthSnapshot& out_snapshot);
+
+    // Lock-free snapshot of the most recent per-frame timing samples (oldest -> newest) for Frame-Time Graph HUD
+    size_t ReadRecentFrameTimeSamples(
+        std::vector<FrameTimeSample>& out_samples,
+        size_t max_samples = 160U) const;
 
     size_t ReadAudioPcmS16LE(int16_t* out_stereo_samples, size_t requested_stereo_frames);
 

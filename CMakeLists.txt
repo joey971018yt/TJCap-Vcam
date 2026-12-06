@@ -178,6 +178,7 @@ if(WIN32)
         cfgmgr32
         comctl32
         gdi32
+        msimg32
         user32
         shell32
         advapi32

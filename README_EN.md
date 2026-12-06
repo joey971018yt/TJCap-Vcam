@@ -32,7 +32,7 @@ TJCap merges **TJCap for iOS** and **TJCap for Android** into a single native C+
 - **iOS Wired Capture (No iTunes Required)**: Implements Apple's QuickTime / Valeria (`SubClass 0x2A`) USB transport plus a standalone `usbmux` + `lockdownd` pairing engine backed by Windows CNG (`BCrypt`) certificates. Automatically yields if `Apple Mobile Device Service` is already running.
 - **Android Zero-Filter Direct Capture**: Uses bundled ADB + `tjcap-server.jar` (no phone app needed, up to 120 FPS, default PC/OBS-only audio with automatic phone speaker muting), plus an optional `TJCap Companion APK` + USB AOA fallback when USB Debugging cannot be enabled.
 - **Native Aspect Ratio & Hardware Decode**: Preserves portrait/landscape native dimensions without black bars (with optional fixed 16:9 canvases) and decodes via `D3D11VA` GPU acceleration with automatic CPU fallback on TDR resets.
-- **WASAPI Audio Monitoring & Live Monitor**: Defaults to following the Windows default playback device (auto-reconnecting on headphone/Bluetooth switches), alongside a borderless fullscreen monitor (`F11`), telemetry HUD (`Tab`), and 1:1 PNG screenshot capture (`F12`).
+- **WASAPI Audio Monitoring & Live Monitor**: Defaults to following the Windows default playback device (auto-reconnecting on headphone/Bluetooth switches), alongside a borderless fullscreen monitor (`F11`), RivaTuner-style real-time Frame-Time Graph HUD (`Tab` to toggle, `G` for compact mode — color-coding mobile VFR, USB cable jitter, and PC decode load), and 1:1 PNG screenshot capture (`F12`).
 
 | Feature | TJCap (iOS + Android) | Wi-Fi Mirroring Apps | HDMI Capture Card + Dongles |
 | :--- | :--- | :--- | :--- |

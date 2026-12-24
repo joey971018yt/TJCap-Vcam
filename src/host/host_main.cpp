@@ -103,7 +103,7 @@ struct HostOptions {
     bool lock_orientation = true;   // Android orientation lock
     bool prefer_hw_decode = true;
     bool enable_device_audio = true;
-    AdbAudioCaptureMode adb_audio_mode = AdbAudioCaptureMode::MutePhoneSmartPlayback;
+    AdbAudioCaptureMode adb_audio_mode = AdbAudioCaptureMode::MutePhoneDirectOutput;
     bool enable_audio_route = true;
     bool list_audio_only = false;
     AndroidConnectionMode android_conn = AndroidConnectionMode::AdbZeroApk;
@@ -893,8 +893,12 @@ int RunAndroidCaptureLoop(SharedCaptureProducer& producer, const HostOptions& op
                 audio_mode_desc = "AOA Playback Capture";
             } else if (opts.adb_audio_mode == AdbAudioCaptureMode::PhoneAndPcDual && dev_info.android_sdk >= 33) {
                 audio_mode_desc = "Phone + PC Dual Output (Playback Dup)";
-            } else if (opts.adb_audio_mode == AdbAudioCaptureMode::MutePhoneDirectOutput || dev_info.android_sdk < 33) {
-                audio_mode_desc = "PC/OBS Only (Direct Output)";
+            } else if (opts.adb_audio_mode == AdbAudioCaptureMode::MutePhoneDirectOutput) {
+                audio_mode_desc = (dev_info.android_sdk >= 33)
+                                      ? "PC/OBS Only (Submix + Game-Mic AudioGuard)"
+                                      : "PC/OBS Only (Direct Submix Output)";
+            } else if (dev_info.android_sdk < 33) {
+                audio_mode_desc = "PC/OBS Only (Direct Submix Output)";
             } else {
                 audio_mode_desc = "PC/OBS Only (Smart Playback Loopback, Phone Muted)";
             }

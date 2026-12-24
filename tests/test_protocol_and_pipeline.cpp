@@ -1916,10 +1916,10 @@ bool TestAndroidProtocolAdbAoaAndSafety() {
 
     AdbSessionConfig default_adb_cfg{};
     ASSERT_TRUE(default_adb_cfg.enable_audio &&
-                    default_adb_cfg.audio_mode == AdbAudioCaptureMode::MutePhoneSmartPlayback,
-                "Default Android audio policy must be PC-only Smart Playback loopback");
-    ASSERT_TRUE(IOS_VCAM_VER_MAJOR >= 3 && std::string(IOS_VCAM_VER_DISPLAY_STR) == "3.1.0",
-                "Unified TJCap version must be 3.1.0");
+                    default_adb_cfg.audio_mode == AdbAudioCaptureMode::MutePhoneDirectOutput,
+                "Default Android audio policy must be PC-only Submix + Game-Mic AudioGuard");
+    ASSERT_TRUE(IOS_VCAM_VER_MAJOR >= 3 && std::string(IOS_VCAM_VER_DISPLAY_STR) == "3.1.1",
+                "Unified TJCap version must be 3.1.1");
 
     return true;
 }
@@ -2548,6 +2548,48 @@ bool TestBatch2PerformanceOptimizations() {
     return true;
 }
 
+bool TestAndroidAudioGuardLaunchArgs() {
+    AdbSessionConfig default_cfg;
+    ASSERT_TRUE(default_cfg.audio_mode == AdbAudioCaptureMode::MutePhoneDirectOutput,
+                "Default Android ADB audio mode must be MutePhoneDirectOutput (Game-Mic Guard)");
+
+    {
+        auto a = BuildAdbServerAudioArgs(true, 34, AdbAudioCaptureMode::MutePhoneDirectOutput);
+        ASSERT_TRUE(a.audio_extra_args == " audio_source=output",
+                    "Android 14+ MutePhoneDirectOutput must use audio_source=output (REMOTE_SUBMIX)");
+        ASSERT_TRUE(a.guard_mode == "submix",
+                    "Android 14+ MutePhoneDirectOutput must enable submix AudioRoutingGuard");
+    }
+    {
+        auto a = BuildAdbServerAudioArgs(true, 34, AdbAudioCaptureMode::MutePhoneSmartPlayback);
+        ASSERT_TRUE(a.audio_extra_args == " audio_source=playback audio_dup=false",
+                    "Android 14+ MutePhoneSmartPlayback must use playback loopback");
+        ASSERT_TRUE(a.guard_mode == "monitor",
+                    "Android 14+ MutePhoneSmartPlayback must enable monitor AudioGuard");
+    }
+    {
+        auto a = BuildAdbServerAudioArgs(true, 35, AdbAudioCaptureMode::PhoneAndPcDual);
+        ASSERT_TRUE(a.audio_extra_args == " audio_source=playback audio_dup=true",
+                    "Android 15+ PhoneAndPcDual must use playback audio_dup=true");
+        ASSERT_TRUE(a.guard_mode == "monitor",
+                    "Android 15+ PhoneAndPcDual must enable monitor AudioGuard");
+    }
+    {
+        auto a = BuildAdbServerAudioArgs(true, 31, AdbAudioCaptureMode::MutePhoneSmartPlayback);
+        ASSERT_TRUE(a.audio_extra_args == " audio_source=output",
+                    "Android 12 (< API 33) must fall back to audio_source=output");
+        ASSERT_TRUE(a.guard_mode == "submix",
+                    "Android 12 (< API 33) must pass submix mode so launcher logs API 33+ diagnostic");
+    }
+    {
+        auto a = BuildAdbServerAudioArgs(false, 35, AdbAudioCaptureMode::MutePhoneDirectOutput);
+        ASSERT_TRUE(a.audio_extra_args.empty(), "Video-only mode must not pass audio_source");
+        ASSERT_TRUE(a.guard_mode == "off", "Video-only mode must disable AudioGuard");
+    }
+
+    return true;
+}
+
 }  // namespace
 
 int main() {
@@ -2586,6 +2628,8 @@ int main() {
     std::cout << "  [PASS] TestBatch2PerformanceOptimizations\n";
     if (!TestFrameTimeGraphClassificationAndShmRing()) return EXIT_FAILURE;
     std::cout << "  [PASS] TestFrameTimeGraphClassificationAndShmRing\n";
+    if (!TestAndroidAudioGuardLaunchArgs()) return EXIT_FAILURE;
+    std::cout << "  [PASS] TestAndroidAudioGuardLaunchArgs\n";
     std::cout << "[TJCap] All tests passed successfully!\n";
     return EXIT_SUCCESS;
 }

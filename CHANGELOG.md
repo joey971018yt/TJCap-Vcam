@@ -4,6 +4,18 @@
 
 ---
 
+## [v3.1.1] - 2026-12-24
+
+### Fixed (Android Audio)
+- **修復 Android 遊戲開麥時音訊切回手機喇叭、電腦無聲問題（`AudioGuard` 動態路由鎖定）**：
+  - 新增輕量級 Android 端守護模組 [`runtime/tjcap-audio-guard.jar`](runtime/tjcap-audio-guard.jar)（由 `src/android_server/com/tjcap/server/` 編譯產生），於 Android 13+（API 33+）利用 ADB `com.android.shell` 既有 `MODIFY_AUDIO_ROUTING` 權限，免 Root、免裝手機 App 即時監聽 `AudioManager.OnModeChangedListener` 與 `OnCommunicationDeviceChangedListener`。
+  - 當手遊（PUBG / CODM / 傳說對決 / 和平精英 / Discord 語音等）開麥進入 `MODE_IN_COMMUNICATION` 時，動態掃描支援語音通話與媒體遊戲之 `AudioProductStrategy`，即時將輸出路由鎖定至 `REMOTE_SUBMIX`（並執行防搶道複檢），確保遊戲音效與隊友語音持續送往電腦／OBS、手機喇叭保持靜音不回音，且手機麥克風可正常收音講話。
+  - 內建獨立 `setsid()` 清理守護行程（`TjCapAudioCleanup`）與 JVM ShutdownHook，即使遊戲開麥中途直接拔除 USB 線，也會立即呼叫 `removePreferredDeviceForStrategy()` 還原手機原生通話路由。
+  - 內建 Samsung One UI / OEM `REMOTE_SUBMIX` 獨立 0 音量保護：僅在確認目前路由為 `REMOTE_SUBMIX`（絕不動到手機實體喇叭）且音量為 0 時自動解除靜音。
+- **GUI 與診斷更新**：Android 預設音訊模式更新為「僅電腦 / OBS 發聲（遊戲開麥防切道・推薦）」（原智慧播放攔截模式仍保留於第二項）；即時將 `[TJCap-AudioGuard]` 與 Android server 警告轉發至主介面日誌，並於系統診斷第 9 項顯示 `AudioGuard` 就緒狀態。
+
+---
+
 ## [v3.1.0] - 2026-12-06
 
 ### Added

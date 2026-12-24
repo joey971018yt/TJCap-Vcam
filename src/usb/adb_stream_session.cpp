@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iostream>
 #include <mutex>
 #include <random>
 #include <thread>
@@ -338,6 +339,32 @@ bool AdbStreamSession::ConnectAndStart(
         return false;
     }
 
+    // 3b. Build audio arguments & optionally push tjcap-audio-guard.jar (Android 13+ in-game mic routing lock)
+    const AdbServerAudioArgs audio_args =
+        BuildAdbServerAudioArgs(cfg.enable_audio, impl_->android_sdk, cfg.audio_mode);
+
+    std::filesystem::path guard_jar = cfg.audio_guard_jar_path;
+    if (guard_jar.empty() && !cfg.server_jar_path.empty()) {
+        guard_jar = cfg.server_jar_path.parent_path() / "tjcap-audio-guard.jar";
+    }
+    bool use_audio_guard = false;
+    if (audio_args.guard_mode != "off" && !guard_jar.empty()) {
+        std::error_code gec;
+        if (std::filesystem::exists(guard_jar, gec)) {
+            std::string gpush_out;
+            DWORD gpush_ec = 0;
+            std::wstring gpush_args =
+                L"-s \"" + wserial + L"\" push \"" + guard_jar.wstring() + L"\" /data/local/tmp/tjcap-audio-guard.jar";
+            if (RunAdbSyncCommand(cfg.adb_exe_path, gpush_args, 6000U, gpush_out, &gpush_ec) && gpush_ec == 0) {
+                use_audio_guard = true;
+            } else {
+                std::cout << "[TJCap-AudioGuard] adb push tjcap-audio-guard.jar skipped ("
+                          << TrimStr(gpush_out) << "); falling back to direct server launch.\n";
+                std::cout.flush();
+            }
+        }
+    }
+
     // 4. Generate random 31-bit SCID and establish `adb forward`
     std::random_device rd;
     uint32_t scid = (rd() & 0x7FFFFFFFU);
@@ -368,28 +395,22 @@ bool AdbStreamSession::ConnectAndStart(
 
     // 5. Spawn asynchronous `app_process` server on Android over ADB shell
     const bool request_audio = cfg.enable_audio;
-    std::wstring audio_extra_args;
-    if (request_audio) {
-        if (impl_->android_sdk >= 33) {
-            if (cfg.audio_mode == AdbAudioCaptureMode::PhoneAndPcDual) {
-                // Keep sound playing on both phone speaker and PC/OBS simultaneously (ROUTE_FLAG_LOOP_BACK_RENDER)
-                audio_extra_args = L" audio_source=playback audio_dup=true";
-            } else if (cfg.audio_mode == AdbAudioCaptureMode::MutePhoneDirectOutput) {
-                // Compatibility fallback: capture full system mix via REMOTE_SUBMIX
-                audio_extra_args = L" audio_source=output";
-            } else {
-                // Default on Android 13+ (e.g. Samsung S24 Ultra): AudioPlaybackCapture with ROUTE_FLAG_LOOP_BACK
-                // diverts audio away from phone speaker AND captures pre-volume digital PCM (immune to muted phone volume!)
-                audio_extra_args = L" audio_source=playback audio_dup=false";
-            }
-        } else {
-            audio_extra_args = L" audio_source=output";
-        }
+    std::wstring audio_extra_args = Utf8ToWideLocal(audio_args.audio_extra_args);
+
+    std::wstring launch_prefix;
+    if (use_audio_guard) {
+        launch_prefix =
+            L"\" shell CLASSPATH=/data/local/tmp/tjcap-audio-guard.jar:/data/local/tmp/tjcap-server.jar"
+            L" app_process / com.tjcap.server.TjCapServerLauncher --tjcap-audio-guard=" +
+            Utf8ToWideLocal(audio_args.guard_mode) + L" -- ";
+    } else {
+        launch_prefix =
+            L"\" shell CLASSPATH=/data/local/tmp/tjcap-server.jar app_process / com.genymobile.scrcpy.Server ";
     }
 
     std::wstring shell_args =
         L"-s \"" + wserial +
-        L"\" shell CLASSPATH=/data/local/tmp/tjcap-server.jar app_process / com.genymobile.scrcpy.Server " +
+        launch_prefix +
         Utf8ToWideLocal(kBundledScrcpyServerVersion) +
         L" scid=" + Utf8ToWideLocal(scid_hex) +
         L" log_level=info tunnel_forward=true video=true audio=" + (request_audio ? L"true" : L"false") +
@@ -454,12 +475,30 @@ bool AdbStreamSession::ConnectAndStart(
     impl_->server_log_thread = std::thread([this]() {
         char buf[512];
         DWORD nr = 0;
+        std::string line_buf;
         while (impl_->server_log_pipe &&
                ReadFile(impl_->server_log_pipe, buf, sizeof(buf), &nr, nullptr) && nr > 0) {
-            std::lock_guard<std::mutex> lk(impl_->log_mu);
-            impl_->server_log_tail.append(buf, nr);
-            if (impl_->server_log_tail.size() > 4096U) {
-                impl_->server_log_tail.erase(0, impl_->server_log_tail.size() - 4096U);
+            {
+                std::lock_guard<std::mutex> lk(impl_->log_mu);
+                impl_->server_log_tail.append(buf, nr);
+                if (impl_->server_log_tail.size() > 4096U) {
+                    impl_->server_log_tail.erase(0, impl_->server_log_tail.size() - 4096U);
+                }
+            }
+            line_buf.append(buf, nr);
+            size_t nl = 0;
+            while ((nl = line_buf.find('\n')) != std::string::npos) {
+                std::string line = TrimStr(line_buf.substr(0, nl));
+                line_buf.erase(0, nl + 1U);
+                if (line.empty()) continue;
+                if (line.find("[TJCap-AudioGuard]") != std::string::npos) {
+                    std::cout << line << "\n";
+                    std::cout.flush();
+                } else if (line.find("ERROR:") != std::string::npos ||
+                           line.find("WARN:") != std::string::npos) {
+                    std::cout << "[Android-Server] " << line << "\n";
+                    std::cout.flush();
+                }
             }
         }
     });
@@ -648,7 +687,7 @@ void AdbStreamSession::StopAndCleanup() {
     impl_->got_dummy_byte = false;
 
     if (impl_->server_proc) {
-        if (WaitForSingleObject(impl_->server_proc, 200) != WAIT_OBJECT_0) {
+        if (WaitForSingleObject(impl_->server_proc, 450) != WAIT_OBJECT_0) {
             TerminateProcess(impl_->server_proc, 0);
             WaitForSingleObject(impl_->server_proc, 300);
         }

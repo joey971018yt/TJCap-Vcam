@@ -566,6 +566,7 @@ struct SystemHealth {
     // Android runtime & USB / ADB status (non-intrusive background probe)
     bool adb_runtime_ok = false;
     bool server_jar_ok = false;
+    bool audio_guard_jar_ok = false;
     bool companion_apk_ok = false;
     bool android_usb_present = false;
     bool android_adb_iface = false;
@@ -783,6 +784,7 @@ SystemHealth ProbeSystemHealth(
                        std::filesystem::exists(adb_exe.parent_path() / L"AdbWinApi.dll", ec) &&
                        std::filesystem::exists(adb_exe.parent_path() / L"AdbWinUsbApi.dll", ec);
     h.server_jar_ok = std::filesystem::exists(server_jar, ec);
+    h.audio_guard_jar_ok = std::filesystem::exists(server_jar.parent_path() / L"tjcap-audio-guard.jar", ec);
     h.companion_apk_ok = std::filesystem::exists(base_dir / L"companion\\TJCap-Companion-v1.0.0.apk", ec);
 
     wchar_t sys_dir[MAX_PATH] = {0};
@@ -2219,6 +2221,7 @@ private:
         if (h.adb_runtime_ok && h.server_jar_ok) {
             rpt += std::string(Tu("9. Android 元件  : [PASS] 內建 ADB + tjcap-server.jar 就緒",
                                   "9. Android Runtime  : [PASS] Bundled ADB + tjcap-server.jar ready")) +
+                   (h.audio_guard_jar_ok ? Tu(" + AudioGuard 防切道模組", " + AudioGuard") : "") +
                    (h.companion_apk_ok ? Tu(" (含 Companion APK)\n", " (Companion APK present)\n") : "\n");
         } else {
             rpt += Tu("9. Android 元件  : [WARN] 缺少 Android runtime 檔案: ",
@@ -4509,15 +4512,15 @@ private:
             CB_ADDSTRING,
             0,
             reinterpret_cast<LPARAM>(T(
-                L"僅電腦 / OBS 發聲（手機靜音・智慧攔截）",
-                L"PC / OBS Only (Mute Phone · Smart)")));
+                L"僅電腦 / OBS 發聲（遊戲開麥防切道・推薦）",
+                L"PC / OBS Only (Game-Mic Guard · Recommended)")));
         SendMessageW(
             combo_android_phone_audio_,
             CB_ADDSTRING,
             0,
             reinterpret_cast<LPARAM>(T(
-                L"僅電腦 / OBS 發聲（手機靜音・系統混音）",
-                L"PC / OBS Only (Mute Phone · Submix)")));
+                L"僅電腦 / OBS 發聲（手機靜音・智慧攔截）",
+                L"PC / OBS Only (Mute Phone · Smart)")));
         SendMessageW(
             combo_android_phone_audio_,
             CB_ADDSTRING,
@@ -6319,18 +6322,18 @@ private:
 
             LRESULT phone_aud_idx = SendMessageW(combo_android_phone_audio_, CB_GETCURSEL, 0, 0);
             if (phone_aud_idx == 1) {
-                cmd += L" --mute-phone-audio-output";
+                cmd += L" --mute-phone-audio";
             } else if (phone_aud_idx == 2) {
                 cmd += L" --phone-audio-dup";
             } else if (phone_aud_idx == 3) {
                 cmd += L" --no-device-audio";
                 suppress_pc_audio = true;
             } else {
-                cmd += L" --mute-phone-audio";
+                cmd += L" --mute-phone-audio-output";
                 if (conn_idx == 1) {
                     AppendLogLine(T(
-                        L"[音訊提示] AOA 免偵錯模式受系統限制無法自動靜音手機喇叭；若需僅電腦發聲請改用 ADB 模式。",
-                        L"[Audio Tip] AOA mode cannot auto-mute the phone speaker; use ADB mode for PC-only audio."));
+                        L"[音訊提示] AOA 免偵錯模式受系統限制無法自動靜音手機喇叭；若需僅電腦發聲與遊戲開麥防切道請改用 ADB 模式。",
+                        L"[Audio Tip] AOA mode cannot auto-mute the phone speaker or lock game-mic routing; use ADB mode."));
                 }
             }
 

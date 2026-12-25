@@ -2,9 +2,13 @@
 
 pub mod android_protocol;
 pub mod coremedia;
+pub mod diagnostics;
 pub mod ffi;
 pub mod ffi_ios;
+pub mod ffi_phase3;
+pub mod lockdown_plist;
 pub mod qt_session;
+pub mod updater;
 
 /// ABI version bumped whenever C FFI struct layouts or signatures change incompatibly.
-pub const TJCAP_RS_CORE_ABI_VERSION: u32 = 2;
+pub const TJCAP_RS_CORE_ABI_VERSION: u32 = 3;

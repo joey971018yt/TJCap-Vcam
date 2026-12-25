@@ -409,6 +409,220 @@ void tjcap_rs_qt_format_diag_summary(
     void* cb_ctx,
     TjCapRsBytesSinkCb on_str);
 
+/* ============================================================================
+ * Phase 3: Lockdown XML Plist, SemVer/GitHub JSON Updater & Diagnostics FFI
+ * ============================================================================ */
+
+typedef struct TjCapRsPlistNode TjCapRsPlistNode;
+typedef struct TjCapRsReleaseInfo TjCapRsReleaseInfo;
+typedef struct TjCapRsPipelineTrace TjCapRsPipelineTrace;
+
+typedef struct TjCapRsSemVer {
+    int32_t major;
+    int32_t minor;
+    int32_t patch;
+    int32_t build;
+    uint8_t is_prerelease;
+    uint8_t valid;
+} TjCapRsSemVer;
+
+void tjcap_rs_base64_encode(
+    const uint8_t* data_ptr,
+    size_t data_len,
+    uint8_t wrap_64,
+    void* cb_ctx,
+    TjCapRsBytesSinkCb sink);
+uint8_t tjcap_rs_base64_decode(
+    const uint8_t* b64_ptr,
+    size_t b64_len,
+    void* cb_ctx,
+    TjCapRsBytesSinkCb sink);
+
+TjCapRsPlistNode* tjcap_rs_plist_node_new_none(void);
+TjCapRsPlistNode* tjcap_rs_plist_node_new_bool(uint8_t v);
+TjCapRsPlistNode* tjcap_rs_plist_node_new_int(int64_t v);
+TjCapRsPlistNode* tjcap_rs_plist_node_new_string(const uint8_t* ptr, size_t len);
+TjCapRsPlistNode* tjcap_rs_plist_node_new_data(const uint8_t* ptr, size_t len);
+TjCapRsPlistNode* tjcap_rs_plist_node_new_dict(void);
+TjCapRsPlistNode* tjcap_rs_plist_node_new_array(void);
+void tjcap_rs_plist_node_free(TjCapRsPlistNode* node);
+void tjcap_rs_plist_dict_insert(
+    TjCapRsPlistNode* dict_node,
+    const uint8_t* key_ptr,
+    size_t key_len,
+    TjCapRsPlistNode* val_owned);
+void tjcap_rs_plist_array_push(TjCapRsPlistNode* arr_node, TjCapRsPlistNode* elem_owned);
+void tjcap_rs_plist_serialize_xml(
+    const TjCapRsPlistNode* root_dict_node,
+    void* cb_ctx,
+    TjCapRsBytesSinkCb sink);
+void tjcap_rs_plist_frame_packet(
+    const TjCapRsPlistNode* root_dict_node,
+    void* cb_ctx,
+    TjCapRsBytesSinkCb sink);
+TjCapRsPlistNode* tjcap_rs_plist_parse_xml(
+    const uint8_t* xml_ptr,
+    size_t xml_len,
+    uint8_t* err_buf,
+    size_t err_buf_cap);
+TjCapRsPlistNode* tjcap_rs_plist_try_pop_packet(
+    const uint8_t* rx_ptr,
+    size_t rx_len,
+    size_t* out_consumed,
+    uint8_t* out_clear_all,
+    uint8_t* err_buf,
+    size_t err_buf_cap);
+uint8_t tjcap_rs_plist_node_kind(const TjCapRsPlistNode* node);
+uint8_t tjcap_rs_plist_node_as_bool(const TjCapRsPlistNode* node);
+int64_t tjcap_rs_plist_node_as_int(const TjCapRsPlistNode* node);
+void tjcap_rs_plist_node_as_bytes(
+    const TjCapRsPlistNode* node,
+    const uint8_t** out_ptr,
+    size_t* out_len);
+size_t tjcap_rs_plist_dict_len(const TjCapRsPlistNode* node);
+uint8_t tjcap_rs_plist_dict_entry_at(
+    const TjCapRsPlistNode* node,
+    size_t idx,
+    const uint8_t** out_key_ptr,
+    size_t* out_key_len,
+    const TjCapRsPlistNode** out_val_ref);
+size_t tjcap_rs_plist_array_len(const TjCapRsPlistNode* node);
+const TjCapRsPlistNode* tjcap_rs_plist_array_elem_at(const TjCapRsPlistNode* node, size_t idx);
+
+void tjcap_rs_upd_parse_semver(const uint8_t* str_ptr, size_t str_len, TjCapRsSemVer* out_sv);
+int32_t tjcap_rs_upd_compare_semver(const TjCapRsSemVer* a, const TjCapRsSemVer* b);
+uint8_t tjcap_rs_upd_is_remote_newer(
+    const uint8_t* cur_ptr,
+    size_t cur_len,
+    const uint8_t* rem_ptr,
+    size_t rem_len);
+TjCapRsReleaseInfo* tjcap_rs_upd_parse_release_json(
+    const uint8_t* json_ptr,
+    size_t json_len,
+    uint8_t* err_buf,
+    size_t err_buf_cap);
+void tjcap_rs_upd_release_free(TjCapRsReleaseInfo* ptr);
+void tjcap_rs_upd_release_get_meta(
+    const TjCapRsReleaseInfo* ptr,
+    const uint8_t** out_tag_ptr,
+    size_t* out_tag_len,
+    const uint8_t** out_title_ptr,
+    size_t* out_title_len,
+    const uint8_t** out_html_ptr,
+    size_t* out_html_len,
+    const uint8_t** out_pub_ptr,
+    size_t* out_pub_len,
+    const uint8_t** out_body_ptr,
+    size_t* out_body_len,
+    uint8_t* out_draft,
+    uint8_t* out_prerelease,
+    size_t* out_asset_count);
+uint8_t tjcap_rs_upd_release_get_asset(
+    const TjCapRsReleaseInfo* ptr,
+    int32_t selector,
+    const uint8_t** out_name_ptr,
+    size_t* out_name_len,
+    const uint8_t** out_url_ptr,
+    size_t* out_url_len,
+    uint64_t* out_size,
+    const uint8_t** out_sha_ptr,
+    size_t* out_sha_len);
+
+uint16_t tjcap_rs_diag_parse_code_token(const uint8_t* tok_ptr, size_t tok_len);
+uint16_t tjcap_rs_diag_classify_error(const uint8_t* err_ptr, size_t err_len);
+void tjcap_rs_diag_format_host_line(
+    uint16_t code,
+    uint8_t sev,
+    const uint8_t* detail_ptr,
+    size_t detail_len,
+    void* cb_ctx,
+    TjCapRsBytesSinkCb sink);
+uint8_t tjcap_rs_diag_parse_host_line(
+    const uint8_t* line_ptr,
+    size_t line_len,
+    uint16_t* out_code,
+    uint8_t* out_sev,
+    void* cb_ctx,
+    TjCapRsBytesSinkCb detail_sink);
+void tjcap_rs_diag_format_stage_line(
+    uint8_t stage_num,
+    uint8_t state,
+    const uint8_t* detail_ptr,
+    size_t detail_len,
+    void* cb_ctx,
+    TjCapRsBytesSinkCb sink);
+TjCapRsPipelineTrace* tjcap_rs_diag_trace_new(void);
+TjCapRsPipelineTrace* tjcap_rs_diag_analyze_trace(const uint8_t* log_ptr, size_t log_len);
+void tjcap_rs_diag_trace_free(TjCapRsPipelineTrace* ptr);
+void tjcap_rs_diag_trace_get_summary(
+    const TjCapRsPipelineTrace* ptr,
+    uint8_t* out_has_session,
+    int32_t* out_failed,
+    int32_t* out_waiting,
+    int32_t* out_last_passed,
+    int32_t* out_attempts,
+    int32_t* out_prior_failed,
+    int32_t* out_prior_furthest,
+    const uint8_t** out_prior_detail_ptr,
+    size_t* out_prior_detail_len);
+uint8_t tjcap_rs_diag_trace_get_stage(
+    const TjCapRsPipelineTrace* ptr,
+    size_t idx,
+    uint8_t* out_stage_num,
+    uint8_t* out_state,
+    const uint8_t** out_detail_ptr,
+    size_t* out_detail_len);
+void tjcap_rs_diag_trace_set_summary(
+    TjCapRsPipelineTrace* ptr,
+    uint8_t has_session,
+    int32_t failed,
+    int32_t waiting,
+    int32_t last_passed,
+    int32_t attempts,
+    int32_t prior_failed,
+    int32_t prior_furthest,
+    const uint8_t* prior_detail_ptr,
+    size_t prior_detail_len);
+void tjcap_rs_diag_trace_set_stage(
+    TjCapRsPipelineTrace* ptr,
+    size_t idx,
+    uint8_t stage_num,
+    uint8_t state,
+    const uint8_t* detail_ptr,
+    size_t detail_len);
+void tjcap_rs_diag_format_trace_report(
+    const TjCapRsPipelineTrace* ptr,
+    uint8_t is_en,
+    void* cb_ctx,
+    TjCapRsBytesSinkCb sink);
+void tjcap_rs_diag_describe_exit_code(
+    uint32_t exit_code,
+    uint8_t is_en,
+    void* cb_ctx,
+    TjCapRsBytesSinkCb sink);
+void tjcap_rs_diag_redact_text(
+    const uint8_t* raw_ptr,
+    size_t raw_len,
+    void* cb_ctx,
+    TjCapRsBytesSinkCb sink);
+void tjcap_rs_diag_build_issue_url(
+    const uint8_t* owner_ptr,
+    size_t owner_len,
+    const uint8_t* repo_ptr,
+    size_t repo_len,
+    const uint8_t* ver_ptr,
+    size_t ver_len,
+    uint16_t primary_code,
+    const uint8_t* code_str_ptr,
+    size_t code_str_len,
+    const uint8_t* title_ptr,
+    size_t title_len,
+    const uint8_t* summary_ptr,
+    size_t summary_len,
+    uint8_t is_en,
+    void* cb_ctx,
+    TjCapRsBytesSinkCb sink);
+
 #ifdef __cplusplus
 }
 #endif

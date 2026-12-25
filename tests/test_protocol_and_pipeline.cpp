@@ -1708,7 +1708,7 @@ bool TestStandaloneItunesFreePairingEngine() {
 
 bool TestAndroidProtocolAdbAoaAndSafety() {
 #ifdef TJCAP_USE_RUST_CORE
-    ASSERT_TRUE(tjcap_rs_core_abi_version() == 2U, "Rust tjcap_core ABI version mismatch");
+    ASSERT_TRUE(tjcap_rs_core_abi_version() == 3U, "Rust tjcap_core ABI version mismatch");
     {
         const uint8_t sps_sample[] = {0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x33};
         const uint8_t idr_sample[] = {0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x21};
@@ -1721,6 +1721,15 @@ bool TestAndroidProtocolAdbAoaAndSafety() {
         ASSERT_TRUE(tjcap_rs_cm_parse_h264_sps_dimensions(sps_1080p.data(), sps_1080p.size(), &rw, &rh) == 1U &&
                         rw == 1920U && rh == 1080U,
                     "Rust CoreMedia H.264 SPS parser must decode 1920x1080");
+        const char* v_cur = "3.1.1";
+        const char* v_rem = "v3.2.0";
+        ASSERT_TRUE(tjcap_rs_upd_is_remote_newer(
+                        reinterpret_cast<const uint8_t*>(v_cur), 5U,
+                        reinterpret_cast<const uint8_t*>(v_rem), 6U) == 1U,
+                    "Rust SemVer comparator must detect v3.2.0 > 3.1.1");
+        const char* diag_tok = "TJCAP-E301";
+        ASSERT_TRUE(tjcap_rs_diag_parse_code_token(reinterpret_cast<const uint8_t*>(diag_tok), 10U) == 301U,
+                    "Rust DiagCode parser must decode TJCAP-E301 -> 301");
     }
 #endif
     // 1. Scrcpy v5.0.1 fragmented video wire parser + SPS/PPS prepending + dynamic session meta

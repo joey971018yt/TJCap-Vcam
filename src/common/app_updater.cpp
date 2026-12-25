@@ -21,6 +21,10 @@
 #endif
 #endif
 
+#ifdef TJCAP_USE_RUST_CORE
+#include "ios_vcam/tjcap_core_ffi.h"
+#endif
+
 namespace ios_vcam {
 
 namespace {
@@ -40,6 +44,7 @@ bool EndsWithIgnoreCase(std::string_view str, std::string_view suffix) {
     return ToLowerAscii(str.substr(str.size() - suffix.size())) == ToLowerAscii(suffix);
 }
 
+#ifndef TJCAP_USE_RUST_CORE
 void AppendUtf8Codepoint(std::string& out, uint32_t cp) {
     if (cp <= 0x7FU) {
         out.push_back(static_cast<char>(cp));
@@ -350,6 +355,7 @@ std::string ExtractSha256Hex(std::string_view digest_field) {
     }
     return hex;
 }
+#endif  // !TJCAP_USE_RUST_CORE
 
 #ifdef _WIN32
 std::wstring Utf8ToWideLocal(std::string_view s) {
@@ -404,6 +410,141 @@ HINTERNET OpenConfiguredWinHttpSession(const std::wstring& user_agent) {
 #endif
 
 }  // namespace
+
+#ifdef TJCAP_USE_RUST_CORE
+
+namespace {
+
+TjCapRsSemVer ToRsSemVer(const SemVer& sv) {
+    TjCapRsSemVer r{};
+    r.major = sv.major;
+    r.minor = sv.minor;
+    r.patch = sv.patch;
+    r.build = sv.build;
+    r.is_prerelease = sv.is_prerelease ? 1U : 0U;
+    r.valid = sv.valid ? 1U : 0U;
+    return r;
+}
+
+SemVer FromRsSemVer(const TjCapRsSemVer& r) {
+    SemVer sv;
+    sv.major = r.major;
+    sv.minor = r.minor;
+    sv.patch = r.patch;
+    sv.build = r.build;
+    sv.is_prerelease = (r.is_prerelease != 0);
+    sv.valid = (r.valid != 0);
+    return sv;
+}
+
+std::string CopyUtf8Span(const uint8_t* ptr, size_t len) {
+    return (ptr && len > 0) ? std::string(reinterpret_cast<const char*>(ptr), len) : std::string();
+}
+
+ReleaseAssetInfo ReadRsAsset(const TjCapRsReleaseInfo* rs, int32_t selector) {
+    ReleaseAssetInfo asset;
+    const uint8_t* name_ptr = nullptr;
+    size_t name_len = 0;
+    const uint8_t* url_ptr = nullptr;
+    size_t url_len = 0;
+    uint64_t size_bytes = 0;
+    const uint8_t* sha_ptr = nullptr;
+    size_t sha_len = 0;
+    if (tjcap_rs_upd_release_get_asset(
+            rs, selector, &name_ptr, &name_len, &url_ptr, &url_len, &size_bytes, &sha_ptr, &sha_len) != 0) {
+        asset.name = CopyUtf8Span(name_ptr, name_len);
+        asset.browser_download_url = CopyUtf8Span(url_ptr, url_len);
+        asset.size_bytes = size_bytes;
+        asset.sha256_hex = CopyUtf8Span(sha_ptr, sha_len);
+    }
+    return asset;
+}
+
+}  // namespace
+
+SemVer ParseSemVer(std::string_view ver_str) {
+    TjCapRsSemVer rs{};
+    tjcap_rs_upd_parse_semver(reinterpret_cast<const uint8_t*>(ver_str.data()), ver_str.size(), &rs);
+    return FromRsSemVer(rs);
+}
+
+int CompareSemVer(const SemVer& a, const SemVer& b) {
+    TjCapRsSemVer ra = ToRsSemVer(a);
+    TjCapRsSemVer rb = ToRsSemVer(b);
+    return static_cast<int>(tjcap_rs_upd_compare_semver(&ra, &rb));
+}
+
+bool IsRemoteVersionNewer(std::string_view current_version, std::string_view remote_tag) {
+    return tjcap_rs_upd_is_remote_newer(
+               reinterpret_cast<const uint8_t*>(current_version.data()),
+               current_version.size(),
+               reinterpret_cast<const uint8_t*>(remote_tag.data()),
+               remote_tag.size()) != 0;
+}
+
+bool ParseGitHubReleaseJson(
+    std::string_view json_utf8,
+    GitHubReleaseInfo& out_info,
+    std::string* out_error) {
+    out_info = GitHubReleaseInfo{};
+    uint8_t err_buf[512] = {0};
+    TjCapRsReleaseInfo* rs = tjcap_rs_upd_parse_release_json(
+        reinterpret_cast<const uint8_t*>(json_utf8.data()), json_utf8.size(), err_buf, sizeof(err_buf));
+    if (!rs) {
+        if (out_error && err_buf[0] != 0) {
+            *out_error = reinterpret_cast<const char*>(err_buf);
+        }
+        return false;
+    }
+
+    const uint8_t* tag_ptr = nullptr;
+    size_t tag_len = 0;
+    const uint8_t* title_ptr = nullptr;
+    size_t title_len = 0;
+    const uint8_t* html_ptr = nullptr;
+    size_t html_len = 0;
+    const uint8_t* pub_ptr = nullptr;
+    size_t pub_len = 0;
+    const uint8_t* body_ptr = nullptr;
+    size_t body_len = 0;
+    uint8_t draft = 0;
+    uint8_t prerelease = 0;
+    size_t asset_count = 0;
+    tjcap_rs_upd_release_get_meta(
+        rs,
+        &tag_ptr,
+        &tag_len,
+        &title_ptr,
+        &title_len,
+        &html_ptr,
+        &html_len,
+        &pub_ptr,
+        &pub_len,
+        &body_ptr,
+        &body_len,
+        &draft,
+        &prerelease,
+        &asset_count);
+
+    out_info.tag_name = CopyUtf8Span(tag_ptr, tag_len);
+    out_info.title = CopyUtf8Span(title_ptr, title_len);
+    out_info.html_url = CopyUtf8Span(html_ptr, html_len);
+    out_info.published_at = CopyUtf8Span(pub_ptr, pub_len);
+    out_info.body_markdown = CopyUtf8Span(body_ptr, body_len);
+    out_info.draft = (draft != 0);
+    out_info.prerelease = (prerelease != 0);
+    out_info.setup_exe = ReadRsAsset(rs, -2);
+    out_info.portable_zip = ReadRsAsset(rs, -1);
+    out_info.assets.reserve(asset_count);
+    for (size_t i = 0; i < asset_count; ++i) {
+        out_info.assets.push_back(ReadRsAsset(rs, static_cast<int32_t>(i)));
+    }
+
+    tjcap_rs_upd_release_free(rs);
+    return true;
+}
+
+#else  // !TJCAP_USE_RUST_CORE
 
 SemVer ParseSemVer(std::string_view ver_str) {
     SemVer sv;
@@ -540,6 +681,8 @@ bool ParseGitHubReleaseJson(
 
     return true;
 }
+
+#endif  // TJCAP_USE_RUST_CORE
 
 UpdateCheckResult CheckGitHubLatestRelease(
     std::string_view owner,

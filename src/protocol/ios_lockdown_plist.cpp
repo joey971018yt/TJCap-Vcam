@@ -1,5 +1,218 @@
 #include "ios_vcam/ios_lockdown_plist.h"
 
+#ifdef TJCAP_USE_RUST_CORE
+
+#include "ios_vcam/tjcap_core_ffi.h"
+
+#include <cstring>
+
+namespace ios_vcam {
+
+namespace {
+
+void CopyStringSink(void* ctx, const uint8_t* data_ptr, size_t data_len) {
+    auto* out = static_cast<std::string*>(ctx);
+    if (out && data_ptr && data_len > 0) {
+        out->assign(reinterpret_cast<const char*>(data_ptr), data_len);
+    }
+}
+
+void CopyBytesSink(void* ctx, const uint8_t* data_ptr, size_t data_len) {
+    auto* out = static_cast<std::vector<uint8_t>*>(ctx);
+    if (out && data_ptr && data_len > 0) {
+        out->assign(data_ptr, data_ptr + data_len);
+    }
+}
+
+TjCapRsPlistNode* BuildRsNode(const LockdownPlistNode& node) {
+    if (node.IsBool()) {
+        return tjcap_rs_plist_node_new_bool(node.AsBool() ? 1U : 0U);
+    }
+    if (node.IsInt()) {
+        return tjcap_rs_plist_node_new_int(node.AsInt());
+    }
+    if (node.IsString()) {
+        const auto& s = node.AsString();
+        return tjcap_rs_plist_node_new_string(reinterpret_cast<const uint8_t*>(s.data()), s.size());
+    }
+    if (node.IsData()) {
+        const auto& d = node.AsData();
+        return tjcap_rs_plist_node_new_data(d.data(), d.size());
+    }
+    if (const auto* dict = node.AsDict()) {
+        TjCapRsPlistNode* rs_dict = tjcap_rs_plist_node_new_dict();
+        if (rs_dict) {
+            for (const auto& [k, v] : *dict) {
+                TjCapRsPlistNode* child = BuildRsNode(v);
+                if (child) {
+                    tjcap_rs_plist_dict_insert(
+                        rs_dict, reinterpret_cast<const uint8_t*>(k.data()), k.size(), child);
+                }
+            }
+        }
+        return rs_dict;
+    }
+    if (node.IsArray()) {
+        const auto& arr = std::get<LockdownPlistArray>(node.value);
+        TjCapRsPlistNode* rs_arr = tjcap_rs_plist_node_new_array();
+        if (rs_arr) {
+            for (const auto& elem : arr) {
+                TjCapRsPlistNode* child = BuildRsNode(elem);
+                if (child) {
+                    tjcap_rs_plist_array_push(rs_arr, child);
+                }
+            }
+        }
+        return rs_arr;
+    }
+    return tjcap_rs_plist_node_new_none();
+}
+
+LockdownPlistNode FromRsNode(const TjCapRsPlistNode* rs_node) {
+    if (!rs_node) {
+        return {};
+    }
+    switch (tjcap_rs_plist_node_kind(rs_node)) {
+        case 1:
+            return LockdownPlistNode(tjcap_rs_plist_node_as_bool(rs_node) != 0);
+        case 2:
+            return LockdownPlistNode(tjcap_rs_plist_node_as_int(rs_node));
+        case 3: {
+            const uint8_t* ptr = nullptr;
+            size_t len = 0;
+            tjcap_rs_plist_node_as_bytes(rs_node, &ptr, &len);
+            if (ptr && len > 0) {
+                return LockdownPlistNode(std::string(reinterpret_cast<const char*>(ptr), len));
+            }
+            return LockdownPlistNode(std::string());
+        }
+        case 4: {
+            const uint8_t* ptr = nullptr;
+            size_t len = 0;
+            tjcap_rs_plist_node_as_bytes(rs_node, &ptr, &len);
+            if (ptr && len > 0) {
+                return LockdownPlistNode(std::vector<uint8_t>(ptr, ptr + len));
+            }
+            return LockdownPlistNode(std::vector<uint8_t>());
+        }
+        case 5: {
+            LockdownPlistDict dict;
+            const size_t n = tjcap_rs_plist_dict_len(rs_node);
+            for (size_t i = 0; i < n; ++i) {
+                const uint8_t* kptr = nullptr;
+                size_t klen = 0;
+                const TjCapRsPlistNode* vref = nullptr;
+                if (tjcap_rs_plist_dict_entry_at(rs_node, i, &kptr, &klen, &vref) != 0) {
+                    std::string key = (kptr && klen > 0)
+                                          ? std::string(reinterpret_cast<const char*>(kptr), klen)
+                                          : std::string();
+                    dict[std::move(key)] = FromRsNode(vref);
+                }
+            }
+            return LockdownPlistNode(std::move(dict));
+        }
+        case 6: {
+            LockdownPlistArray arr;
+            const size_t n = tjcap_rs_plist_array_len(rs_node);
+            arr.reserve(n);
+            for (size_t i = 0; i < n; ++i) {
+                arr.push_back(FromRsNode(tjcap_rs_plist_array_elem_at(rs_node, i)));
+            }
+            return LockdownPlistNode(std::move(arr));
+        }
+        default:
+            return {};
+    }
+}
+
+}  // namespace
+
+std::string Base64Encode(std::span<const uint8_t> data, bool wrap_64) {
+    std::string out;
+    tjcap_rs_base64_encode(data.data(), data.size(), wrap_64 ? 1U : 0U, &out, &CopyStringSink);
+    return out;
+}
+
+std::optional<std::vector<uint8_t>> Base64Decode(std::string_view b64) {
+    std::vector<uint8_t> out;
+    if (tjcap_rs_base64_decode(
+            reinterpret_cast<const uint8_t*>(b64.data()), b64.size(), &out, &CopyBytesSink) == 0) {
+        return std::nullopt;
+    }
+    return out;
+}
+
+std::string SerializeLockdownXmlPlist(const LockdownPlistDict& root_dict) {
+    std::string out;
+    TjCapRsPlistNode* rs = BuildRsNode(LockdownPlistNode(root_dict));
+    if (rs) {
+        tjcap_rs_plist_serialize_xml(rs, &out, &CopyStringSink);
+        tjcap_rs_plist_node_free(rs);
+    }
+    return out;
+}
+
+std::optional<LockdownPlistDict> ParseLockdownXmlPlist(std::string_view xml, std::string* out_error) {
+    uint8_t err_buf[256] = {0};
+    TjCapRsPlistNode* rs = tjcap_rs_plist_parse_xml(
+        reinterpret_cast<const uint8_t*>(xml.data()), xml.size(), err_buf, sizeof(err_buf));
+    if (!rs) {
+        if (out_error && err_buf[0] != 0) {
+            *out_error = reinterpret_cast<const char*>(err_buf);
+        }
+        return std::nullopt;
+    }
+    LockdownPlistNode root = FromRsNode(rs);
+    tjcap_rs_plist_node_free(rs);
+    if (const auto* d = root.AsDict()) {
+        return *d;
+    }
+    return std::nullopt;
+}
+
+std::vector<uint8_t> FrameLockdownPacket(const LockdownPlistDict& root_dict) {
+    std::vector<uint8_t> out;
+    TjCapRsPlistNode* rs = BuildRsNode(LockdownPlistNode(root_dict));
+    if (rs) {
+        tjcap_rs_plist_frame_packet(rs, &out, &CopyBytesSink);
+        tjcap_rs_plist_node_free(rs);
+    }
+    return out;
+}
+
+bool TryPopLockdownPacket(
+    std::vector<uint8_t>& rx_stream,
+    LockdownPlistDict& out_dict,
+    std::string* out_error) {
+    size_t consumed = 0;
+    uint8_t clear_all = 0;
+    uint8_t err_buf[256] = {0};
+    TjCapRsPlistNode* rs = tjcap_rs_plist_try_pop_packet(
+        rx_stream.data(), rx_stream.size(), &consumed, &clear_all, err_buf, sizeof(err_buf));
+    if (clear_all != 0) {
+        rx_stream.clear();
+    } else if (consumed > 0 && consumed <= rx_stream.size()) {
+        rx_stream.erase(rx_stream.begin(), rx_stream.begin() + static_cast<std::ptrdiff_t>(consumed));
+    }
+    if (!rs) {
+        if (out_error && err_buf[0] != 0) {
+            *out_error = reinterpret_cast<const char*>(err_buf);
+        }
+        return false;
+    }
+    LockdownPlistNode root = FromRsNode(rs);
+    tjcap_rs_plist_node_free(rs);
+    if (const auto* d = root.AsDict()) {
+        out_dict = *d;
+        return true;
+    }
+    return false;
+}
+
+}  // namespace ios_vcam
+
+#else  // !TJCAP_USE_RUST_CORE (fallback for cross-compilers without Rust std target)
+
 #include <cctype>
 #include <cstdlib>
 
@@ -519,3 +732,5 @@ bool TryPopLockdownPacket(
 }
 
 }  // namespace ios_vcam
+
+#endif  // TJCAP_USE_RUST_CORE

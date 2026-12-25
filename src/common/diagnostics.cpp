@@ -1,5 +1,9 @@
 #include "ios_vcam/diagnostics.h"
 
+#ifdef TJCAP_USE_RUST_CORE
+#include "ios_vcam/tjcap_core_ffi.h"
+#endif
+
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -576,6 +580,7 @@ const DiagCodeSpec kSpecsEn[] = {
     },
 };
 
+#ifndef TJCAP_USE_RUST_CORE
 std::string ToLowerCopy(std::string_view sv) {
     std::string out(sv);
     for (char& c : out) {
@@ -625,6 +630,7 @@ std::string UrlEncodeRfc3986(std::string_view input) {
 bool IsHexChar(char c) {
     return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
 }
+#endif  // !TJCAP_USE_RUST_CORE
 
 }  // namespace
 
@@ -644,6 +650,198 @@ const DiagCodeSpec& LookupDiagSpec(DiagCode code, AppLanguage lang) {
     }
     return kNoneSpec;
 }
+
+#ifdef TJCAP_USE_RUST_CORE
+
+namespace {
+
+void DiagCopyStringSink(void* ctx, const uint8_t* ptr, size_t len) {
+    auto* out = static_cast<std::string*>(ctx);
+    if (out && ptr && len > 0) {
+        out->assign(reinterpret_cast<const char*>(ptr), len);
+    }
+}
+
+}  // namespace
+
+DiagCode ParseDiagCodeToken(std::string_view token) {
+    return static_cast<DiagCode>(
+        tjcap_rs_diag_parse_code_token(reinterpret_cast<const uint8_t*>(token.data()), token.size()));
+}
+
+DiagCode ClassifyUsbOrTransportError(std::string_view raw_err) {
+    return static_cast<DiagCode>(
+        tjcap_rs_diag_classify_error(reinterpret_cast<const uint8_t*>(raw_err.data()), raw_err.size()));
+}
+
+std::string FormatHostDiagLine(DiagCode code, DiagSeverity sev, std::string_view detail_utf8) {
+    std::string out;
+    tjcap_rs_diag_format_host_line(
+        static_cast<uint16_t>(code),
+        static_cast<uint8_t>(sev),
+        reinterpret_cast<const uint8_t*>(detail_utf8.data()),
+        detail_utf8.size(),
+        &out,
+        &DiagCopyStringSink);
+    return out;
+}
+
+bool ParseHostDiagLine(std::string_view line_utf8, ParsedDiagEvent& out_event) {
+    uint16_t code = 0;
+    uint8_t sev = 0;
+    std::string detail;
+    if (tjcap_rs_diag_parse_host_line(
+            reinterpret_cast<const uint8_t*>(line_utf8.data()),
+            line_utf8.size(),
+            &code,
+            &sev,
+            &detail,
+            &DiagCopyStringSink) == 0) {
+        return false;
+    }
+    out_event.code = static_cast<DiagCode>(code);
+    out_event.severity = static_cast<DiagSeverity>(sev);
+    out_event.detail_utf8 = std::move(detail);
+    return true;
+}
+
+std::string FormatHostStageLine(uint8_t stage_num, StageTraceState state, std::string_view detail_utf8) {
+    std::string out;
+    tjcap_rs_diag_format_stage_line(
+        stage_num,
+        static_cast<uint8_t>(state),
+        reinterpret_cast<const uint8_t*>(detail_utf8.data()),
+        detail_utf8.size(),
+        &out,
+        &DiagCopyStringSink);
+    return out;
+}
+
+PipelineTraceAnalysis AnalyzeLogIntoPipelineTrace(std::string_view log_utf8) {
+    PipelineTraceAnalysis tr;
+    TjCapRsPipelineTrace* rs = tjcap_rs_diag_analyze_trace(
+        reinterpret_cast<const uint8_t*>(log_utf8.data()), log_utf8.size());
+    if (!rs) {
+        return tr;
+    }
+    uint8_t has_session = 0;
+    int32_t failed = 0, waiting = 0, last_passed = 0, attempts = 0, prior_failed = 0, prior_furthest = 0;
+    const uint8_t* prior_ptr = nullptr;
+    size_t prior_len = 0;
+    tjcap_rs_diag_trace_get_summary(
+        rs,
+        &has_session,
+        &failed,
+        &waiting,
+        &last_passed,
+        &attempts,
+        &prior_failed,
+        &prior_furthest,
+        &prior_ptr,
+        &prior_len);
+    tr.has_session = (has_session != 0);
+    tr.failed_stage = static_cast<int>(failed);
+    tr.waiting_stage = static_cast<int>(waiting);
+    tr.last_passed_stage = static_cast<int>(last_passed);
+    tr.attempt_count = static_cast<int>(attempts);
+    tr.prior_failed_stage = static_cast<int>(prior_failed);
+    tr.prior_furthest_stage = static_cast<int>(prior_furthest);
+    if (prior_ptr && prior_len > 0) {
+        tr.prior_fail_detail_utf8.assign(reinterpret_cast<const char*>(prior_ptr), prior_len);
+    }
+    for (size_t i = 0; i < kPipelineStageCount; ++i) {
+        uint8_t snum = 0;
+        uint8_t st = 0;
+        const uint8_t* dptr = nullptr;
+        size_t dlen = 0;
+        if (tjcap_rs_diag_trace_get_stage(rs, i, &snum, &st, &dptr, &dlen) != 0) {
+            tr.stages[i].stage_num = snum;
+            tr.stages[i].state = static_cast<StageTraceState>(st);
+            if (dptr && dlen > 0) {
+                tr.stages[i].detail_utf8.assign(reinterpret_cast<const char*>(dptr), dlen);
+            }
+        }
+    }
+    tjcap_rs_diag_trace_free(rs);
+    return tr;
+}
+
+std::string FormatPipelineTraceReport(const PipelineTraceAnalysis& trace, AppLanguage lang) {
+    std::string out;
+    TjCapRsPipelineTrace* rs = tjcap_rs_diag_trace_new();
+    if (!rs) {
+        return out;
+    }
+    tjcap_rs_diag_trace_set_summary(
+        rs,
+        trace.has_session ? 1U : 0U,
+        static_cast<int32_t>(trace.failed_stage),
+        static_cast<int32_t>(trace.waiting_stage),
+        static_cast<int32_t>(trace.last_passed_stage),
+        static_cast<int32_t>(trace.attempt_count),
+        static_cast<int32_t>(trace.prior_failed_stage),
+        static_cast<int32_t>(trace.prior_furthest_stage),
+        reinterpret_cast<const uint8_t*>(trace.prior_fail_detail_utf8.data()),
+        trace.prior_fail_detail_utf8.size());
+    for (size_t i = 0; i < kPipelineStageCount; ++i) {
+        tjcap_rs_diag_trace_set_stage(
+            rs,
+            i,
+            trace.stages[i].stage_num,
+            static_cast<uint8_t>(trace.stages[i].state),
+            reinterpret_cast<const uint8_t*>(trace.stages[i].detail_utf8.data()),
+            trace.stages[i].detail_utf8.size());
+    }
+    tjcap_rs_diag_format_trace_report(rs, (lang == AppLanguage::EnUS) ? 1U : 0U, &out, &DiagCopyStringSink);
+    tjcap_rs_diag_trace_free(rs);
+    return out;
+}
+
+std::string DescribeProcessExitCode(uint32_t exit_code, AppLanguage lang) {
+    std::string out;
+    tjcap_rs_diag_describe_exit_code(exit_code, (lang == AppLanguage::EnUS) ? 1U : 0U, &out, &DiagCopyStringSink);
+    return out;
+}
+
+std::string RedactSensitiveReportText(std::string_view raw_utf8) {
+    std::string out;
+    tjcap_rs_diag_redact_text(
+        reinterpret_cast<const uint8_t*>(raw_utf8.data()), raw_utf8.size(), &out, &DiagCopyStringSink);
+    return out;
+}
+
+std::string BuildGitHubNewIssueUrl(
+    std::string_view owner,
+    std::string_view repo,
+    std::string_view app_version,
+    DiagCode primary_code,
+    std::string_view short_summary_utf8,
+    AppLanguage lang) {
+    const auto& spec = LookupDiagSpec(primary_code, lang);
+    const std::string_view code_sv(spec.code_str ? spec.code_str : "TJCAP-OK");
+    const std::string_view title_sv(spec.title_utf8 ? spec.title_utf8 : "");
+    std::string out;
+    tjcap_rs_diag_build_issue_url(
+        reinterpret_cast<const uint8_t*>(owner.data()),
+        owner.size(),
+        reinterpret_cast<const uint8_t*>(repo.data()),
+        repo.size(),
+        reinterpret_cast<const uint8_t*>(app_version.data()),
+        app_version.size(),
+        static_cast<uint16_t>(primary_code),
+        reinterpret_cast<const uint8_t*>(code_sv.data()),
+        code_sv.size(),
+        reinterpret_cast<const uint8_t*>(title_sv.data()),
+        title_sv.size(),
+        reinterpret_cast<const uint8_t*>(short_summary_utf8.data()),
+        short_summary_utf8.size(),
+        (lang == AppLanguage::EnUS) ? 1U : 0U,
+        &out,
+        &DiagCopyStringSink);
+    return out;
+}
+
+#else  // !TJCAP_USE_RUST_CORE
 
 DiagCode ParseDiagCodeToken(std::string_view token) {
     if (token.rfind("TJCAP-", 0) == 0 || token.rfind("JCAST-", 0) == 0) {
@@ -1282,5 +1480,7 @@ std::string BuildGitHubNewIssueUrl(
     url += "/issues/new?title=" + UrlEncodeRfc3986(title) + "&body=" + UrlEncodeRfc3986(body);
     return url;
 }
+
+#endif  // TJCAP_USE_RUST_CORE
 
 }  // namespace ios_vcam

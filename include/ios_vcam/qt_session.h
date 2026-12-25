@@ -11,7 +11,15 @@
 #include <string_view>
 #include <vector>
 
+#ifdef TJCAP_USE_RUST_CORE
+struct TjCapRsQtSession;
+#endif
+
 namespace ios_vcam {
+
+#ifdef TJCAP_USE_RUST_CORE
+struct QtRsFacade;
+#endif
 
 struct EncodedVideoPacket {
     std::vector<uint8_t> annexb_data;
@@ -48,6 +56,10 @@ public:
         SendUsbPacketFn send_fn = {},
         OnVideoPacketFn on_video = {},
         OnAudioPacketFn on_audio = {});
+    ~QtStreamSession();
+
+    QtStreamSession(const QtStreamSession&) = delete;
+    QtStreamSession& operator=(const QtStreamSession&) = delete;
 
     void Reset();
 
@@ -71,6 +83,9 @@ public:
     std::string GetSessionDiagSummary() const;
 
 private:
+#ifdef TJCAP_USE_RUST_CORE
+    friend struct QtRsFacade;
+#endif
     bool HandleCompletePacket(std::span<const uint8_t> pkt);
     bool HandleSyncPacket(std::span<const uint8_t> pkt);
     bool HandleAsynPacket(std::span<const uint8_t> pkt);
@@ -123,6 +138,9 @@ private:
     std::atomic<uint32_t> diag_width_{0};
     std::atomic<uint32_t> diag_height_{0};
     std::atomic<uint32_t> diag_sps_count_{0};
+#ifdef TJCAP_USE_RUST_CORE
+    ::TjCapRsQtSession* rs_handle_ = nullptr;
+#endif
 };
 
 }  // namespace ios_vcam

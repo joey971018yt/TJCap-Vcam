@@ -2,6 +2,241 @@
 
 #include "ios_vcam/diagnostics.h"
 
+#ifdef TJCAP_USE_RUST_CORE
+
+#include "ios_vcam/tjcap_core_ffi.h"
+
+namespace ios_vcam {
+
+struct QtRsFacade {
+    static uint8_t TrampolineSend(void* ctx, const uint8_t* pkt_ptr, size_t pkt_len) {
+        auto* self = static_cast<QtStreamSession*>(ctx);
+        if (!self || !self->send_fn_) {
+            return 1U;
+        }
+        return self->send_fn_(std::span<const uint8_t>(pkt_ptr, pkt_len)) ? 1U : 0U;
+    }
+
+    static void TrampolineVideo(
+        void* ctx,
+        const uint8_t* annexb_ptr,
+        size_t annexb_len,
+        uint32_t width,
+        uint32_t height,
+        uint64_t pts_ns,
+        uint8_t is_keyframe,
+        uint64_t video_packets_total) {
+        auto* self = static_cast<QtStreamSession*>(ctx);
+        if (!self) {
+            return;
+        }
+        self->video_packets_count_.store(video_packets_total, std::memory_order_relaxed);
+        if (self->on_video_) {
+            EncodedVideoPacket vpkt;
+            if (annexb_ptr && annexb_len > 0) {
+                vpkt.annexb_data.assign(annexb_ptr, annexb_ptr + annexb_len);
+            }
+            vpkt.width = width;
+            vpkt.height = height;
+            vpkt.pts_ns = pts_ns;
+            vpkt.is_keyframe = (is_keyframe != 0);
+            self->on_video_(std::move(vpkt));
+        }
+    }
+
+    static void TrampolineAudio(
+        void* ctx,
+        const uint8_t* pcm_ptr,
+        size_t pcm_len,
+        uint32_t sample_rate,
+        uint32_t channels,
+        uint64_t pts_ns,
+        uint64_t audio_packets_total) {
+        auto* self = static_cast<QtStreamSession*>(ctx);
+        if (!self) {
+            return;
+        }
+        self->audio_packets_count_.store(audio_packets_total, std::memory_order_relaxed);
+        if (self->on_audio_) {
+            DecodedPcmPacket apkt;
+            if (pcm_ptr && pcm_len > 0) {
+                apkt.pcm_s16le.assign(pcm_ptr, pcm_ptr + pcm_len);
+            }
+            apkt.sample_rate = sample_rate;
+            apkt.channels = channels;
+            apkt.pts_ns = pts_ns;
+            self->on_audio_(apkt);
+        }
+    }
+
+    static void TrampolineStageLog(
+        void* ctx,
+        uint8_t stage,
+        uint8_t state,
+        const uint8_t* msg_ptr,
+        size_t msg_len) {
+        auto* self = static_cast<QtStreamSession*>(ctx);
+        if (!self || !self->config_.on_log) {
+            return;
+        }
+        StageTraceState trace_state = StageTraceState::Waiting;
+        if (state == 1U) {
+            trace_state = StageTraceState::Passed;
+        } else if (state == 2U) {
+            trace_state = StageTraceState::Failed;
+        }
+        std::string_view msg(
+            reinterpret_cast<const char*>(msg_ptr ? msg_ptr : reinterpret_cast<const uint8_t*>("")),
+            msg_ptr ? msg_len : 0U);
+        self->config_.on_log(FormatHostStageLine(static_cast<int>(stage), trace_state, msg));
+    }
+
+    static void SyncTelemetry(QtStreamSession& self, const TjCapRsQtTelemetry& t) {
+        self.ping_completed_.store(t.ping_completed != 0, std::memory_order_release);
+        self.cwpa_completed_.store(t.cwpa_completed != 0, std::memory_order_release);
+        self.afmt_completed_.store(t.afmt_completed != 0, std::memory_order_release);
+        self.cvrp_completed_.store(t.cvrp_completed != 0, std::memory_order_release);
+        self.total_rx_bytes_.store(t.total_rx_bytes, std::memory_order_relaxed);
+        self.rx_packets_count_.store(t.rx_packets_count, std::memory_order_relaxed);
+        self.resync_bytes_skipped_.store(t.resync_bytes_skipped, std::memory_order_relaxed);
+        self.tx_packets_count_.store(t.tx_packets_count, std::memory_order_relaxed);
+        self.tx_bytes_count_.store(t.tx_bytes_count, std::memory_order_relaxed);
+        self.tx_fail_count_.store(t.tx_fail_count, std::memory_order_relaxed);
+        self.feed_packets_count_.store(t.feed_packets_count, std::memory_order_relaxed);
+        self.feed_parse_fail_count_.store(t.feed_parse_fail_count, std::memory_order_relaxed);
+        self.video_packets_count_.store(t.video_packets_count, std::memory_order_relaxed);
+        self.audio_packets_count_.store(t.audio_packets_count, std::memory_order_relaxed);
+        self.last_rx_magic_.store(t.last_rx_magic, std::memory_order_relaxed);
+        self.last_sync_subtype_.store(t.last_sync_subtype, std::memory_order_relaxed);
+        self.last_asyn_subtype_.store(t.last_asyn_subtype, std::memory_order_relaxed);
+        self.negotiated_codec_.store(t.negotiated_codec, std::memory_order_relaxed);
+        self.diag_width_.store(t.diag_width, std::memory_order_relaxed);
+        self.diag_height_.store(t.diag_height, std::memory_order_relaxed);
+        self.diag_sps_count_.store(t.diag_sps_count, std::memory_order_relaxed);
+        self.device_audio_clock_ref_ = t.device_audio_clock_ref;
+
+        self.audio_format_.sample_rate = t.audio_format.sample_rate;
+        self.audio_format_.format_id = t.audio_format.format_id;
+        self.audio_format_.format_flags = t.audio_format.format_flags;
+        self.audio_format_.bytes_per_packet = t.audio_format.bytes_per_packet;
+        self.audio_format_.frames_per_packet = t.audio_format.frames_per_packet;
+        self.audio_format_.bytes_per_frame = t.audio_format.bytes_per_frame;
+        self.audio_format_.channels_per_frame = t.audio_format.channels_per_frame;
+        self.audio_format_.bits_per_channel = t.audio_format.bits_per_channel;
+        self.audio_format_.reserved = t.audio_format.reserved;
+    }
+
+    static TjCapRsQtTelemetry SnapshotAtomics(const QtStreamSession& self) {
+        TjCapRsQtTelemetry t{};
+        t.ping_completed = self.ping_completed_.load(std::memory_order_acquire) ? 1U : 0U;
+        t.cwpa_completed = self.cwpa_completed_.load(std::memory_order_acquire) ? 1U : 0U;
+        t.afmt_completed = self.afmt_completed_.load(std::memory_order_acquire) ? 1U : 0U;
+        t.cvrp_completed = self.cvrp_completed_.load(std::memory_order_acquire) ? 1U : 0U;
+        t.total_rx_bytes = self.total_rx_bytes_.load(std::memory_order_relaxed);
+        t.rx_packets_count = self.rx_packets_count_.load(std::memory_order_relaxed);
+        t.resync_bytes_skipped = self.resync_bytes_skipped_.load(std::memory_order_relaxed);
+        t.tx_packets_count = self.tx_packets_count_.load(std::memory_order_relaxed);
+        t.tx_bytes_count = self.tx_bytes_count_.load(std::memory_order_relaxed);
+        t.tx_fail_count = self.tx_fail_count_.load(std::memory_order_relaxed);
+        t.feed_packets_count = self.feed_packets_count_.load(std::memory_order_relaxed);
+        t.feed_parse_fail_count = self.feed_parse_fail_count_.load(std::memory_order_relaxed);
+        t.video_packets_count = self.video_packets_count_.load(std::memory_order_relaxed);
+        t.audio_packets_count = self.audio_packets_count_.load(std::memory_order_relaxed);
+        t.last_rx_magic = self.last_rx_magic_.load(std::memory_order_relaxed);
+        t.last_sync_subtype = self.last_sync_subtype_.load(std::memory_order_relaxed);
+        t.last_asyn_subtype = self.last_asyn_subtype_.load(std::memory_order_relaxed);
+        t.negotiated_codec = self.negotiated_codec_.load(std::memory_order_relaxed);
+        t.diag_width = self.diag_width_.load(std::memory_order_relaxed);
+        t.diag_height = self.diag_height_.load(std::memory_order_relaxed);
+        t.diag_sps_count = self.diag_sps_count_.load(std::memory_order_relaxed);
+        return t;
+    }
+
+    static void CopyStringSink(void* ctx, const uint8_t* ptr, size_t len) {
+        auto* out = static_cast<std::string*>(ctx);
+        if (out && ptr && len > 0) {
+            out->assign(reinterpret_cast<const char*>(ptr), len);
+        }
+    }
+
+    static void PushPacketSink(void* ctx, const uint8_t* ptr, size_t len) {
+        auto* out = static_cast<std::vector<std::vector<uint8_t>>*>(ctx);
+        if (out && ptr && len > 0) {
+            out->emplace_back(ptr, ptr + len);
+        }
+    }
+};
+
+QtStreamSession::QtStreamSession(
+    QtSessionConfig config,
+    SendUsbPacketFn send_fn,
+    OnVideoPacketFn on_video,
+    OnAudioPacketFn on_audio)
+    : config_(std::move(config)),
+      send_fn_(std::move(send_fn)),
+      on_video_(std::move(on_video)),
+      on_audio_(std::move(on_audio)),
+      clock_origin_(std::chrono::steady_clock::now()),
+      rs_handle_(tjcap_rs_qt_session_new(
+          config_.valeria_clean_status_bar ? 1U : 0U,
+          config_.max_width,
+          config_.max_height)) {}
+
+QtStreamSession::~QtStreamSession() {
+    if (rs_handle_) {
+        tjcap_rs_qt_session_free(rs_handle_);
+        rs_handle_ = nullptr;
+    }
+}
+
+void QtStreamSession::Reset() {
+    if (rs_handle_) {
+        tjcap_rs_qt_session_reset(rs_handle_);
+        TjCapRsQtTelemetry t{};
+        tjcap_rs_qt_session_get_telemetry(rs_handle_, &t);
+        QtRsFacade::SyncTelemetry(*this, t);
+    }
+}
+
+std::string QtStreamSession::GetSessionDiagSummary() const {
+    TjCapRsQtTelemetry snap = QtRsFacade::SnapshotAtomics(*this);
+    std::string out;
+    tjcap_rs_qt_format_diag_summary(&snap, &out, &QtRsFacade::CopyStringSink);
+    return out;
+}
+
+bool QtStreamSession::FeedUsbBytes(std::span<const uint8_t> chunk) {
+    if (!rs_handle_) {
+        return false;
+    }
+    TjCapRsQtTelemetry t{};
+    uint8_t ok = tjcap_rs_qt_session_feed(
+        rs_handle_,
+        chunk.data(),
+        chunk.size(),
+        this,
+        send_fn_ ? 1U : 0U,
+        &QtRsFacade::TrampolineSend,
+        &QtRsFacade::TrampolineVideo,
+        &QtRsFacade::TrampolineAudio,
+        &QtRsFacade::TrampolineStageLog,
+        &t);
+    QtRsFacade::SyncTelemetry(*this, t);
+    return ok != 0;
+}
+
+std::vector<std::vector<uint8_t>> QtStreamSession::BuildStopPackets() const {
+    std::vector<std::vector<uint8_t>> pkts;
+    if (rs_handle_) {
+        tjcap_rs_qt_session_build_stop_packets(rs_handle_, &pkts, &QtRsFacade::PushPacketSink);
+    }
+    return pkts;
+}
+
+}  // namespace ios_vcam
+
+#else  // !TJCAP_USE_RUST_CORE (fallback for cross-compilers without Rust std target)
+
 #include <cstdio>
 #include <cstring>
 
@@ -36,6 +271,8 @@ QtStreamSession::QtStreamSession(
       clock_origin_(std::chrono::steady_clock::now()) {
     rx_buffer_.reserve(256 * 1024);
 }
+
+QtStreamSession::~QtStreamSession() = default;
 
 void QtStreamSession::Reset() {
     rx_buffer_.clear();
@@ -520,3 +757,5 @@ CMTime QtStreamSession::CurrentMonotonicCMTime() const {
 }
 
 }  // namespace ios_vcam
+
+#endif  // TJCAP_USE_RUST_CORE

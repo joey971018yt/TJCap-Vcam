@@ -1708,7 +1708,7 @@ bool TestStandaloneItunesFreePairingEngine() {
 
 bool TestAndroidProtocolAdbAoaAndSafety() {
 #ifdef TJCAP_USE_RUST_CORE
-    ASSERT_TRUE(tjcap_rs_core_abi_version() == 1U, "Rust tjcap_core ABI version mismatch");
+    ASSERT_TRUE(tjcap_rs_core_abi_version() == 2U, "Rust tjcap_core ABI version mismatch");
     {
         const uint8_t sps_sample[] = {0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x33};
         const uint8_t idr_sample[] = {0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x21};
@@ -1716,6 +1716,11 @@ bool TestAndroidProtocolAdbAoaAndSafety() {
                     "Rust SPS NALU scanner failed to detect 4-byte start-code SPS");
         ASSERT_TRUE(tjcap_rs_contains_h264_sps_nalu(idr_sample, sizeof(idr_sample)) == 0U,
                     "Rust SPS NALU scanner falsely flagged IDR as SPS");
+        auto sps_1080p = HexToBytes("67640028 ACD94078 0227E5C0 44000003 00040000 0300F03C 60C658");
+        uint32_t rw = 0, rh = 0;
+        ASSERT_TRUE(tjcap_rs_cm_parse_h264_sps_dimensions(sps_1080p.data(), sps_1080p.size(), &rw, &rh) == 1U &&
+                        rw == 1920U && rh == 1080U,
+                    "Rust CoreMedia H.264 SPS parser must decode 1920x1080");
     }
 #endif
     // 1. Scrcpy v5.0.1 fragmented video wire parser + SPS/PPS prepending + dynamic session meta

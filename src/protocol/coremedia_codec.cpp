@@ -4,6 +4,577 @@
 
 namespace ios_vcam {
 
+void CoreMediaCodec::WriteU32LE(std::vector<uint8_t>& out, uint32_t v) {
+    out.push_back(static_cast<uint8_t>(v & 0xFFU));
+    out.push_back(static_cast<uint8_t>((v >> 8) & 0xFFU));
+    out.push_back(static_cast<uint8_t>((v >> 16) & 0xFFU));
+    out.push_back(static_cast<uint8_t>((v >> 24) & 0xFFU));
+}
+
+void CoreMediaCodec::WriteU64LE(std::vector<uint8_t>& out, uint64_t v) {
+    WriteU32LE(out, static_cast<uint32_t>(v & 0xFFFFFFFFULL));
+    WriteU32LE(out, static_cast<uint32_t>((v >> 32) & 0xFFFFFFFFULL));
+}
+
+void CoreMediaCodec::WriteF64LE(std::vector<uint8_t>& out, double v) {
+    uint64_t bits = 0;
+    std::memcpy(&bits, &v, sizeof(bits));
+    WriteU64LE(out, bits);
+}
+
+uint32_t CoreMediaCodec::ReadU32LE(std::span<const uint8_t> buf, size_t offset) {
+    if (offset + 4 > buf.size()) {
+        return 0;
+    }
+    return static_cast<uint32_t>(buf[offset]) |
+           (static_cast<uint32_t>(buf[offset + 1]) << 8) |
+           (static_cast<uint32_t>(buf[offset + 2]) << 16) |
+           (static_cast<uint32_t>(buf[offset + 3]) << 24);
+}
+
+uint64_t CoreMediaCodec::ReadU64LE(std::span<const uint8_t> buf, size_t offset) {
+    if (offset + 8 > buf.size()) {
+        return 0;
+    }
+    return static_cast<uint64_t>(ReadU32LE(buf, offset)) |
+           (static_cast<uint64_t>(ReadU32LE(buf, offset + 4)) << 32);
+}
+
+double CoreMediaCodec::ReadF64LE(std::span<const uint8_t> buf, size_t offset) {
+    uint64_t bits = ReadU64LE(buf, offset);
+    double v = 0.0;
+    std::memcpy(&v, &bits, sizeof(v));
+    return v;
+}
+
+}  // namespace ios_vcam
+
+#ifdef TJCAP_USE_RUST_CORE
+
+#include "ios_vcam/tjcap_core_ffi.h"
+
+namespace ios_vcam {
+
+namespace {
+
+void CopyBytesSink(void* ctx, const uint8_t* data_ptr, size_t data_len) {
+    auto* out = static_cast<std::vector<uint8_t>*>(ctx);
+    if (out && data_ptr && data_len > 0) {
+        out->assign(data_ptr, data_ptr + data_len);
+    }
+}
+
+void CopyU32SliceSink(void* ctx, const uint32_t* data_ptr, size_t data_len) {
+    auto* out = static_cast<std::vector<uint32_t>*>(ctx);
+    if (out && data_ptr && data_len > 0) {
+        out->assign(data_ptr, data_ptr + data_len);
+    }
+}
+
+TjCapRsCmTime ToRsCmTime(const CMTime& t) {
+    TjCapRsCmTime r{};
+    r.value = t.value;
+    r.timescale = t.timescale;
+    r.flags = t.flags;
+    r.epoch = t.epoch;
+    return r;
+}
+
+CMTime FromRsCmTime(const TjCapRsCmTime& r) {
+    CMTime t;
+    t.value = r.value;
+    t.timescale = r.timescale;
+    t.flags = r.flags;
+    t.epoch = r.epoch;
+    return t;
+}
+
+TjCapRsNsNumber ToRsNsNumber(const NSNumber& n) {
+    TjCapRsNsNumber r{};
+    r.kind = static_cast<uint8_t>(n.kind);
+    r.u32_val = n.u32;
+    r.u64_val = n.u64;
+    r.f64_val = n.f64;
+    return r;
+}
+
+NSNumber FromRsNsNumber(const TjCapRsNsNumber& r) {
+    NSNumber n;
+    n.kind = static_cast<NSNumber::Kind>(r.kind);
+    n.u32 = r.u32_val;
+    n.u64 = r.u64_val;
+    n.f64 = r.f64_val;
+    return n;
+}
+
+TjCapRsAsbd ToRsAsbd(const AudioStreamBasicDescription& a) {
+    TjCapRsAsbd r{};
+    r.sample_rate = a.sample_rate;
+    r.format_id = a.format_id;
+    r.format_flags = a.format_flags;
+    r.bytes_per_packet = a.bytes_per_packet;
+    r.frames_per_packet = a.frames_per_packet;
+    r.bytes_per_frame = a.bytes_per_frame;
+    r.channels_per_frame = a.channels_per_frame;
+    r.bits_per_channel = a.bits_per_channel;
+    r.reserved = a.reserved;
+    return r;
+}
+
+AudioStreamBasicDescription FromRsAsbd(const TjCapRsAsbd& r) {
+    AudioStreamBasicDescription a;
+    a.sample_rate = r.sample_rate;
+    a.format_id = r.format_id;
+    a.format_flags = r.format_flags;
+    a.bytes_per_packet = r.bytes_per_packet;
+    a.frames_per_packet = r.frames_per_packet;
+    a.bytes_per_frame = r.bytes_per_frame;
+    a.channels_per_frame = r.channels_per_frame;
+    a.bits_per_channel = r.bits_per_channel;
+    a.reserved = r.reserved;
+    return a;
+}
+
+AvcDecoderConfig FromRsAvcc(const TjCapRsCmAvcConfig* rs_cfg) {
+    AvcDecoderConfig cfg;
+    if (!rs_cfg) {
+        return cfg;
+    }
+    size_t sps_count = 0;
+    size_t pps_count = 0;
+    tjcap_rs_cm_avcc_get_info(
+        rs_cfg, &cfg.nal_length_size, &cfg.width, &cfg.height, &sps_count, &pps_count);
+    cfg.sps_list.reserve(sps_count);
+    for (size_t i = 0; i < sps_count; ++i) {
+        const uint8_t* ptr = nullptr;
+        size_t len = 0;
+        if (tjcap_rs_cm_avcc_get_sps(rs_cfg, i, &ptr, &len) != 0 && ptr) {
+            cfg.sps_list.emplace_back(ptr, ptr + len);
+        }
+    }
+    cfg.pps_list.reserve(pps_count);
+    for (size_t i = 0; i < pps_count; ++i) {
+        const uint8_t* ptr = nullptr;
+        size_t len = 0;
+        if (tjcap_rs_cm_avcc_get_pps(rs_cfg, i, &ptr, &len) != 0 && ptr) {
+            cfg.pps_list.emplace_back(ptr, ptr + len);
+        }
+    }
+    return cfg;
+}
+
+FormatDescription FromRsFormatDesc(const TjCapRsCmFormatDesc* rs_fd) {
+    FormatDescription fd;
+    if (!rs_fd) {
+        return fd;
+    }
+    TjCapRsAsbd rs_asbd{};
+    const TjCapRsCmAvcConfig* rs_avcc = nullptr;
+    tjcap_rs_cm_format_desc_get_info(
+        rs_fd, &fd.media_type, &fd.width, &fd.height, &fd.codec, &rs_asbd, &rs_avcc);
+    fd.asbd = FromRsAsbd(rs_asbd);
+    fd.avc_config = FromRsAvcc(rs_avcc);
+    return fd;
+}
+
+TjCapRsCmDict* BuildRsDict(const StringDict& dict) {
+    TjCapRsCmDict* rs = tjcap_rs_cm_dict_new();
+    if (!rs) {
+        return nullptr;
+    }
+    for (const auto& entry : dict.entries) {
+        const auto* kptr = reinterpret_cast<const uint8_t*>(entry.key.data());
+        const size_t klen = entry.key.size();
+        if (std::holds_alternative<bool>(entry.value)) {
+            tjcap_rs_cm_dict_push_bool(rs, kptr, klen, std::get<bool>(entry.value) ? 1U : 0U);
+        } else if (std::holds_alternative<NSNumber>(entry.value)) {
+            TjCapRsNsNumber n = ToRsNsNumber(std::get<NSNumber>(entry.value));
+            tjcap_rs_cm_dict_push_nsnumber(rs, kptr, klen, &n);
+        } else if (std::holds_alternative<std::string>(entry.value)) {
+            const auto& s = std::get<std::string>(entry.value);
+            tjcap_rs_cm_dict_push_string(
+                rs, kptr, klen, reinterpret_cast<const uint8_t*>(s.data()), s.size());
+        } else if (std::holds_alternative<std::vector<uint8_t>>(entry.value)) {
+            const auto& b = std::get<std::vector<uint8_t>>(entry.value);
+            tjcap_rs_cm_dict_push_data(rs, kptr, klen, b.data(), b.size());
+        } else if (std::holds_alternative<StringDict>(entry.value)) {
+            TjCapRsCmDict* child = BuildRsDict(std::get<StringDict>(entry.value));
+            if (child) {
+                tjcap_rs_cm_dict_push_dict(rs, kptr, klen, child);
+            }
+        }
+    }
+    return rs;
+}
+
+StringDict FromRsDict(const TjCapRsCmDict* rs_dict) {
+    StringDict out;
+    if (!rs_dict) {
+        return out;
+    }
+    const size_t count = tjcap_rs_cm_dict_entry_count(rs_dict);
+    out.entries.reserve(count);
+    for (size_t i = 0; i < count; ++i) {
+        const uint8_t* kptr = nullptr;
+        size_t klen = 0;
+        uint8_t kind = 0;
+        uint8_t bval = 0;
+        TjCapRsNsNumber nval{};
+        const uint8_t* bytes_ptr = nullptr;
+        size_t bytes_len = 0;
+        const TjCapRsCmDict* sub_dict = nullptr;
+        const TjCapRsCmFormatDesc* fd = nullptr;
+        if (tjcap_rs_cm_dict_entry_get(
+                rs_dict,
+                i,
+                &kptr,
+                &klen,
+                &kind,
+                &bval,
+                &nval,
+                &bytes_ptr,
+                &bytes_len,
+                &sub_dict,
+                &fd) == 0) {
+            continue;
+        }
+        std::string key = (kptr && klen > 0)
+                              ? std::string(reinterpret_cast<const char*>(kptr), klen)
+                              : std::string();
+        switch (kind) {
+            case 0:
+                out.entries.push_back({std::move(key), bval != 0});
+                break;
+            case 1:
+                out.entries.push_back({std::move(key), FromRsNsNumber(nval)});
+                break;
+            case 2:
+                out.entries.push_back(
+                    {std::move(key),
+                     (bytes_ptr && bytes_len > 0)
+                         ? std::string(reinterpret_cast<const char*>(bytes_ptr), bytes_len)
+                         : std::string()});
+                break;
+            case 3:
+                out.entries.push_back(
+                    {std::move(key),
+                     (bytes_ptr && bytes_len > 0)
+                         ? std::vector<uint8_t>(bytes_ptr, bytes_ptr + bytes_len)
+                         : std::vector<uint8_t>()});
+                break;
+            case 4:
+                out.entries.push_back({std::move(key), FromRsDict(sub_dict)});
+                break;
+            case 5:
+                out.entries.push_back({std::move(key), FromRsFormatDesc(fd)});
+                break;
+            default:
+                break;
+        }
+    }
+    return out;
+}
+
+}  // namespace
+
+std::vector<uint8_t> CoreMediaCodec::SerializeCMTime(const CMTime& t) {
+    std::vector<uint8_t> out(24U, 0);
+    TjCapRsCmTime rt = ToRsCmTime(t);
+    tjcap_rs_cm_serialize_cmtime(&rt, out.data());
+    return out;
+}
+
+std::optional<CMTime> CoreMediaCodec::ParseCMTime(std::span<const uint8_t> data) {
+    TjCapRsCmTime rt{};
+    if (tjcap_rs_cm_parse_cmtime(data.data(), data.size(), &rt) == 0) {
+        return std::nullopt;
+    }
+    return FromRsCmTime(rt);
+}
+
+std::vector<uint8_t> CoreMediaCodec::SerializeNSNumber(const NSNumber& num) {
+    std::vector<uint8_t> out;
+    TjCapRsNsNumber rn = ToRsNsNumber(num);
+    tjcap_rs_cm_serialize_nsnumber(&rn, &out, &CopyBytesSink);
+    return out;
+}
+
+std::optional<NSNumber> CoreMediaCodec::ParseNSNumber(std::span<const uint8_t> data) {
+    TjCapRsNsNumber rn{};
+    if (tjcap_rs_cm_parse_nsnumber(data.data(), data.size(), &rn) == 0) {
+        return std::nullopt;
+    }
+    return FromRsNsNumber(rn);
+}
+
+std::vector<uint8_t> CoreMediaCodec::SerializeAudioStreamRangedDescription(const AudioStreamBasicDescription& asbd) {
+    std::vector<uint8_t> out(56U, 0);
+    TjCapRsAsbd ra = ToRsAsbd(asbd);
+    tjcap_rs_cm_serialize_asbd_ranged(&ra, out.data());
+    return out;
+}
+
+std::optional<AudioStreamBasicDescription> CoreMediaCodec::ParseAudioStreamBasicDescription(
+    std::span<const uint8_t> data) {
+    TjCapRsAsbd ra{};
+    if (tjcap_rs_cm_parse_asbd(data.data(), data.size(), &ra) == 0) {
+        return std::nullopt;
+    }
+    return FromRsAsbd(ra);
+}
+
+std::vector<uint8_t> CoreMediaCodec::SerializeStringDict(const StringDict& dict) {
+    std::vector<uint8_t> out;
+    TjCapRsCmDict* rs = BuildRsDict(dict);
+    if (rs) {
+        tjcap_rs_cm_dict_serialize(rs, &out, &CopyBytesSink);
+        tjcap_rs_cm_dict_free(rs);
+    }
+    return out;
+}
+
+std::optional<StringDict> CoreMediaCodec::ParseStringDict(std::span<const uint8_t> data) {
+    TjCapRsCmDict* rs = tjcap_rs_cm_dict_parse(data.data(), data.size());
+    if (!rs) {
+        return std::nullopt;
+    }
+    StringDict result = FromRsDict(rs);
+    tjcap_rs_cm_dict_free(rs);
+    return result;
+}
+
+std::optional<AvcDecoderConfig> CoreMediaCodec::ParseAvcC(std::span<const uint8_t> data) {
+    TjCapRsCmAvcConfig* rs = tjcap_rs_cm_parse_avcc(data.data(), data.size());
+    if (!rs) {
+        return std::nullopt;
+    }
+    AvcDecoderConfig cfg = FromRsAvcc(rs);
+    tjcap_rs_cm_avcc_free(rs);
+    return cfg;
+}
+
+std::optional<SpsDimensions> CoreMediaCodec::ParseH264SpsDimensions(std::span<const uint8_t> sps_nalu) {
+    uint32_t w = 0;
+    uint32_t h = 0;
+    if (tjcap_rs_cm_parse_h264_sps_dimensions(sps_nalu.data(), sps_nalu.size(), &w, &h) == 0) {
+        return std::nullopt;
+    }
+    return SpsDimensions{w, h};
+}
+
+std::vector<uint8_t> CoreMediaCodec::ConvertAvccToAnnexB(
+    std::span<const uint8_t> avcc_sample,
+    uint8_t nal_length_size,
+    const AvcDecoderConfig* prepend_parameter_sets,
+    bool* out_is_keyframe,
+    bool only_prepend_on_idr) {
+    std::vector<const uint8_t*> sps_ptrs;
+    std::vector<size_t> sps_lens;
+    std::vector<const uint8_t*> pps_ptrs;
+    std::vector<size_t> pps_lens;
+    if (prepend_parameter_sets != nullptr) {
+        sps_ptrs.reserve(prepend_parameter_sets->sps_list.size());
+        sps_lens.reserve(prepend_parameter_sets->sps_list.size());
+        for (const auto& sps : prepend_parameter_sets->sps_list) {
+            sps_ptrs.push_back(sps.data());
+            sps_lens.push_back(sps.size());
+        }
+        pps_ptrs.reserve(prepend_parameter_sets->pps_list.size());
+        pps_lens.reserve(prepend_parameter_sets->pps_list.size());
+        for (const auto& pps : prepend_parameter_sets->pps_list) {
+            pps_ptrs.push_back(pps.data());
+            pps_lens.push_back(pps.size());
+        }
+    }
+
+    uint8_t is_idr = 0;
+    std::vector<uint8_t> out;
+    tjcap_rs_cm_convert_avcc_to_annexb(
+        avcc_sample.data(),
+        avcc_sample.size(),
+        nal_length_size,
+        sps_ptrs.empty() ? nullptr : sps_ptrs.data(),
+        sps_lens.empty() ? nullptr : sps_lens.data(),
+        sps_ptrs.size(),
+        pps_ptrs.empty() ? nullptr : pps_ptrs.data(),
+        pps_lens.empty() ? nullptr : pps_lens.data(),
+        pps_ptrs.size(),
+        only_prepend_on_idr ? 1U : 0U,
+        &is_idr,
+        &out,
+        &CopyBytesSink);
+    if (out_is_keyframe != nullptr) {
+        *out_is_keyframe = (is_idr != 0);
+    }
+    return out;
+}
+
+std::optional<FormatDescription> CoreMediaCodec::ParseFormatDescription(std::span<const uint8_t> data) {
+    TjCapRsCmFormatDesc* rs = tjcap_rs_cm_parse_format_description(data.data(), data.size());
+    if (!rs) {
+        return std::nullopt;
+    }
+    FormatDescription fd = FromRsFormatDesc(rs);
+    tjcap_rs_cm_format_desc_free(rs);
+    return fd;
+}
+
+std::optional<SampleBufferData> CoreMediaCodec::ParseSampleBuffer(
+    std::span<const uint8_t> data,
+    uint32_t media_type) {
+    (void)media_type;
+    TjCapRsCmTime pts{};
+    uint32_t num_samples = 0;
+    size_t sdat_off = 0;
+    size_t sdat_len = 0;
+    TjCapRsCmFormatDesc* rs_fd = nullptr;
+    SampleBufferData sb;
+    if (tjcap_rs_cm_parse_sample_buffer(
+            data.data(),
+            data.size(),
+            &pts,
+            &num_samples,
+            &sdat_off,
+            &sdat_len,
+            &rs_fd,
+            &sb.sample_sizes,
+            &CopyU32SliceSink) == 0) {
+        return std::nullopt;
+    }
+    sb.pts = FromRsCmTime(pts);
+    sb.num_samples = num_samples;
+    if (rs_fd) {
+        sb.has_format_description = true;
+        sb.format_description = FromRsFormatDesc(rs_fd);
+        tjcap_rs_cm_format_desc_free(rs_fd);
+    }
+    if (sdat_len > 0 && sdat_off + sdat_len <= data.size()) {
+        sb.sample_data.assign(data.begin() + sdat_off, data.begin() + sdat_off + sdat_len);
+    }
+    return sb;
+}
+
+std::optional<SampleBufferView> CoreMediaCodec::ParseSampleBufferView(
+    std::span<const uint8_t> data,
+    uint32_t media_type) {
+    (void)media_type;
+    TjCapRsCmTime pts{};
+    uint32_t num_samples = 0;
+    size_t sdat_off = 0;
+    size_t sdat_len = 0;
+    TjCapRsCmFormatDesc* rs_fd = nullptr;
+    if (tjcap_rs_cm_parse_sample_buffer_view(
+            data.data(),
+            data.size(),
+            &pts,
+            &num_samples,
+            &sdat_off,
+            &sdat_len,
+            &rs_fd) == 0) {
+        return std::nullopt;
+    }
+    SampleBufferView sb;
+    sb.pts = FromRsCmTime(pts);
+    sb.num_samples = num_samples;
+    if (rs_fd) {
+        sb.has_format_description = true;
+        sb.format_description = FromRsFormatDesc(rs_fd);
+        tjcap_rs_cm_format_desc_free(rs_fd);
+    }
+    if (sdat_len > 0 && sdat_off + sdat_len <= data.size()) {
+        sb.sample_data = data.subspan(sdat_off, sdat_len);
+    }
+    return sb;
+}
+
+std::vector<uint8_t> CoreMediaCodec::BuildPingPacket() {
+    std::vector<uint8_t> out(16U, 0);
+    tjcap_rs_cm_build_ping_packet(out.data());
+    return out;
+}
+
+StringDict CoreMediaCodec::BuildHpd1DeviceInfoDict(bool valeria_clean_bar, uint32_t max_w, uint32_t max_h) {
+    TjCapRsCmDict* rs = tjcap_rs_cm_build_hpd1_dict(valeria_clean_bar ? 1U : 0U, max_w, max_h);
+    StringDict out = FromRsDict(rs);
+    tjcap_rs_cm_dict_free(rs);
+    return out;
+}
+
+StringDict CoreMediaCodec::BuildHpa1DeviceInfoDict() {
+    TjCapRsCmDict* rs = tjcap_rs_cm_build_hpa1_dict();
+    StringDict out = FromRsDict(rs);
+    tjcap_rs_cm_dict_free(rs);
+    return out;
+}
+
+std::vector<uint8_t> CoreMediaCodec::BuildAsynDictPacket(
+    uint32_t subtype,
+    uint64_t clock_ref,
+    const StringDict& dict) {
+    std::vector<uint8_t> out;
+    TjCapRsCmDict* rs = BuildRsDict(dict);
+    if (rs) {
+        tjcap_rs_cm_build_asyn_dict_packet(subtype, clock_ref, rs, &out, &CopyBytesSink);
+        tjcap_rs_cm_dict_free(rs);
+    }
+    return out;
+}
+
+std::vector<uint8_t> CoreMediaCodec::BuildAsynNeedPacket(uint64_t video_device_clock_ref) {
+    std::vector<uint8_t> out(20U, 0);
+    tjcap_rs_cm_build_asyn_need_packet(video_device_clock_ref, out.data());
+    return out;
+}
+
+std::vector<uint8_t> CoreMediaCodec::BuildAsynHpd0Packet() {
+    std::vector<uint8_t> out(20U, 0);
+    tjcap_rs_cm_build_asyn_hpd0_packet(out.data());
+    return out;
+}
+
+std::vector<uint8_t> CoreMediaCodec::BuildAsynHpa0Packet(uint64_t audio_device_clock_ref) {
+    std::vector<uint8_t> out(20U, 0);
+    tjcap_rs_cm_build_asyn_hpa0_packet(audio_device_clock_ref, out.data());
+    return out;
+}
+
+std::vector<uint8_t> CoreMediaCodec::BuildRplyClockRef(uint64_t correlation_id, uint64_t local_clock_ref) {
+    std::vector<uint8_t> out(28U, 0);
+    tjcap_rs_cm_build_rply_clock_ref(correlation_id, local_clock_ref, out.data());
+    return out;
+}
+
+std::vector<uint8_t> CoreMediaCodec::BuildRplyAfmtOk(uint64_t correlation_id) {
+    std::vector<uint8_t> out;
+    tjcap_rs_cm_build_rply_afmt_ok(correlation_id, &out, &CopyBytesSink);
+    return out;
+}
+
+std::vector<uint8_t> CoreMediaCodec::BuildRplyCMTime(uint64_t correlation_id, const CMTime& time) {
+    std::vector<uint8_t> out(44U, 0);
+    TjCapRsCmTime rt = ToRsCmTime(time);
+    tjcap_rs_cm_build_rply_cmtime(correlation_id, &rt, out.data());
+    return out;
+}
+
+std::vector<uint8_t> CoreMediaCodec::BuildRplySkew(uint64_t correlation_id, double skew_hz) {
+    std::vector<uint8_t> out(28U, 0);
+    tjcap_rs_cm_build_rply_skew(correlation_id, skew_hz, out.data());
+    return out;
+}
+
+std::vector<uint8_t> CoreMediaCodec::BuildRplyZero64(uint64_t correlation_id) {
+    std::vector<uint8_t> out(24U, 0);
+    tjcap_rs_cm_build_rply_zero64(correlation_id, out.data());
+    return out;
+}
+
+}  // namespace ios_vcam
+
+#else  // !TJCAP_USE_RUST_CORE (fallback for cross-compilers without Rust std target)
+
+namespace ios_vcam {
+
 namespace {
 
 class BitReader {
@@ -183,49 +754,6 @@ std::optional<std::vector<uint8_t>> FindAvcCInIndexDict(std::span<const uint8_t>
 }
 
 }  // namespace
-
-void CoreMediaCodec::WriteU32LE(std::vector<uint8_t>& out, uint32_t v) {
-    out.push_back(static_cast<uint8_t>(v & 0xFFU));
-    out.push_back(static_cast<uint8_t>((v >> 8) & 0xFFU));
-    out.push_back(static_cast<uint8_t>((v >> 16) & 0xFFU));
-    out.push_back(static_cast<uint8_t>((v >> 24) & 0xFFU));
-}
-
-void CoreMediaCodec::WriteU64LE(std::vector<uint8_t>& out, uint64_t v) {
-    WriteU32LE(out, static_cast<uint32_t>(v & 0xFFFFFFFFULL));
-    WriteU32LE(out, static_cast<uint32_t>((v >> 32) & 0xFFFFFFFFULL));
-}
-
-void CoreMediaCodec::WriteF64LE(std::vector<uint8_t>& out, double v) {
-    uint64_t bits = 0;
-    std::memcpy(&bits, &v, sizeof(bits));
-    WriteU64LE(out, bits);
-}
-
-uint32_t CoreMediaCodec::ReadU32LE(std::span<const uint8_t> buf, size_t offset) {
-    if (offset + 4 > buf.size()) {
-        return 0;
-    }
-    return static_cast<uint32_t>(buf[offset]) |
-           (static_cast<uint32_t>(buf[offset + 1]) << 8) |
-           (static_cast<uint32_t>(buf[offset + 2]) << 16) |
-           (static_cast<uint32_t>(buf[offset + 3]) << 24);
-}
-
-uint64_t CoreMediaCodec::ReadU64LE(std::span<const uint8_t> buf, size_t offset) {
-    if (offset + 8 > buf.size()) {
-        return 0;
-    }
-    return static_cast<uint64_t>(ReadU32LE(buf, offset)) |
-           (static_cast<uint64_t>(ReadU32LE(buf, offset + 4)) << 32);
-}
-
-double CoreMediaCodec::ReadF64LE(std::span<const uint8_t> buf, size_t offset) {
-    uint64_t bits = ReadU64LE(buf, offset);
-    double v = 0.0;
-    std::memcpy(&v, &bits, sizeof(v));
-    return v;
-}
 
 std::vector<uint8_t> CoreMediaCodec::SerializeCMTime(const CMTime& t) {
     std::vector<uint8_t> out;
@@ -990,3 +1518,5 @@ std::vector<uint8_t> CoreMediaCodec::BuildRplyZero64(uint64_t correlation_id) {
 }
 
 }  // namespace ios_vcam
+
+#endif  // TJCAP_USE_RUST_CORE

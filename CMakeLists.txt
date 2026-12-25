@@ -33,7 +33,10 @@ if(TJCAP_USE_RUST_CORE)
         "${CMAKE_CURRENT_SOURCE_DIR}/rust/tjcap_core/Cargo.toml"
         "${CMAKE_CURRENT_SOURCE_DIR}/rust/tjcap_core/src/lib.rs"
         "${CMAKE_CURRENT_SOURCE_DIR}/rust/tjcap_core/src/android_protocol.rs"
+        "${CMAKE_CURRENT_SOURCE_DIR}/rust/tjcap_core/src/coremedia.rs"
+        "${CMAKE_CURRENT_SOURCE_DIR}/rust/tjcap_core/src/qt_session.rs"
         "${CMAKE_CURRENT_SOURCE_DIR}/rust/tjcap_core/src/ffi.rs"
+        "${CMAKE_CURRENT_SOURCE_DIR}/rust/tjcap_core/src/ffi_ios.rs"
     )
     set(TJCAP_CARGO_ARGS
         build

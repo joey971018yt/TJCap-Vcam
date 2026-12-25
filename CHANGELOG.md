@@ -4,6 +4,19 @@
 
 ---
 
+## [v3.2.0] - 2026-12-25
+
+### Refactored (Memory-Safe Rust Core `tjcap_core`)
+- **完成全 5 階段底層核心 Rust 重構（零外部 crate 依賴、零功能回歸）**：導入純 `std` 靜態函式庫 `rust/tjcap_core`（panic-safe `catch_unwind` C ABI 邊界，MSVC `/MT` 靜態連結），在不影響既有功能與共享記憶體二進位 ABI 的前提下，全面將高風險二進位協定解析、影像熱路徑與統計演算法移轉至記憶體安全的 Rust 核心：
+  1. **Phase 1 — Android 串流協定**：移轉 Android ADB（scrcpy v5.0.1 視訊／音訊封包狀態機）、USB AOA 封包重同步與 H.264 SPS NALU 掃描至 `android_protocol.rs`。
+  2. **Phase 2 — iOS QuickTime / CoreMedia 協定**：移轉 QuickTime Valeria 握手與封包重同步狀態機、CoreMedia CMIO 二進位編解碼、零拷貝 SampleBuffer 解析、H.264 SPS 位元流解碼與 AVCC→Annex-B 轉換至 `coremedia.rs` / `qt_session.rs`。
+  3. **Phase 3 — 配對 Plist、更新檢查與診斷核心**：移轉 iOS Lockdown XML Plist 序列化／解析與 Base64、SemVer 與 RFC 8259 GitHub Releases JSON 解析器，以及 12 階段管線追蹤、錯誤碼分類與 PII 隱私去敏引擎至 `lockdown_plist.rs` / `updater.rs` / `diagnostics.rs`。
+  4. **Phase 4 — NV12 縮放與位元等價 SSE2 色彩轉換熱路徑**：移轉等比例縮放／黑邊填充、動態彩條產生器，以及與純量位元一致（bit-exact）之 x86-64 SSE2 BT.709 `NV12 → YUY2 / BGRA32 / RGB24 / Bilinear` 轉換至 `image_convert.rs`。
+  5. **Phase 5 — 共享記憶體 IPC 環形緩衝與影格時間統計**：移轉 65,536 幀 SPMC 音訊環形緩衝跨邊界拷貝、Frame-Time Graph 三向掉幀歸因與 P99 / `1% Low` 統計、串流健康度 EMA 評級與 4×2 自適應解析度對齊至 `shared_ipc_algo.rs`（保留 C++ fallback 與 OS 映射薄層）。
+- **自動化測試與 CI 強化**：新增 22 項 Rust 單元測試（與既有 18 項 C++ 整合測試共同納入 Windows MSVC CI 驗證，並啟用 `cargo clippy --all-targets -- -D warnings` 零警告門禁）。
+
+---
+
 ## [v3.1.1] - 2026-12-24
 
 ### Fixed (Android Audio)

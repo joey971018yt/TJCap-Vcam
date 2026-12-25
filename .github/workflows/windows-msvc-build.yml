@@ -65,7 +65,7 @@ jobs:
             Copy-Item "companion\*" "release-msvc-win64\companion\"
           }
 
-          # Create clean Portable App ZIP (TJCap-Portable-v3.1.1.zip)
+          # Create clean Portable App ZIP (TJCap-Portable-v3.2.0.zip)
           New-Item -ItemType Directory -Force -Path "build-installer\TJCap" | Out-Null
           Copy-Item "release-msvc-win64\TJCap.exe" "build-installer\TJCap\"
           Copy-Item "release-msvc-win64\ios_vcam_gui.exe" "build-installer\TJCap\"
@@ -81,7 +81,7 @@ jobs:
           Copy-Item -Recurse "release-msvc-win64\drivers" "build-installer\TJCap\drivers"
           Copy-Item -Recurse "release-msvc-win64\runtime" "build-installer\TJCap\runtime"
           Copy-Item -Recurse "release-msvc-win64\companion" "build-installer\TJCap\companion"
-          Compress-Archive -Path "build-installer\TJCap" -DestinationPath "build-installer\TJCap-Portable-v3.1.1.zip" -Force
+          Compress-Archive -Path "build-installer\TJCap" -DestinationPath "build-installer\TJCap-Portable-v3.2.0.zip" -Force
 
       - name: Build Windows App Setup.exe via Inno Setup 6
         shell: pwsh
@@ -102,8 +102,8 @@ jobs:
           name: tjcap-win64-packages
           path: |
             release-msvc-win64/
-            build-installer/TJCap-Setup-v3.1.1.exe
-            build-installer/TJCap-Portable-v3.1.1.zip
+            build-installer/TJCap-Setup-v3.2.0.exe
+            build-installer/TJCap-Portable-v3.2.0.zip
 
       - name: Publish TJCap Setup.exe & Portable.zip to GitHub Release (Tag only)
         if: startsWith(github.ref, 'refs/tags/v')
@@ -115,15 +115,16 @@ jobs:
           $notes = @"
           ## TJCap $tag
 
-          ### 修復 Android 遊戲開麥時音訊切回手機喇叭、電腦無聲問題 / Fix Android In-Game Mic Audio Routing
-          1. **新增免 Root Android 13+ `AudioGuard` 動態路由鎖定模組（`runtime/tjcap-audio-guard.jar`）**：即時監聽 Android `MODE_IN_COMMUNICATION` 與通訊裝置變更事件；當手遊（PUBG / CODM / 傳說對決 / 和平精英 / Discord 等）開麥時，自動將語音通話與遊戲策略鎖定於 `REMOTE_SUBMIX`，確保遊戲音效與隊友語音持續送往電腦／OBS、手機端保持靜音不回音，同時維持手機麥克風正常講話。
-          2. **斷線防卡死安全還原（獨立 `setsid()` Watchdog）**：即使開麥中途直接拔除 USB 線，獨立清理守護行程也會即時呼叫 `removePreferredDeviceForStrategy()` 還原手機原生通話路由，絕不讓手機卡在無聲狀態。
-          3. **Samsung One UI / OEM `REMOTE_SUBMIX` 靜音記憶自動保護 + 即時診斷日誌**：僅於確認目前路由為 `REMOTE_SUBMIX` 且音量為 0 時自動解除靜音，並於 GUI 日誌與系統診斷即時回報 `AudioGuard` 狀態；Android 預設選項升級為「僅電腦 / OBS 發聲（遊戲開麥防切道・推薦）」，同時保留原「智慧攔截」模式供切換。
-          4. **完整承襲 `v3.1.0` 即時影格時間折線圖（Frame-Time Graph HUD）與雙平台低延遲管線**。
+          ### 底層核心全面 Rust 化重構（零功能回歸、記憶體安全升級） / Memory-Safe Rust Core Engine (`tjcap_core`)
+          1. **雙平台串流協定全面移轉 Rust（Phase 1 & 2）**：Android ADB / AOA 串流解析、iOS QuickTime / CoreMedia 二進位協定、零拷貝 SampleBuffer 解析、H.264 SPS 位元流解碼與 AVCC→Annex-B 轉換全面改由零依賴 Rust 靜態核心執行，徹底杜絕緩衝區越界與畸形封包風險。
+          2. **配對 Plist、更新器與診斷引擎 Rust 化（Phase 3）**：iOS Lockdown XML Plist / Base64、SemVer 與 RFC 8259 GitHub Releases JSON 解析，以及 12 階段管線追蹤、錯誤碼分類與 PII 隱私去敏引擎皆由 Rust 核心處理。
+          3. **位元等價 x86-64 SSE2 影像熱路徑 Rust 化（Phase 4）**：NV12 等比例縮放／黑邊填充與 BT.709 `NV12 → YUY2 / BGRA32 / RGB24 / Bilinear` SSE2 SIMD 向量化熱路徑全面改寫為 Rust，維持位元級一致輸出與完整高效能。
+          4. **共享記憶體 IPC 環形緩衝與 Frame-Time Graph 統計 Rust 化（Phase 5）**：65,536 幀 SPMC 音訊環形緩衝跨邊界拷貝、三向掉幀歸因、P99 / `1% Low FPS` 統計、串流健康度 EMA 與 4×2 自適應對齊全數納入 Rust 核心，並保持既有 OBS DirectShow 共享記憶體 ABI 100% 相容。
+          5. **完整承襲 `v3.1.1` Android 遊戲開麥 `AudioGuard` 防切道與 `v3.1.0` 即時影格時間折線圖（Frame-Time Graph HUD）**。
 
           ### 下載說明 / Downloads
-          - **安裝版 (Recommended)**：`TJCap-Setup-v3.1.1.exe`（已安裝舊版的使用者可直接在程式內點擊「檢查更新 / 升級」完成更新）
-          - **免安裝便攜版 (Portable)**：`TJCap-Portable-v3.1.1.zip`
+          - **安裝版 (Recommended)**：`TJCap-Setup-v3.2.0.exe`（已安裝舊版的使用者可直接在程式內點擊「檢查更新 / 升級」完成更新）
+          - **免安裝便攜版 (Portable)**：`TJCap-Portable-v3.2.0.zip`
           - **Android 免偵錯備援 App（選用）**：`TJCap-Companion-v1.0.0.apk`
           "@
           gh release view $tag >$null 2>&1
@@ -132,14 +133,14 @@ jobs:
               --title "TJCap $tag" `
               --notes $notes
             gh release upload $tag `
-              "build-installer\TJCap-Setup-v3.1.1.exe" `
-              "build-installer\TJCap-Portable-v3.1.1.zip" `
+              "build-installer\TJCap-Setup-v3.2.0.exe" `
+              "build-installer\TJCap-Portable-v3.2.0.zip" `
               "companion\TJCap-Companion-v1.0.0.apk" `
               --clobber
           } else {
             gh release create $tag `
-              "build-installer\TJCap-Setup-v3.1.1.exe" `
-              "build-installer\TJCap-Portable-v3.1.1.zip" `
+              "build-installer\TJCap-Setup-v3.2.0.exe" `
+              "build-installer\TJCap-Portable-v3.2.0.zip" `
               "companion\TJCap-Companion-v1.0.0.apk" `
               --title "TJCap $tag" `
               --notes $notes

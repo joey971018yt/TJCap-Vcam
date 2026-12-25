@@ -1956,8 +1956,8 @@ bool TestAndroidProtocolAdbAoaAndSafety() {
     ASSERT_TRUE(default_adb_cfg.enable_audio &&
                     default_adb_cfg.audio_mode == AdbAudioCaptureMode::MutePhoneDirectOutput,
                 "Default Android audio policy must be PC-only Submix + Game-Mic AudioGuard");
-    ASSERT_TRUE(IOS_VCAM_VER_MAJOR >= 3 && std::string(IOS_VCAM_VER_DISPLAY_STR) == "3.1.1",
-                "Unified TJCap version must be 3.1.1");
+    ASSERT_TRUE(IOS_VCAM_VER_MAJOR >= 3 && std::string(IOS_VCAM_VER_DISPLAY_STR) == "3.2.0",
+                "Unified TJCap version must be 3.2.0");
 
     return true;
 }

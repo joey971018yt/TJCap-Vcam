@@ -14,6 +14,9 @@
 #include "ios_vcam/usb_android_probe.h"
 #include "ios_vcam/usb_ios_transport.h"
 #include "ios_vcam/video_decode_queue.h"
+#ifdef TJCAP_USE_RUST_CORE
+#include "ios_vcam/tjcap_core_ffi.h"
+#endif
 
 #include <chrono>
 #include <cstdint>
@@ -1704,6 +1707,17 @@ bool TestStandaloneItunesFreePairingEngine() {
 }
 
 bool TestAndroidProtocolAdbAoaAndSafety() {
+#ifdef TJCAP_USE_RUST_CORE
+    ASSERT_TRUE(tjcap_rs_core_abi_version() == 1U, "Rust tjcap_core ABI version mismatch");
+    {
+        const uint8_t sps_sample[] = {0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x33};
+        const uint8_t idr_sample[] = {0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x21};
+        ASSERT_TRUE(tjcap_rs_contains_h264_sps_nalu(sps_sample, sizeof(sps_sample)) == 1U,
+                    "Rust SPS NALU scanner failed to detect 4-byte start-code SPS");
+        ASSERT_TRUE(tjcap_rs_contains_h264_sps_nalu(idr_sample, sizeof(idr_sample)) == 0U,
+                    "Rust SPS NALU scanner falsely flagged IDR as SPS");
+    }
+#endif
     // 1. Scrcpy v5.0.1 fragmented video wire parser + SPS/PPS prepending + dynamic session meta
     {
         std::string got_dev_name;

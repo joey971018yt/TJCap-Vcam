@@ -17,6 +17,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Verify Rust core (cargo test & clippy)
+        run: |
+          rustc --version
+          cargo --version
+          cargo test --manifest-path rust/tjcap_core/Cargo.toml --offline
+          cargo clippy --manifest-path rust/tjcap_core/Cargo.toml --all-targets --offline -- -D warnings
+
       - name: Configure CMake (Visual Studio x64)
         run: cmake -S . -B build-msvc -A x64
 

@@ -19,6 +19,66 @@ else()
     endif()
 endif()
 
+option(TJCAP_USE_RUST_CORE "Build and link the Rust tjcap_core staticlib" ON)
+if(TJCAP_USE_RUST_CORE AND CMAKE_CROSSCOMPILING AND NOT DEFINED TJCAP_RUST_TARGET)
+    message(STATUS "TJCap: Cross-compiling without TJCAP_RUST_TARGET; using C++ fallback core")
+    set(TJCAP_USE_RUST_CORE OFF)
+endif()
+
+if(TJCAP_USE_RUST_CORE)
+    find_program(CARGO_EXECUTABLE cargo REQUIRED)
+    set(TJCAP_RUST_MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/rust/tjcap_core/Cargo.toml")
+    set(TJCAP_RUST_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/rust-target")
+    set(TJCAP_RUST_SOURCES
+        "${CMAKE_CURRENT_SOURCE_DIR}/rust/tjcap_core/Cargo.toml"
+        "${CMAKE_CURRENT_SOURCE_DIR}/rust/tjcap_core/src/lib.rs"
+        "${CMAKE_CURRENT_SOURCE_DIR}/rust/tjcap_core/src/android_protocol.rs"
+        "${CMAKE_CURRENT_SOURCE_DIR}/rust/tjcap_core/src/ffi.rs"
+    )
+    set(TJCAP_CARGO_ARGS
+        build
+        --manifest-path "${TJCAP_RUST_MANIFEST}"
+        --release
+        --offline
+        --target-dir "${TJCAP_RUST_TARGET_DIR}"
+    )
+    if(DEFINED TJCAP_RUST_TARGET AND NOT "${TJCAP_RUST_TARGET}" STREQUAL "")
+        list(APPEND TJCAP_CARGO_ARGS --target "${TJCAP_RUST_TARGET}")
+        set(TJCAP_RUST_OUT_DIR "${TJCAP_RUST_TARGET_DIR}/${TJCAP_RUST_TARGET}/release")
+    else()
+        set(TJCAP_RUST_OUT_DIR "${TJCAP_RUST_TARGET_DIR}/release")
+    endif()
+
+    if(MSVC)
+        set(TJCAP_RUST_LIB "${TJCAP_RUST_OUT_DIR}/tjcap_core.lib")
+        set(TJCAP_CARGO_CMD
+            ${CMAKE_COMMAND} -E env "RUSTFLAGS=-C target-feature=+crt-static"
+            "${CARGO_EXECUTABLE}" ${TJCAP_CARGO_ARGS}
+        )
+    else()
+        set(TJCAP_RUST_LIB "${TJCAP_RUST_OUT_DIR}/libtjcap_core.a")
+        set(TJCAP_CARGO_CMD
+            "${CARGO_EXECUTABLE}" ${TJCAP_CARGO_ARGS}
+        )
+    endif()
+
+    add_custom_command(
+        OUTPUT "${TJCAP_RUST_LIB}"
+        COMMAND ${TJCAP_CARGO_CMD}
+        DEPENDS ${TJCAP_RUST_SOURCES}
+        COMMENT "Building Rust core staticlib (tjcap_core)"
+        VERBATIM
+    )
+    add_custom_target(tjcap_core_rs_build DEPENDS "${TJCAP_RUST_LIB}")
+
+    add_library(tjcap_core_rs STATIC IMPORTED GLOBAL)
+    set_target_properties(tjcap_core_rs PROPERTIES
+        IMPORTED_LOCATION "${TJCAP_RUST_LIB}"
+    )
+    add_dependencies(tjcap_core_rs tjcap_core_rs_build)
+    message(STATUS "TJCap: Rust core enabled (${TJCAP_RUST_LIB})")
+endif()
+
 # Unified cross-platform core library: iOS QuickTime/lockdownd + Android ADB/AOA protocols, USB probe, IPC, updater, screenshots, language, diagnostics
 add_library(ios_vcam_core STATIC
     src/protocol/coremedia_codec.cpp
@@ -38,6 +98,15 @@ add_library(ios_vcam_core STATIC
 target_include_directories(ios_vcam_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
+if(TJCAP_USE_RUST_CORE)
+    target_link_libraries(ios_vcam_core PUBLIC tjcap_core_rs)
+    target_compile_definitions(ios_vcam_core PUBLIC TJCAP_USE_RUST_CORE=1)
+    if(WIN32)
+        target_link_libraries(ios_vcam_core PUBLIC ws2_32 userenv ntdll)
+    elseif(UNIX AND NOT APPLE)
+        target_link_libraries(ios_vcam_core PUBLIC dl)
+    endif()
+endif()
 if(WIN32)
     target_link_libraries(ios_vcam_core PUBLIC bcrypt crypt32 ncrypt secur32 advapi32 shell32)
 elseif(UNIX AND NOT APPLE)
@@ -59,6 +128,15 @@ if(MINGW)
     target_link_options(ios_vcam_tests PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
 add_test(NAME protocol_and_pipeline_tests COMMAND ios_vcam_tests)
+if(TJCAP_USE_RUST_CORE)
+    add_test(
+        NAME rust_core_unit_tests
+        COMMAND "${CARGO_EXECUTABLE}" test
+            --manifest-path "${TJCAP_RUST_MANIFEST}"
+            --offline
+            --target-dir "${TJCAP_RUST_TARGET_DIR}"
+    )
+endif()
 
 # Windows-native targets: DirectShow Virtual Capture Card DLL, Unified Host Daemon, Driver Setup, and TJCap GUI App
 if(WIN32)

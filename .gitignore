@@ -3,6 +3,8 @@ build/
 build-*/
 out/
 release-msvc-win64/
+rust/*/target/
+rust/*/Cargo.lock
 
 # IDE & OS metadata
 .vs/

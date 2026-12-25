@@ -1,0 +1,20 @@
+[package]
+name = "tjcap_core"
+version = "3.1.1"
+edition = "2021"
+license = "Apache-2.0"
+description = "Memory-safe Rust core engine for TJCap (protocol parsers, bitstream codecs, diagnostics & image pipeline)"
+
+[lib]
+name = "tjcap_core"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+# Intentionally zero external dependencies (std-only) for fast offline builds,
+# zero supply-chain bloat, and seamless static CRT (/MT) linking on Windows MSVC.
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "unwind"

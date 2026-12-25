@@ -7,6 +7,12 @@
 #include <string>
 #include <vector>
 
+#ifdef TJCAP_USE_RUST_CORE
+struct TjCapRsScrcpyVideoParser;
+struct TjCapRsScrcpyAudioParser;
+struct TjCapRsAoaParser;
+#endif
+
 namespace ios_vcam {
 
 // Exact scrcpy-server v5.0.1 wire constants
@@ -70,6 +76,10 @@ public:
         bool expect_dummy_byte = true,
         OnDeviceMetaFn on_device_meta = {},
         OnVideoPacketFn on_video_packet = {});
+    ~ScrcpyVideoStreamParser();
+
+    ScrcpyVideoStreamParser(const ScrcpyVideoStreamParser&) = delete;
+    ScrcpyVideoStreamParser& operator=(const ScrcpyVideoStreamParser&) = delete;
 
     void Reset(bool expect_dummy_byte = true);
 
@@ -109,6 +119,9 @@ private:
     std::vector<uint8_t> latest_csd_annexb_;
     bool csd_prepended_since_update_ = false;
     uint64_t frames_parsed_ = 0;
+#ifdef TJCAP_USE_RUST_CORE
+    ::TjCapRsScrcpyVideoParser* rs_handle_ = nullptr;
+#endif
 };
 
 // Incremental byte-stream parser for the scrcpy v5.0.1 Audio TCP socket
@@ -120,6 +133,10 @@ public:
     explicit ScrcpyAudioStreamParser(
         OnAudioDisabledFn on_disabled = {},
         OnAudioPacketFn on_audio_packet = {});
+    ~ScrcpyAudioStreamParser();
+
+    ScrcpyAudioStreamParser(const ScrcpyAudioStreamParser&) = delete;
+    ScrcpyAudioStreamParser& operator=(const ScrcpyAudioStreamParser&) = delete;
 
     void Reset();
 
@@ -149,6 +166,9 @@ private:
     uint64_t pending_pts_flags_ = 0;
     uint32_t pending_payload_size_ = 0;
     uint64_t packets_parsed_ = 0;
+#ifdef TJCAP_USE_RUST_CORE
+    ::TjCapRsScrcpyAudioParser* rs_handle_ = nullptr;
+#endif
 };
 
 // Incremental multiplexed byte-stream parser for TJCap Companion APK over USB AOA Bulk IN ('JCAO')
@@ -164,6 +184,10 @@ public:
         OnVideoPacketFn on_video = {},
         OnAudioPacketFn on_audio = {},
         OnAudioDisabledFn on_audio_disabled = {});
+    ~TJCapAoaStreamParser();
+
+    TJCapAoaStreamParser(const TJCapAoaStreamParser&) = delete;
+    TJCapAoaStreamParser& operator=(const TJCapAoaStreamParser&) = delete;
 
     void Reset();
 
@@ -205,6 +229,9 @@ private:
 
     uint64_t video_frames_ = 0;
     uint64_t audio_packets_ = 0;
+#ifdef TJCAP_USE_RUST_CORE
+    ::TjCapRsAoaParser* rs_handle_ = nullptr;
+#endif
 };
 
 // Wire builders for ADB scrcpy & USB AOA Companion protocol unit tests and session control

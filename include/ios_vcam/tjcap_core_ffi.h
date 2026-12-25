@@ -685,6 +685,122 @@ void tjcap_rs_img_generate_animated_color_bars_nv12(
     uint32_t height,
     uint64_t frame_index);
 
+/* ============================================================================
+ * Phase 5: Shared IPC Ring Buffer & Frame-Time Graph Statistics FFI
+ * ============================================================================ */
+
+typedef struct TjCapRsFrameTimeSample {
+    uint64_t frame_seq;
+    uint32_t frame_interval_us;
+    uint32_t pts_delta_us;
+    uint32_t decode_us;
+    uint32_t pipeline_us;
+    uint16_t stream_flags;
+    uint8_t cause;
+    uint8_t flags;
+    uint32_t reserved;
+} TjCapRsFrameTimeSample;
+
+typedef struct TjCapRsFrameTimeWindowStats {
+    size_t sample_count;
+    double avg_frame_ms;
+    double p99_frame_ms;
+    double low_1pct_fps;
+    double max_frame_ms;
+    double avg_pipeline_ms;
+    double max_pipeline_ms;
+    double avg_usb_jitter_ms;
+    double max_usb_jitter_ms;
+    uint32_t smooth_count;
+    uint32_t vfr_count;
+    uint32_t usb_jitter_count;
+    uint32_t pc_load_count;
+    uint8_t dominant_cause;
+} TjCapRsFrameTimeWindowStats;
+
+typedef struct TjCapRsStreamHealthEmaState {
+    uint64_t prev_mono_ms;
+    uint64_t prev_frames;
+    uint64_t prev_bytes;
+    double ema_fps;
+    double ema_mbps;
+    double peak_mbps;
+} TjCapRsStreamHealthEmaState;
+
+typedef struct TjCapRsFramePublishTrackerState {
+    uint64_t prev_publish_us;
+    uint64_t prev_pts_ns;
+    uint32_t prev_dropped_frames;
+    uint32_t prev_stream_flags;
+} TjCapRsFramePublishTrackerState;
+
+void tjcap_rs_ipc_align_adaptive_dimensions(
+    uint32_t in_w,
+    uint32_t in_h,
+    uint32_t* out_w,
+    uint32_t* out_h);
+void tjcap_rs_ipc_clamp_adaptive_dimensions(
+    uint32_t in_w,
+    uint32_t in_h,
+    uint32_t max_long_edge,
+    uint32_t* out_w,
+    uint32_t* out_h);
+uint8_t tjcap_rs_ipc_evaluate_stream_health_grade(
+    uint8_t active,
+    uint8_t waiting_first_frame,
+    uint8_t mock_source,
+    double fps,
+    double bitrate_mbps,
+    double decode_latency_ms,
+    double pipeline_latency_ms,
+    uint64_t last_frame_age_ms);
+void tjcap_rs_ipc_update_stream_health_ema(
+    TjCapRsStreamHealthEmaState* state,
+    uint64_t now_ms,
+    uint64_t cur_frames,
+    uint64_t cur_bytes,
+    uint64_t age_ms,
+    double host_fps,
+    double host_mbps);
+uint8_t tjcap_rs_ipc_classify_frame_time_sample(
+    uint32_t frame_interval_us,
+    uint32_t pts_delta_us,
+    uint32_t decode_us,
+    uint32_t pipeline_us,
+    uint32_t stream_flags,
+    uint8_t decode_drop_occurred);
+void tjcap_rs_ipc_build_frame_time_sample(
+    TjCapRsFramePublishTrackerState* tracker,
+    uint64_t seq,
+    uint64_t now_us,
+    uint64_t pts_ns,
+    uint32_t decode_latency_us,
+    uint32_t pipeline_latency_us,
+    uint32_t inst_decode_latency_us,
+    uint32_t inst_pipeline_latency_us,
+    uint32_t stream_flags,
+    uint32_t dropped_frames,
+    TjCapRsFrameTimeSample* out_sample);
+void tjcap_rs_ipc_analyze_frame_time_window(
+    const TjCapRsFrameTimeSample* samples_ptr,
+    size_t sample_count,
+    uint8_t high_refresh,
+    uint8_t mock_source,
+    uint64_t last_frame_age_ms,
+    TjCapRsFrameTimeWindowStats* out_stats);
+uint64_t tjcap_rs_ipc_audio_ring_write(
+    int16_t* ring_samples,
+    uint64_t wpos,
+    const int16_t* src_samples,
+    size_t stereo_frame_count);
+size_t tjcap_rs_ipc_audio_ring_read(
+    const int16_t* ring_samples,
+    uint64_t wpos,
+    uint64_t* io_read_cursor,
+    uint8_t* io_initialized,
+    int16_t* out_samples,
+    size_t requested_stereo_frames);
+
 #ifdef __cplusplus
 }
 #endif

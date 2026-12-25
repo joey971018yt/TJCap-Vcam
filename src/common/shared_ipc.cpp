@@ -1,8 +1,12 @@
 #include "ios_vcam/shared_ipc.h"
 #include "ios_vcam/image_convert.h"
+#ifdef TJCAP_USE_RUST_CORE
+#include "ios_vcam/tjcap_core_ffi.h"
+#endif
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <cstring>
 #include <new>
 #include <thread>
@@ -72,7 +76,83 @@ uint64_t MonotonicMicrosNow() {
     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(now).count());
 }
 
+#ifdef TJCAP_USE_RUST_CORE
+static_assert(sizeof(FrameTimeSample) == sizeof(TjCapRsFrameTimeSample),
+              "FrameTimeSample and TjCapRsFrameTimeSample sizes must match");
+static_assert(offsetof(FrameTimeSample, frame_seq) == offsetof(TjCapRsFrameTimeSample, frame_seq) &&
+                  offsetof(FrameTimeSample, frame_interval_us) == offsetof(TjCapRsFrameTimeSample, frame_interval_us) &&
+                  offsetof(FrameTimeSample, pts_delta_us) == offsetof(TjCapRsFrameTimeSample, pts_delta_us) &&
+                  offsetof(FrameTimeSample, decode_us) == offsetof(TjCapRsFrameTimeSample, decode_us) &&
+                  offsetof(FrameTimeSample, pipeline_us) == offsetof(TjCapRsFrameTimeSample, pipeline_us) &&
+                  offsetof(FrameTimeSample, stream_flags) == offsetof(TjCapRsFrameTimeSample, stream_flags) &&
+                  offsetof(FrameTimeSample, cause) == offsetof(TjCapRsFrameTimeSample, cause) &&
+                  offsetof(FrameTimeSample, flags) == offsetof(TjCapRsFrameTimeSample, flags),
+              "FrameTimeSample and TjCapRsFrameTimeSample field layouts must match");
+#endif
+
+void AlignAdaptiveDimensions(uint32_t in_w, uint32_t in_h, uint32_t& out_w, uint32_t& out_h) {
+#ifdef TJCAP_USE_RUST_CORE
+    tjcap_rs_ipc_align_adaptive_dimensions(in_w, in_h, &out_w, &out_h);
+#else
+    if (in_w < 64 || in_h < 64) {
+        out_w = kDefaultCanvasWidth;
+        out_h = kDefaultCanvasHeight;
+        return;
+    }
+    uint32_t w = std::min(in_w, kMaxFrameDimension);
+    uint32_t h = std::min(in_h, kMaxFrameDimension);
+    if (static_cast<uint64_t>(w) * h > kMaxVideoPixels) {
+        // Scale down proportionally to fit within kMaxVideoPixels while keeping exact aspect ratio
+        double scale = 0.999;
+        while (static_cast<uint64_t>(w * scale) * static_cast<uint64_t>(h * scale) > kMaxVideoPixels) {
+            scale *= 0.95;
+        }
+        w = static_cast<uint32_t>(w * scale);
+        h = static_cast<uint32_t>(h * scale);
+    }
+    out_w = std::max(64U, (w + 2U) & ~3U);
+    out_h = std::max(64U, h & ~1U);
+#endif
+}
+
+void ClampAdaptiveDimensionsToMax(
+    uint32_t in_w,
+    uint32_t in_h,
+    uint32_t max_long_edge,
+    uint32_t& out_w,
+    uint32_t& out_h) {
+#ifdef TJCAP_USE_RUST_CORE
+    tjcap_rs_ipc_clamp_adaptive_dimensions(in_w, in_h, max_long_edge, &out_w, &out_h);
+#else
+    if (in_w < 64 || in_h < 64) {
+        out_w = kDefaultCanvasWidth;
+        out_h = kDefaultCanvasHeight;
+        return;
+    }
+    uint32_t cap = std::clamp(max_long_edge, 320U, kMaxFrameDimension);
+    uint32_t cur_max = std::max(in_w, in_h);
+    uint32_t scaled_w = in_w;
+    uint32_t scaled_h = in_h;
+    if (cur_max > cap) {
+        scaled_w = static_cast<uint32_t>((static_cast<uint64_t>(in_w) * cap + cur_max / 2U) / cur_max);
+        scaled_h = static_cast<uint32_t>((static_cast<uint64_t>(in_h) * cap + cur_max / 2U) / cur_max);
+    }
+    AlignAdaptiveDimensions(scaled_w, scaled_h, out_w, out_h);
+#endif
+}
+
 StreamHealthGrade EvaluateStreamHealthGrade(const StreamHealthSnapshot& s) {
+#ifdef TJCAP_USE_RUST_CORE
+    return static_cast<StreamHealthGrade>(tjcap_rs_ipc_evaluate_stream_health_grade(
+        s.active ? 1U : 0U,
+        s.waiting_first_frame ? 1U : 0U,
+        s.mock_source ? 1U : 0U,
+        s.fps,
+        s.bitrate_mbps,
+        s.decode_latency_ms,
+        s.pipeline_latency_ms,
+        s.last_frame_age_ms));
+#else
     if (!s.active) {
         return StreamHealthGrade::Idle;
     }
@@ -89,6 +169,7 @@ StreamHealthGrade EvaluateStreamHealthGrade(const StreamHealthSnapshot& s) {
         return StreamHealthGrade::Warning;
     }
     return StreamHealthGrade::Excellent;
+#endif
 }
 
 FrameDropCause ClassifyFrameTimeSample(
@@ -98,6 +179,15 @@ FrameDropCause ClassifyFrameTimeSample(
     uint32_t pipeline_us,
     uint32_t stream_flags,
     bool decode_drop_occurred) {
+#ifdef TJCAP_USE_RUST_CORE
+    return static_cast<FrameDropCause>(tjcap_rs_ipc_classify_frame_time_sample(
+        frame_interval_us,
+        pts_delta_us,
+        decode_us,
+        pipeline_us,
+        stream_flags,
+        decode_drop_occurred ? 1U : 0U));
+#else
     const bool high_refresh = (stream_flags & kStreamFlagHighRefresh) != 0U;
     const bool mock_source = (stream_flags & kStreamFlagMockSource) != 0U;
 
@@ -148,6 +238,7 @@ FrameDropCause ClassifyFrameTimeSample(
     }
 
     return FrameDropCause::Smooth;
+#endif
 }
 
 FrameTimeWindowStats AnalyzeFrameTimeWindow(
@@ -156,6 +247,32 @@ FrameTimeWindowStats AnalyzeFrameTimeWindow(
     bool high_refresh,
     bool mock_source,
     uint64_t last_frame_age_ms) {
+#ifdef TJCAP_USE_RUST_CORE
+    TjCapRsFrameTimeWindowStats rs{};
+    tjcap_rs_ipc_analyze_frame_time_window(
+        reinterpret_cast<const TjCapRsFrameTimeSample*>(samples),
+        sample_count,
+        high_refresh ? 1U : 0U,
+        mock_source ? 1U : 0U,
+        last_frame_age_ms,
+        &rs);
+    FrameTimeWindowStats out{};
+    out.sample_count = rs.sample_count;
+    out.avg_frame_ms = rs.avg_frame_ms;
+    out.p99_frame_ms = rs.p99_frame_ms;
+    out.low_1pct_fps = rs.low_1pct_fps;
+    out.max_frame_ms = rs.max_frame_ms;
+    out.avg_pipeline_ms = rs.avg_pipeline_ms;
+    out.max_pipeline_ms = rs.max_pipeline_ms;
+    out.avg_usb_jitter_ms = rs.avg_usb_jitter_ms;
+    out.max_usb_jitter_ms = rs.max_usb_jitter_ms;
+    out.smooth_count = rs.smooth_count;
+    out.vfr_count = rs.vfr_count;
+    out.usb_jitter_count = rs.usb_jitter_count;
+    out.pc_load_count = rs.pc_load_count;
+    out.dominant_cause = static_cast<FrameDropCause>(rs.dominant_cause);
+    return out;
+#else
     FrameTimeWindowStats out{};
     if (!samples || sample_count == 0) {
         if (!mock_source && last_frame_age_ms > 250ULL) {
@@ -235,6 +352,7 @@ FrameTimeWindowStats AnalyzeFrameTimeWindow(
         out.dominant_cause = FrameDropCause::Smooth;
     }
     return out;
+#endif
 }
 
 SharedCaptureProducer::~SharedCaptureProducer() {
@@ -444,6 +562,40 @@ void SharedCaptureProducer::PublishBackbufferSlot(
 
     // Record per-frame timing sample into lock-free ring buffer for Frame-Time Graph HUD
     {
+        FrameTimeSample sample{};
+#ifdef TJCAP_USE_RUST_CORE
+        TjCapRsFramePublishTrackerState tracker{};
+        tracker.prev_publish_us = prev_publish_us_;
+        tracker.prev_pts_ns = prev_pts_ns_;
+        tracker.prev_dropped_frames = prev_dropped_frames_;
+        tracker.prev_stream_flags = prev_stream_flags_;
+        TjCapRsFrameTimeSample rs_sample{};
+        tjcap_rs_ipc_build_frame_time_sample(
+            &tracker,
+            seq,
+            now_us,
+            pts_ns,
+            meta.decode_latency_us,
+            meta.pipeline_latency_us,
+            meta.inst_decode_latency_us,
+            meta.inst_pipeline_latency_us,
+            meta.stream_flags,
+            meta.dropped_frames,
+            &rs_sample);
+        sample.frame_seq = rs_sample.frame_seq;
+        sample.frame_interval_us = rs_sample.frame_interval_us;
+        sample.pts_delta_us = rs_sample.pts_delta_us;
+        sample.decode_us = rs_sample.decode_us;
+        sample.pipeline_us = rs_sample.pipeline_us;
+        sample.stream_flags = rs_sample.stream_flags;
+        sample.cause = rs_sample.cause;
+        sample.flags = rs_sample.flags;
+        sample.reserved = rs_sample.reserved;
+        prev_publish_us_ = tracker.prev_publish_us;
+        prev_pts_ns_ = tracker.prev_pts_ns;
+        prev_dropped_frames_ = tracker.prev_dropped_frames;
+        prev_stream_flags_ = tracker.prev_stream_flags;
+#else
         const uint32_t target_us = (meta.stream_flags & kStreamFlagHighRefresh) ? 8333U : 16667U;
         const bool session_reset =
             (prev_publish_us_ == 0ULL) ||
@@ -482,7 +634,6 @@ void SharedCaptureProducer::PublishBackbufferSlot(
         const FrameDropCause cause = ClassifyFrameTimeSample(
             frame_interval_us, pts_delta_us, inst_dec_us, inst_pipe_us, meta.stream_flags, decode_drop_delta);
 
-        FrameTimeSample sample{};
         sample.frame_seq = seq;
         sample.frame_interval_us = frame_interval_us;
         sample.pts_delta_us = pts_delta_us;
@@ -492,14 +643,14 @@ void SharedCaptureProducer::PublishBackbufferSlot(
         sample.cause = static_cast<uint8_t>(cause);
         sample.flags = decode_drop_delta ? kFrameTimeSampleFlagDecodeDrop : 0U;
 
-        const uint64_t wpos = layout_->frame_time_write_pos.load(std::memory_order_relaxed);
-        layout_->frame_time_ring[static_cast<size_t>(wpos & kFrameTimeRingMask)] = sample;
-        layout_->frame_time_write_pos.store(wpos + 1ULL, std::memory_order_release);
-
         prev_publish_us_ = now_us;
         prev_pts_ns_ = pts_ns;
         prev_dropped_frames_ = meta.dropped_frames;
         prev_stream_flags_ = meta.stream_flags;
+#endif
+        const uint64_t wpos = layout_->frame_time_write_pos.load(std::memory_order_relaxed);
+        layout_->frame_time_ring[static_cast<size_t>(wpos & kFrameTimeRingMask)] = sample;
+        layout_->frame_time_write_pos.store(wpos + 1ULL, std::memory_order_release);
     }
 
     layout_->active_width.store(fw, std::memory_order_release);
@@ -554,12 +705,20 @@ void SharedCaptureProducer::PushAudioPcmS16LE(const int16_t* stereo_samples, siz
     if (!layout_ || !stereo_samples || stereo_frame_count == 0) {
         return;
     }
+    uint64_t wpos = layout_->audio_write_frame_pos.load(std::memory_order_relaxed);
+#ifdef TJCAP_USE_RUST_CORE
+    const uint64_t next_wpos = tjcap_rs_ipc_audio_ring_write(
+        layout_->audio_ring_samples,
+        wpos,
+        stereo_samples,
+        stereo_frame_count);
+    layout_->audio_write_frame_pos.store(next_wpos, std::memory_order_release);
+#else
     if (stereo_frame_count > kAudioRingFrames / 2ULL) {
         stereo_samples += (stereo_frame_count - kAudioRingFrames / 2ULL) * kAudioChannels;
         stereo_frame_count = kAudioRingFrames / 2ULL;
     }
 
-    uint64_t wpos = layout_->audio_write_frame_pos.load(std::memory_order_relaxed);
     const size_t start_frame = static_cast<size_t>(wpos & kAudioRingMask);
     const size_t first_part = std::min<size_t>(
         stereo_frame_count, static_cast<size_t>(kAudioRingFrames) - start_frame);
@@ -575,6 +734,7 @@ void SharedCaptureProducer::PushAudioPcmS16LE(const int16_t* stereo_samples, siz
             second_part * kAudioBytesPerFrame);
     }
     layout_->audio_write_frame_pos.store(wpos + stereo_frame_count, std::memory_order_release);
+#endif
     TouchHeartbeat(true);
 }
 
@@ -1017,6 +1177,24 @@ bool SharedCaptureConsumer::ReadStreamHealth(StreamHealthSnapshot& out_snapshot)
     double host_fps = static_cast<double>(hdr.fps_x100) / 100.0;
     double host_mbps = static_cast<double>(hdr.bitrate_kbps) / 1000.0;
 
+#ifdef TJCAP_USE_RUST_CORE
+    {
+        TjCapRsStreamHealthEmaState ema{};
+        ema.prev_mono_ms = telem_prev_mono_ms_;
+        ema.prev_frames = telem_prev_frames_;
+        ema.prev_bytes = telem_prev_bytes_;
+        ema.ema_fps = telem_ema_fps_;
+        ema.ema_mbps = telem_ema_mbps_;
+        ema.peak_mbps = telem_peak_mbps_;
+        tjcap_rs_ipc_update_stream_health_ema(&ema, now_ms, cur_frames, cur_bytes, age_ms, host_fps, host_mbps);
+        telem_prev_mono_ms_ = ema.prev_mono_ms;
+        telem_prev_frames_ = ema.prev_frames;
+        telem_prev_bytes_ = ema.prev_bytes;
+        telem_ema_fps_ = ema.ema_fps;
+        telem_ema_mbps_ = ema.ema_mbps;
+        telem_peak_mbps_ = ema.peak_mbps;
+    }
+#else
     if (telem_prev_mono_ms_ == 0 || cur_frames < telem_prev_frames_ || cur_bytes < telem_prev_bytes_) {
         telem_prev_mono_ms_ = now_ms;
         telem_prev_frames_ = cur_frames;
@@ -1052,6 +1230,7 @@ bool SharedCaptureConsumer::ReadStreamHealth(StreamHealthSnapshot& out_snapshot)
     }
 
     telem_peak_mbps_ = std::max({telem_peak_mbps_, telem_ema_mbps_, host_mbps});
+#endif
 
     out_snapshot = StreamHealthSnapshot{};
     out_snapshot.active = true;
@@ -1130,6 +1309,18 @@ size_t SharedCaptureConsumer::ReadAudioPcmS16LE(int16_t* out_stereo_samples, siz
     }
 
     uint64_t wpos = layout_->audio_write_frame_pos.load(std::memory_order_acquire);
+#ifdef TJCAP_USE_RUST_CORE
+    uint8_t init_flag = audio_cursor_initialized_ ? 1U : 0U;
+    const size_t copied = tjcap_rs_ipc_audio_ring_read(
+        layout_->audio_ring_samples,
+        wpos,
+        &audio_read_cursor_,
+        &init_flag,
+        out_stereo_samples,
+        requested_stereo_frames);
+    audio_cursor_initialized_ = (init_flag != 0U);
+    return copied;
+#else
     if (!audio_cursor_initialized_) {
         audio_read_cursor_ = (wpos > 480ULL) ? (wpos - 480ULL) : wpos;
         audio_cursor_initialized_ = true;
@@ -1167,6 +1358,7 @@ size_t SharedCaptureConsumer::ReadAudioPcmS16LE(int16_t* out_stereo_samples, siz
             (requested_stereo_frames - to_copy) * kAudioBytesPerFrame);
     }
     return to_copy;
+#endif
 }
 
 }  // namespace ios_vcam

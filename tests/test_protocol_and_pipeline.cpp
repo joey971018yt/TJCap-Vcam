@@ -1708,7 +1708,7 @@ bool TestStandaloneItunesFreePairingEngine() {
 
 bool TestAndroidProtocolAdbAoaAndSafety() {
 #ifdef TJCAP_USE_RUST_CORE
-    ASSERT_TRUE(tjcap_rs_core_abi_version() == 4U, "Rust tjcap_core ABI version mismatch");
+    ASSERT_TRUE(tjcap_rs_core_abi_version() == 5U, "Rust tjcap_core ABI version mismatch");
     {
         const uint8_t sps_sample[] = {0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x33};
         const uint8_t idr_sample[] = {0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x21};
@@ -1734,6 +1734,12 @@ bool TestAndroidProtocolAdbAoaAndSafety() {
         tjcap_rs_img_compute_aspect_fit_rect(1920U, 1080U, 1000U, 1000U, &lr);
         ASSERT_TRUE(lr.width == 1000U && lr.height == 563U && lr.x == 0U && lr.y == 218U,
                     "Rust ComputeAspectFitRect mismatch");
+        uint32_t aw = 0, ah = 0;
+        tjcap_rs_ipc_align_adaptive_dimensions(2622U, 1206U, &aw, &ah);
+        ASSERT_TRUE(aw == 2624U && ah == 1206U, "Rust AlignAdaptiveDimensions mismatch");
+        ASSERT_TRUE(tjcap_rs_ipc_classify_frame_time_sample(34000U, 16667U, 1800U, 2600U, 0U, 0U) ==
+                        static_cast<uint8_t>(FrameDropCause::UsbJitter),
+                    "Rust ClassifyFrameTimeSample must identify USB jitter");
     }
 #endif
     // 1. Scrcpy v5.0.1 fragmented video wire parser + SPS/PPS prepending + dynamic session meta

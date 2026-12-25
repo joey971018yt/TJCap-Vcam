@@ -1,5 +1,87 @@
 #include "ios_vcam/image_convert.h"
 
+#ifdef TJCAP_USE_RUST_CORE
+
+#include "ios_vcam/tjcap_core_ffi.h"
+
+namespace ios_vcam {
+
+LetterboxRect ComputeAspectFitRect(uint32_t src_w, uint32_t src_h, uint32_t box_w, uint32_t box_h) {
+    TjCapRsLetterboxRect r{};
+    tjcap_rs_img_compute_aspect_fit_rect(src_w, src_h, box_w, box_h, &r);
+    return LetterboxRect{r.x, r.y, r.width, r.height};
+}
+
+void ScaleAndLetterboxNV12(
+    const uint8_t* src_y,
+    uint32_t src_y_stride,
+    const uint8_t* src_uv,
+    uint32_t src_uv_stride,
+    uint32_t src_w,
+    uint32_t src_h,
+    uint8_t* dst_nv12,
+    uint32_t dst_w,
+    uint32_t dst_h) {
+    tjcap_rs_img_scale_and_letterbox_nv12(
+        src_y, src_y_stride, src_uv, src_uv_stride, src_w, src_h, dst_nv12, dst_w, dst_h);
+}
+
+void ResizeNV12Fast(
+    const uint8_t* src_nv12,
+    uint32_t src_w,
+    uint32_t src_h,
+    uint8_t* dst_nv12,
+    uint32_t dst_w,
+    uint32_t dst_h) {
+    tjcap_rs_img_resize_nv12_fast(src_nv12, src_w, src_h, dst_nv12, dst_w, dst_h);
+}
+
+void ConvertNV12ToYUY2(
+    const uint8_t* src_nv12,
+    uint32_t width,
+    uint32_t height,
+    uint8_t* dst_yuy2) {
+    tjcap_rs_img_convert_nv12_to_yuy2(src_nv12, width, height, dst_yuy2);
+}
+
+void ConvertNV12ToRGB24BottomUp(
+    const uint8_t* src_nv12,
+    uint32_t width,
+    uint32_t height,
+    uint8_t* dst_bgr24) {
+    tjcap_rs_img_convert_nv12_to_rgb24_bottom_up(src_nv12, width, height, dst_bgr24);
+}
+
+void ConvertNV12ToBGRA32TopDown(
+    const uint8_t* src_nv12,
+    uint32_t width,
+    uint32_t height,
+    uint8_t* dst_bgra) {
+    tjcap_rs_img_convert_nv12_to_bgra32_top_down(src_nv12, width, height, dst_bgra);
+}
+
+void SampleNV12ToBGRA32Bilinear(
+    const uint8_t* src_nv12,
+    uint32_t src_w,
+    uint32_t src_h,
+    uint8_t* dst_bgra,
+    uint32_t dst_w,
+    uint32_t dst_h) {
+    tjcap_rs_img_sample_nv12_to_bgra32_bilinear(src_nv12, src_w, src_h, dst_bgra, dst_w, dst_h);
+}
+
+void GenerateAnimatedColorBarsNV12(
+    uint8_t* dst_nv12,
+    uint32_t width,
+    uint32_t height,
+    uint64_t frame_index) {
+    tjcap_rs_img_generate_animated_color_bars_nv12(dst_nv12, width, height, frame_index);
+}
+
+}  // namespace ios_vcam
+
+#else  // !TJCAP_USE_RUST_CORE (fallback for cross-compilers without Rust std target)
+
 #include <algorithm>
 #include <cstring>
 #include <vector>
@@ -678,3 +760,5 @@ void GenerateAnimatedColorBarsNV12(
 }
 
 }  // namespace ios_vcam
+
+#endif  // TJCAP_USE_RUST_CORE

@@ -1708,7 +1708,7 @@ bool TestStandaloneItunesFreePairingEngine() {
 
 bool TestAndroidProtocolAdbAoaAndSafety() {
 #ifdef TJCAP_USE_RUST_CORE
-    ASSERT_TRUE(tjcap_rs_core_abi_version() == 3U, "Rust tjcap_core ABI version mismatch");
+    ASSERT_TRUE(tjcap_rs_core_abi_version() == 4U, "Rust tjcap_core ABI version mismatch");
     {
         const uint8_t sps_sample[] = {0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x33};
         const uint8_t idr_sample[] = {0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x21};
@@ -1730,6 +1730,10 @@ bool TestAndroidProtocolAdbAoaAndSafety() {
         const char* diag_tok = "TJCAP-E301";
         ASSERT_TRUE(tjcap_rs_diag_parse_code_token(reinterpret_cast<const uint8_t*>(diag_tok), 10U) == 301U,
                     "Rust DiagCode parser must decode TJCAP-E301 -> 301");
+        TjCapRsLetterboxRect lr{};
+        tjcap_rs_img_compute_aspect_fit_rect(1920U, 1080U, 1000U, 1000U, &lr);
+        ASSERT_TRUE(lr.width == 1000U && lr.height == 563U && lr.x == 0U && lr.y == 218U,
+                    "Rust ComputeAspectFitRect mismatch");
     }
 #endif
     // 1. Scrcpy v5.0.1 fragmented video wire parser + SPS/PPS prepending + dynamic session meta

@@ -35,10 +35,12 @@ if(TJCAP_USE_RUST_CORE)
         "${CMAKE_CURRENT_SOURCE_DIR}/rust/tjcap_core/src/android_protocol.rs"
         "${CMAKE_CURRENT_SOURCE_DIR}/rust/tjcap_core/src/coremedia.rs"
         "${CMAKE_CURRENT_SOURCE_DIR}/rust/tjcap_core/src/diagnostics.rs"
+        "${CMAKE_CURRENT_SOURCE_DIR}/rust/tjcap_core/src/image_convert.rs"
         "${CMAKE_CURRENT_SOURCE_DIR}/rust/tjcap_core/src/lockdown_plist.rs"
         "${CMAKE_CURRENT_SOURCE_DIR}/rust/tjcap_core/src/qt_session.rs"
         "${CMAKE_CURRENT_SOURCE_DIR}/rust/tjcap_core/src/updater.rs"
         "${CMAKE_CURRENT_SOURCE_DIR}/rust/tjcap_core/src/ffi.rs"
+        "${CMAKE_CURRENT_SOURCE_DIR}/rust/tjcap_core/src/ffi_image.rs"
         "${CMAKE_CURRENT_SOURCE_DIR}/rust/tjcap_core/src/ffi_ios.rs"
         "${CMAKE_CURRENT_SOURCE_DIR}/rust/tjcap_core/src/ffi_phase3.rs"
     )

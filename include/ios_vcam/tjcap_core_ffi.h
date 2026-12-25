@@ -623,6 +623,68 @@ void tjcap_rs_diag_build_issue_url(
     void* cb_ctx,
     TjCapRsBytesSinkCb sink);
 
+/* ============================================================================
+ * Phase 4: NV12 Scaling, Letterboxing & Bit-Exact SSE2 Color Conversion FFI
+ * ============================================================================ */
+
+typedef struct TjCapRsLetterboxRect {
+    uint32_t x;
+    uint32_t y;
+    uint32_t width;
+    uint32_t height;
+} TjCapRsLetterboxRect;
+
+void tjcap_rs_img_compute_aspect_fit_rect(
+    uint32_t src_w,
+    uint32_t src_h,
+    uint32_t box_w,
+    uint32_t box_h,
+    TjCapRsLetterboxRect* out_rect);
+void tjcap_rs_img_scale_and_letterbox_nv12(
+    const uint8_t* src_y,
+    uint32_t src_y_stride,
+    const uint8_t* src_uv,
+    uint32_t src_uv_stride,
+    uint32_t src_w,
+    uint32_t src_h,
+    uint8_t* dst_nv12,
+    uint32_t dst_w,
+    uint32_t dst_h);
+void tjcap_rs_img_resize_nv12_fast(
+    const uint8_t* src_nv12,
+    uint32_t src_w,
+    uint32_t src_h,
+    uint8_t* dst_nv12,
+    uint32_t dst_w,
+    uint32_t dst_h);
+void tjcap_rs_img_convert_nv12_to_yuy2(
+    const uint8_t* src_nv12,
+    uint32_t width,
+    uint32_t height,
+    uint8_t* dst_yuy2);
+void tjcap_rs_img_convert_nv12_to_rgb24_bottom_up(
+    const uint8_t* src_nv12,
+    uint32_t width,
+    uint32_t height,
+    uint8_t* dst_bgr24);
+void tjcap_rs_img_convert_nv12_to_bgra32_top_down(
+    const uint8_t* src_nv12,
+    uint32_t width,
+    uint32_t height,
+    uint8_t* dst_bgra);
+void tjcap_rs_img_sample_nv12_to_bgra32_bilinear(
+    const uint8_t* src_nv12,
+    uint32_t src_w,
+    uint32_t src_h,
+    uint8_t* dst_bgra,
+    uint32_t dst_w,
+    uint32_t dst_h);
+void tjcap_rs_img_generate_animated_color_bars_nv12(
+    uint8_t* dst_nv12,
+    uint32_t width,
+    uint32_t height,
+    uint64_t frame_index);
+
 #ifdef __cplusplus
 }
 #endif

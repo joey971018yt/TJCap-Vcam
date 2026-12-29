@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>キャプチャーボード不要！iPhone・iPad・Android を USB ケーブル1本で OBS に有線配信（無料・オープンソース）｜TJCap</title>
+  <meta name="description" content="iPhone 画面ミラーリングを Windows の OBS へ有線・無料で出力！TJCap はキャプチャーボードなしで iPhone・iPad・Android の映像（最大 3840p / 60・120fps）と 48kHz ステレオ音声を DirectShow 経由で OBS・Discord・Zoom へ送れる Apache-2.0 オープンソースツールです。" />
+  <meta name="keywords" content="iPhone 画面ミラーリング Windows OBS 有線 無料, キャプチャーボードなし iPhone 配信, iPad 配信 OBS USB ケーブル1本, scrcpy iPhone Windows, Android 120fps OBS 有線, TJCap" />
+  <meta name="theme-color" content="#0b0e14" />
+  <link rel="icon" type="image/png" href="../assets/app_icon.png" />
+  <link rel="canonical" href="https://joey971018yt.github.io/TJCap-Vcam/ja/" />
+  <link rel="alternate" hreflang="ja" href="https://joey971018yt.github.io/TJCap-Vcam/ja/" />
+  <link rel="alternate" hreflang="en" href="https://joey971018yt.github.io/TJCap-Vcam/scrcpy-for-ios-windows/" />
+  <link rel="alternate" hreflang="zh-Hant" href="https://joey971018yt.github.io/TJCap-Vcam/iphone-obs-usb-capture-card/" />
+  <link rel="alternate" hreflang="x-default" href="https://joey971018yt.github.io/TJCap-Vcam/" />
+
+  <meta property="og:type" content="article" />
+  <meta property="og:site_name" content="TJCap" />
+  <meta property="og:title" content="キャプチャーボード不要！iPhone・iPad・Android を USB 有線で OBS 配信｜TJCap" />
+  <meta property="og:description" content="無料・オープンソース（Apache-2.0）。iTunes 不要・脱獄/Root 不要・透かしなし。Windows 10/11 で最大 3840p・120fps（Android）と 48kHz 音声をローカル処理。" />
+  <meta property="og:url" content="https://joey971018yt.github.io/TJCap-Vcam/ja/" />
+  <meta property="og:image" content="https://joey971018yt.github.io/TJCap-Vcam/assets/social_preview_1280x640.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="キャプチャーボード不要・iPhone/Android を OBS へ有線接続（TJCap 無料）" />
+  <meta name="twitter:description" content="USB ケーブル1本で iPhone・iPad・Android を Windows の仮想キャプチャーカードに。iTunes 不要・透かしなし・Apache-2.0。" />
+  <meta name="twitter:image" content="https://joey971018yt.github.io/TJCap-Vcam/assets/social_preview_1280x640.png" />
+
+  <link rel="stylesheet" href="../assets/site.css" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "SoftwareApplication",
+        "name": "TJCap",
+        "operatingSystem": "Windows 10, Windows 11 (x64)",
+        "applicationCategory": "MultimediaApplication",
+        "softwareVersion": "3.2.0",
+        "license": "https://www.apache.org/licenses/LICENSE-2.0",
+        "url": "https://joey971018yt.github.io/TJCap-Vcam/ja/",
+        "downloadUrl": "https://github.com/joey971018yt/TJCap-Vcam/releases/latest",
+        "codeRepository": "https://github.com/joey971018yt/TJCap-Vcam",
+        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "JPY" }
+      },
+      {
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "iPhone・iPad の有線配信にキャプチャーボードや iTunes は必要ですか？",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "いいえ、不要です。TJCap は Apple の QuickTime/Valeria (SubClass 0x2A) プロトコルと Windows CNG (BCrypt) による独自ペアリングを実装しているため、USB ケーブル1本だけで OBS・Discord・Zoom へ映像と音声を送れます。"
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "TJCap は本当に無料ですか？透かしや時間制限はありますか？",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "はい。Apache License 2.0 のオープンソースで完全無料です。透かし・時間制限・広告はなく、映像や音声はすべてローカル PC 上で処理され外部へ送信されません。"
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "scrcpy の iPhone 版のように使えますか？",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "はい。TJCap は1つの Windows アプリで iOS（iPhone/iPad）と Android（scrcpy-server v5.0.1 内蔵・最大 120fps）の両方に対応し、OBS で直接選べる DirectShow 仮想デバイス（TJCap (Video) / TJCap (Audio)）として出力します。"
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="../">
+        <img src="../assets/app_icon.png" alt="TJCap icon" width="30" height="30" />
+        <span>TJCap</span>
+        <span class="ver-pill">v3.2.0</span>
+      </a>
+      <nav class="nav-links">
+        <a href="../">トップ</a>
+        <a href="#obs-setup">OBS 手順</a>
+        <a href="#compare">比較表</a>
+        <a href="#verify">SHA-256</a>
+        <a href="https://github.com/joey971018yt/TJCap-Vcam" rel="noopener">GitHub</a>
+      </nav>
+      <div class="lang-switcher">
+        <a href="../iphone-obs-usb-capture-card/">繁中</a>
+        <a href="../scrcpy-for-ios-windows/">EN</a>
+        <a class="active" href="./">日本語</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="container hero">
+      <div class="badge-row">
+        <span class="badge green">Apache-2.0 · 完全無料オープンソース</span>
+        <span class="badge blue">iTunes 不要 · 脱獄/Root 不要</span>
+        <span class="badge">Windows 10 / 11 (x64)</span>
+      </div>
+      <h1>キャプチャーボード不要！USB ケーブル1本で iPhone・iPad・Android を OBS に有線配信</h1>
+      <p class="lead">無線ミラーリングは Wi-Fi の遅延や音ズレが起きがちで、HDMI キャプチャーボードと変換アダプターは高額です。<strong>TJCap</strong> は手持ちの USB ケーブル1本を Windows の仮想キャプチャーカードに変え、最大 3840p（ネイティブ比率・黒帯なし）・60/120fps・48kHz ステレオ音声を OBS・Discord・Zoom に直接出力します。</p>
+      <div class="btn-row center">
+        <a class="btn btn-primary" href="https://github.com/joey971018yt/TJCap-Vcam/releases/download/v3.2.0/TJCap-Setup-v3.2.0.exe">⬇ インストーラー版 v3.2.0（6.8 MB）</a>
+        <a class="btn btn-secondary" href="https://github.com/joey971018yt/TJCap-Vcam/releases/download/v3.2.0/TJCap-Portable-v3.2.0.zip">📦 ポータブル版 ZIP（7.3 MB）</a>
+        <a class="btn btn-star" href="https://github.com/joey971018yt/TJCap-Vcam" rel="noopener">★ GitHub で Star を付ける</a>
+      </div>
+      <div class="hero-media">
+        <img src="../assets/hero_banner.png" alt="TJCap 有線 USB 仮想キャプチャーカードのヒーローバナー" width="1280" height="640" />
+      </div>
+    </section>
+
+    <section class="section section-alt" id="compare">
+      <div class="container">
+        <div class="section-header">
+          <div class="section-kicker">Comparison</div>
+          <h2>TJCap とキャプチャーボード・無線ミラーリング・scrcpy の比較</h2>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>項目</th>
+                <th>TJCap v3.2.0</th>
+                <th>HDMI キャプチャーボード</th>
+                <th>無線ミラーリングソフト</th>
+                <th>scrcpy</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>価格</strong></td><td class="win">完全無料（Apache-2.0）</td><td>数千円〜2万円超 + アダプター</td><td>有料 / 透かしあり多数</td><td>無料（Apache-2.0）</td></tr>
+              <tr><td><strong>iPhone / iPad 対応</strong></td><td class="win">対応（iTunes 不要）</td><td>対応（要変換アダプター）</td><td>アプリによる</td><td>非対応（Android のみ）</td></tr>
+              <tr><td><strong>Android 対応</strong></td><td class="win">対応（最大 120fps + AudioGuard）</td><td>対応（要 DP Alt Mode）</td><td>対応（Wi-Fi 遅延あり）</td><td>対応</td></tr>
+              <tr><td><strong>OBS 仮想デバイス</strong></td><td class="win">DirectShow 映像 + 音声</td><td>UVC / HDMI</td><td>ウィンドウキャプチャのみ</td><td>ウィンドウキャプチャのみ</td></tr>
+              <tr><td><strong>アスペクト比・画質</strong></td><td class="win">最大 3840p ネイティブ（黒帯なし）</td><td>16:9 固定が多い</td><td>1080p 制限が多い</td><td>ネイティブ</td></tr>
+              <tr><td><strong>プライバシー</strong></td><td class="win">100% ローカル処理・送信ゼロ</td><td>ローカル</td><td>Wi-Fi 経由</td><td>ローカル</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="obs-setup">
+      <div class="container">
+        <div class="section-header">
+          <div class="section-kicker">OBS Setup</div>
+          <h2>OBS Studio 導入手順（3ステップ）</h2>
+        </div>
+        <div class="steps">
+          <div class="step-card">
+            <div class="step-num">1</div>
+            <h3>TJCap をインストール</h3>
+            <p><code>TJCap-Setup-v3.2.0.exe</code> を実行すると <code>TJCap (Video)</code> と <code>TJCap (Audio)</code> の仮想キャプチャーカードが自動登録されます。起動後に <strong>iOS</strong> または <strong>Android</strong> を選択します。</p>
+          </div>
+          <div class="step-card">
+            <div class="step-num">2</div>
+            <h3>USB ケーブルで接続</h3>
+            <p><strong>iPhone / iPad：</strong>ロック解除状態で接続し「信頼」をタップ（iTunes 不要）。<strong>Android：</strong>「USB デバッグ」を有効にして許可するだけでアプリ不要・最大 120fps（AOA モードも同梱）。</p>
+          </div>
+          <div class="step-card">
+            <div class="step-num">3</div>
+            <h3>OBS にソースを追加</h3>
+            <p>「キャプチャ開始」を押し、OBS で「映像キャプチャデバイス」→ <code>TJCap (Video)</code>、「カスタム音声デバイスを使用する」→ <code>TJCap (Audio)</code> を選びます。<code>F11</code> で枠なし全画面、<code>Tab</code> でフレーム時間 HUD を表示できます。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-alt">
+      <div class="container">
+        <div class="section-header">
+          <div class="section-kicker">Highlights</div>
+          <h2>スマホゲーム配信・iPad お絵描き配信に強い理由</h2>
+        </div>
+        <div class="grid-2">
+          <article class="card">
+            <h3>iPad の 4:3 画面も黒帯なしでネイティブ出力</h3>
+            <p>USB 3.x 接続時は最大 3840p、USB 2.0 / Lightning は最大 2560p（長時間配信は 1920p 推奨）まで対応。<code>D3D11VA</code> ハードウェアデコードと <code>F12</code> 原寸 PNG スクリーンショットを内蔵しています。</p>
+          </article>
+          <article class="card">
+            <h3>Android ボイスチャット時の音切れを防止（AudioGuard）</h3>
+            <p>Android 13 以降でゲーム内マイクをオンにしても、内蔵の <code>AudioGuard</code> が音声出力を PC / OBS 側へロック（Root 不要）。スマホ本体スピーカーからハウリングする問題を抑えます。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="verify">
+      <div class="container">
+        <div class="section-header">
+          <div class="section-kicker">Security</div>
+          <h2>SmartScreen の警告と公式 SHA-256 チェックサム（v3.2.0）</h2>
+        </div>
+        <div class="callout">
+          <h3>初回起動時の「Windows によって PC が保護されました」について</h3>
+          <p>無料コミュニティ版のため商用のコード署名証明書はまだ取得していません。実行前に PowerShell で SHA-256 が GitHub Releases と一致することをご確認ください。</p>
+        </div>
+        <div class="code-bar">
+          <code>Get-FileHash .\TJCap-Setup-v3.2.0.exe -Algorithm SHA256</code>
+          <button type="button" class="btn btn-secondary btn-sm" data-copy-text="Get-FileHash .\TJCap-Setup-v3.2.0.exe -Algorithm SHA256" data-copied-label="コピーしました！">コピー</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>ファイル（v3.2.0）</th><th>公式 SHA-256</th></tr></thead>
+            <tbody>
+              <tr><td><code>TJCap-Setup-v3.2.0.exe</code></td><td class="mono">3fe48ce2dca238c1359107e9aaecef7316123e981b9f6c6fb95e0b20d6893e71</td></tr>
+              <tr><td><code>TJCap-Portable-v3.2.0.zip</code></td><td class="mono">6f6dd27cb884e11c789ccce81f778e93e8540d7f2f752fc8039a5f5ecf8c1cb1</td></tr>
+              <tr><td><code>TJCap-Companion-v1.0.0.apk</code></td><td class="mono">bc9049949a5c3432c8ea5f5dfda93049ddaa956e354cad5ed05e137f25c2c72d</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-alt">
+      <div class="container">
+        <div class="cta-box">
+          <h2>役に立ったら GitHub Star やシェアで応援してください</h2>
+          <p>TJCap は Apache-2.0 の完全無料・透かしなしオープンソースツールです。</p>
+          <div class="btn-row center">
+            <a class="btn btn-primary" href="https://github.com/joey971018yt/TJCap-Vcam/releases/latest">⬇ 無料でダウンロード（v3.2.0）</a>
+            <a class="btn btn-star" href="https://github.com/joey971018yt/TJCap-Vcam" rel="noopener">★ GitHub で Star</a>
+            <a class="btn btn-secondary btn-sm" href="https://twitter.com/intent/tweet?text=%E3%82%AD%E3%83%A3%E3%83%97%E3%83%81%E3%83%A3%E3%83%BC%E3%83%9C%E3%83%BC%E3%83%89%E4%B8%8D%E8%A6%81%EF%BC%81iPhone%E3%83%BBiPad%E3%83%BBAndroid%20%E3%82%92%20USB%201%E6%9C%AC%E3%81%A7%20OBS%20%E3%81%B8%E6%9C%89%E7%B7%9A%E9%85%8D%E4%BF%A1%E3%81%A7%E3%81%8D%E3%82%8B%E7%84%A1%E6%96%99%E3%82%AA%E3%83%BC%E3%83%97%E3%83%B3%E3%82%BD%E3%83%BC%E3%82%B9%E3%80%8CTJCap%E3%80%8D&amp;url=https%3A%2F%2Fjoey971018yt.github.io%2FTJCap-Vcam%2Fja%2F" target="_blank" rel="noopener">X でシェア</a>
+            <button type="button" class="btn btn-secondary btn-sm" data-copy-text="__PAGE_URL__" data-copied-label="コピーしました！">URL をコピー</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div><strong>TJCap</strong> — <a href="https://github.com/joey971018yt" rel="noopener">joey971018yt</a> 作（Apache-2.0）。OBS、Discord、Zoom、iPhone、iPad、Android 等の商標は各権利者に帰属します。</div>
+      <div class="footer-links">
+        <a href="../">トップ</a>
+        <a href="../scrcpy-for-ios-windows/">English</a>
+        <a href="../iphone-obs-usb-capture-card/">繁體中文</a>
+        <a href="https://github.com/joey971018yt/TJCap-Vcam/issues" rel="noopener">不具合報告</a>
+      </div>
+    </div>
+  </footer>
+  <script src="../assets/site.js"></script>
+</body>
+</html>

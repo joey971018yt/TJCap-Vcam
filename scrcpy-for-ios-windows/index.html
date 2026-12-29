@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>scrcpy for iOS on Windows — Free Wired iPhone &amp; iPad USB Virtual Capture Card for OBS | TJCap</title>
+  <meta name="description" content="Looking for scrcpy for iOS on Windows? TJCap is a free, open-source (Apache-2.0) wired USB virtual capture card that mirrors iPhone, iPad &amp; Android to OBS, Discord &amp; Zoom up to 3840p 60/120fps — no iTunes, no Elgato capture card, 100% local." />
+  <meta name="keywords" content="scrcpy for iOS, scrcpy iOS Windows, mirror iPhone to Windows OBS USB free, free Elgato capture card alternative iPhone iPad, stream iPhone to Discord without iTunes, wired iPhone capture card Windows" />
+  <meta name="theme-color" content="#0b0e14" />
+  <link rel="icon" type="image/png" href="../assets/app_icon.png" />
+  <link rel="canonical" href="https://joey971018yt.github.io/TJCap-Vcam/scrcpy-for-ios-windows/" />
+  <link rel="alternate" hreflang="en" href="https://joey971018yt.github.io/TJCap-Vcam/scrcpy-for-ios-windows/" />
+  <link rel="alternate" hreflang="zh-Hant" href="https://joey971018yt.github.io/TJCap-Vcam/iphone-obs-usb-capture-card/" />
+  <link rel="alternate" hreflang="ja" href="https://joey971018yt.github.io/TJCap-Vcam/ja/" />
+  <link rel="alternate" hreflang="x-default" href="https://joey971018yt.github.io/TJCap-Vcam/" />
+
+  <meta property="og:type" content="article" />
+  <meta property="og:site_name" content="TJCap" />
+  <meta property="og:title" content="scrcpy for iOS on Windows — Mirror iPhone &amp; iPad to OBS via USB (Free)" />
+  <meta property="og:description" content="Free Apache-2.0 alternative to hardware capture cards. Wire your iPhone, iPad, or Android into Windows OBS/Discord up to 3840p 60/120fps with 48kHz audio and no iTunes." />
+  <meta property="og:url" content="https://joey971018yt.github.io/TJCap-Vcam/scrcpy-for-ios-windows/" />
+  <meta property="og:image" content="https://joey971018yt.github.io/TJCap-Vcam/assets/social_preview_1280x640.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="scrcpy for iOS on Windows — Free USB Virtual Capture Card (TJCap)" />
+  <meta name="twitter:description" content="Stream iPhone, iPad &amp; Android over USB directly to OBS, Discord &amp; Zoom. No iTunes, no Wi-Fi jitter, no watermark." />
+  <meta name="twitter:image" content="https://joey971018yt.github.io/TJCap-Vcam/assets/social_preview_1280x640.png" />
+
+  <link rel="stylesheet" href="../assets/site.css" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "SoftwareApplication",
+        "name": "TJCap",
+        "operatingSystem": "Windows 10, Windows 11 (x64)",
+        "applicationCategory": "MultimediaApplication",
+        "softwareVersion": "3.2.0",
+        "license": "https://www.apache.org/licenses/LICENSE-2.0",
+        "url": "https://joey971018yt.github.io/TJCap-Vcam/scrcpy-for-ios-windows/",
+        "downloadUrl": "https://github.com/joey971018yt/TJCap-Vcam/releases/latest",
+        "codeRepository": "https://github.com/joey971018yt/TJCap-Vcam",
+        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+      },
+      {
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "Is there a scrcpy alternative for iPhone and iPad on Windows?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes. TJCap is a free, open-source (Apache-2.0) Windows 10/11 app that brings wired USB screen and audio capture to both iOS (via Apple QuickTime/Valeria SubClass 0x2A without iTunes) and Android (via bundled scrcpy-server v5.0.1 up to 120fps) as native DirectShow capture devices."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Can I stream iPhone to Discord or OBS without a hardware capture card?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes. Plug your iPhone or iPad into Windows with a Lightning or USB-C data cable, tap Trust, start capture in TJCap, and select TJCap (Video) and TJCap (Audio) inside OBS Studio, Discord, or Zoom."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How does TJCap compare to DroidCam or Elgato Cam Link?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Unlike Elgato Cam Link + HDMI dongles, TJCap requires only a standard USB cable and costs $0. Unlike freemium phone mirroring/webcam apps that add watermarks or cap free resolution, TJCap is Apache-2.0 open source with up to 3840p native-aspect capture, no watermarks, and 100% local processing."
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="../">
+        <img src="../assets/app_icon.png" alt="TJCap icon" width="30" height="30" />
+        <span>TJCap</span>
+        <span class="ver-pill">v3.2.0</span>
+      </a>
+      <nav class="nav-links">
+        <a href="../">Home</a>
+        <a href="#compare">Compare</a>
+        <a href="#obs-setup">OBS Setup</a>
+        <a href="#verify">SHA-256</a>
+        <a href="https://github.com/joey971018yt/TJCap-Vcam" rel="noopener">GitHub</a>
+      </nav>
+      <div class="lang-switcher">
+        <a href="../iphone-obs-usb-capture-card/">繁中</a>
+        <a class="active" href="./">EN</a>
+        <a href="../ja/">日本語</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="container hero">
+      <div class="badge-row">
+        <span class="badge green">Free · Apache-2.0 Open Source</span>
+        <span class="badge blue">No iTunes · No Jailbreak</span>
+        <span class="badge">DirectShow Video + 48kHz Audio</span>
+      </div>
+      <h1>scrcpy for iOS on Windows — Free Wired USB Virtual Capture Card for OBS</h1>
+      <p class="lead"><code>scrcpy</code> is legendary on Android, but doesn't support iPhone or iPad. <strong>TJCap</strong> fills that gap on Windows 10/11: one free, open-source app that captures <strong>both iOS and Android</strong> over a standard USB cable and exposes native <code>TJCap (Video)</code> and <code>TJCap (Audio)</code> devices for OBS, Discord, and Zoom.</p>
+      <div class="btn-row center">
+        <a class="btn btn-primary" href="https://github.com/joey971018yt/TJCap-Vcam/releases/download/v3.2.0/TJCap-Setup-v3.2.0.exe">⬇ Download Installer v3.2.0 (6.8 MB)</a>
+        <a class="btn btn-secondary" href="https://github.com/joey971018yt/TJCap-Vcam/releases/download/v3.2.0/TJCap-Portable-v3.2.0.zip">📦 Portable ZIP (7.3 MB)</a>
+        <a class="btn btn-star" href="https://github.com/joey971018yt/TJCap-Vcam" rel="noopener">★ Star on GitHub</a>
+      </div>
+      <div class="hero-media">
+        <img src="../assets/hero_banner.png" alt="TJCap wired USB capture card for iPhone, iPad, and Android on Windows" width="1280" height="640" />
+      </div>
+    </section>
+
+    <section class="section section-alt" id="compare">
+      <div class="container">
+        <div class="section-header">
+          <div class="section-kicker">Comparison</div>
+          <h2>TJCap vs. scrcpy vs. DroidCam vs. Elgato HDMI Capture</h2>
+          <p class="sec-desc">A free Elgato capture card alternative for iPhone, iPad &amp; Android creators who want reliable wired USB without subscriptions, watermarks, or window-capture hacks.</p>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Criteria</th>
+                <th>TJCap v3.2.0</th>
+                <th>scrcpy</th>
+                <th>DroidCam (Free Tier)</th>
+                <th>Elgato + HDMI Adapters</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Cost</strong></td>
+                <td class="win">$0 (Apache-2.0)</td>
+                <td>$0 (Apache-2.0)</td>
+                <td>Free tier limited / watermarked HD</td>
+                <td>~$120+ plus Lightning/USB-C adapter</td>
+              </tr>
+              <tr>
+                <td><strong>iPhone / iPad USB</strong></td>
+                <td class="win">Yes — Valeria (SubClass 0x2A), no iTunes</td>
+                <td>No (Android only)</td>
+                <td>Requires iOS app / Wi-Fi or plugin</td>
+                <td>Yes (with HDMI dongle)</td>
+              </tr>
+              <tr>
+                <td><strong>Android USB</strong></td>
+                <td class="win">Yes — bundled scrcpy-server v5.0.1 (120fps)</td>
+                <td>Yes (window output)</td>
+                <td>Requires Android app</td>
+                <td>Requires DisplayPort Alt Mode</td>
+              </tr>
+              <tr>
+                <td><strong>Audio Capture</strong></td>
+                <td class="win">48kHz stereo DirectShow + Android AudioGuard</td>
+                <td>Yes (separate stream)</td>
+                <td>Limited / paid features</td>
+                <td>HDMI stereo audio</td>
+              </tr>
+              <tr>
+                <td><strong>OBS / Discord Output</strong></td>
+                <td class="win">Native DirectShow Video + Audio</td>
+                <td>Window capture required</td>
+                <td>Virtual webcam</td>
+                <td>UVC capture device</td>
+              </tr>
+              <tr>
+                <td><strong>Aspect Ratio</strong></td>
+                <td class="win">Native phone/iPad ratio (no black bars)</td>
+                <td>Native</td>
+                <td>Typically 16:9 webcam</td>
+                <td>Usually fixed 16:9</td>
+              </tr>
+              <tr>
+                <td><strong>Diagnostics</strong></td>
+                <td class="win">Tab Frame-Time Graph + 12-stage X-Ray</td>
+                <td>Console logs</td>
+                <td>Basic</td>
+                <td>Hardware dependent</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="obs-setup">
+      <div class="container">
+        <div class="section-header">
+          <div class="section-kicker">Step-by-Step</div>
+          <h2>Mirror iPhone to Windows OBS &amp; Discord Without iTunes</h2>
+        </div>
+        <div class="steps">
+          <div class="step-card">
+            <div class="step-num">1</div>
+            <h3>Install TJCap on Windows 10/11</h3>
+            <p>Download and verify <code>TJCap-Setup-v3.2.0.exe</code>. The installer registers <code>TJCap (Video)</code> and <code>TJCap (Audio)</code> DirectShow devices and installs the signed <code>libusb0</code> driver.</p>
+          </div>
+          <div class="step-card">
+            <div class="step-num">2</div>
+            <h3>Connect iPhone / iPad via USB</h3>
+            <p>Select <strong>iOS (iPhone / iPad)</strong>, plug in your unlocked device with a data-capable Lightning or USB-C cable, and tap <strong>Trust</strong>. Standalone <code>BCrypt</code> pairing handles trust without installing iTunes.</p>
+          </div>
+          <div class="step-card">
+            <div class="step-num">3</div>
+            <h3>Select TJCap in OBS or Discord</h3>
+            <p>Click <strong>Start Capture</strong>. In OBS Studio, add <em>Video Capture Device</em> → <code>TJCap (Video)</code>, then check <em>Use custom audio device</em> → <code>TJCap (Audio)</code>. Press <code>Tab</code> in the monitor window for the live Frame-Time HUD.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-alt">
+      <div class="container">
+        <div class="section-header">
+          <div class="section-kicker">Under the Hood</div>
+          <h2>Native C++20 + Zero-Dependency Rust Engine</h2>
+        </div>
+        <div class="grid-2">
+          <article class="card">
+            <h3>Memory-Safe Rust Core (<code>tjcap_core</code>)</h3>
+            <p>In v3.2.0, TJCap completed a 5-phase migration of QuickTime Valeria parsing, CoreMedia CMIO codecs, Lockdown plist/Base64, Android scrcpy/AOA framing, SSE2 bit-exact BT.709 color conversion, and IPC ring-buffer statistics into a pure-<code>std</code> Rust static library with zero external crates.</p>
+          </article>
+          <article class="card">
+            <h3>Built for Mobile Streamers &amp; Illustrators</h3>
+            <p>Preserves full iPad and vertical phone aspect ratios with zero black bars up to 3840p on USB 3.x (2560p cap on USB 2.0/Lightning). Use <code>F11</code> for a borderless gameplay monitor, <code>Tab</code> / <code>G</code> to spot USB cable jitter vs. mobile VFR, and <code>F12</code> for 1:1 PNG screenshots.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="verify">
+      <div class="container">
+        <div class="section-header">
+          <div class="section-kicker">Verify Integrity</div>
+          <h2>SmartScreen Notice &amp; Official SHA-256 Hashes (v3.2.0)</h2>
+        </div>
+        <div class="callout">
+          <h3>Transparent Windows SmartScreen Notice</h3>
+          <p>TJCap is a free community project without a paid OV/EV code-signing certificate yet. Verify the checksum below before clicking <strong>More info → Run anyway</strong>.</p>
+        </div>
+        <div class="code-bar">
+          <code>Get-FileHash .\TJCap-Setup-v3.2.0.exe -Algorithm SHA256</code>
+          <button type="button" class="btn btn-secondary btn-sm" data-copy-text="Get-FileHash .\TJCap-Setup-v3.2.0.exe -Algorithm SHA256" data-copied-label="Copied!">Copy</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>File</th><th>SHA-256</th></tr></thead>
+            <tbody>
+              <tr><td><code>TJCap-Setup-v3.2.0.exe</code></td><td class="mono">3fe48ce2dca238c1359107e9aaecef7316123e981b9f6c6fb95e0b20d6893e71</td></tr>
+              <tr><td><code>TJCap-Portable-v3.2.0.zip</code></td><td class="mono">6f6dd27cb884e11c789ccce81f778e93e8540d7f2f752fc8039a5f5ecf8c1cb1</td></tr>
+              <tr><td><code>TJCap-Companion-v1.0.0.apk</code></td><td class="mono">bc9049949a5c3432c8ea5f5dfda93049ddaa956e354cad5ed05e137f25c2c72d</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-alt">
+      <div class="container">
+        <div class="cta-box">
+          <h2>Save $120 on a Capture Card — Try TJCap Free</h2>
+          <p>Open source under Apache-2.0. No watermarks, no time limits, zero uploads.</p>
+          <div class="btn-row center">
+            <a class="btn btn-primary" href="https://github.com/joey971018yt/TJCap-Vcam/releases/latest">⬇ Download Free v3.2.0</a>
+            <a class="btn btn-star" href="https://github.com/joey971018yt/TJCap-Vcam" rel="noopener">★ Star on GitHub</a>
+            <a class="btn btn-secondary btn-sm" href="https://www.reddit.com/submit?url=https%3A%2F%2Fjoey971018yt.github.io%2FTJCap-Vcam%2Fscrcpy-for-ios-windows%2F&amp;title=TJCap%3A%20scrcpy%20for%20iOS%20on%20Windows%20(free%20wired%20USB%20capture%20card%20for%20OBS)" target="_blank" rel="noopener">Share on Reddit</a>
+            <a class="btn btn-secondary btn-sm" href="https://twitter.com/intent/tweet?text=TJCap%3A%20scrcpy%20for%20iOS%20on%20Windows%20%E2%80%94%20free%20Apache-2.0%20wired%20USB%20virtual%20capture%20card%20for%20OBS%20%26%20Discord!&amp;url=https%3A%2F%2Fjoey971018yt.github.io%2FTJCap-Vcam%2Fscrcpy-for-ios-windows%2F" target="_blank" rel="noopener">Share on X</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div><strong>TJCap</strong> by <a href="https://github.com/joey971018yt" rel="noopener">joey971018yt</a> · Apache-2.0 License. Third-party trademarks belong to their respective owners and are used solely for compatibility reference.</div>
+      <div class="footer-links">
+        <a href="../">Hub</a>
+        <a href="../iphone-obs-usb-capture-card/">繁體中文</a>
+        <a href="../ja/">日本語</a>
+        <a href="https://github.com/joey971018yt/TJCap-Vcam/issues" rel="noopener">GitHub Issues</a>
+      </div>
+    </div>
+  </footer>
+  <script src="../assets/site.js"></script>
+</body>
+</html>

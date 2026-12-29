@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://joey971018yt.github.io/TJCap-Vcam/sitemap.xml

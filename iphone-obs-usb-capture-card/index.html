@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>免買擷取卡！iPhone / iPad 與 Android 有線 USB 接電腦 OBS 實況免費教學｜TJCap</title>
+  <meta name="description" content="免花數千元買擷取卡！TJCap 是免費開源（Apache-2.0）的 Windows 10/11 有線 USB 虛擬擷取卡，一條傳輸線讓 iPhone、iPad 繪圖與 Android 120fps 手遊畫面＋48kHz 立體聲直入 OBS、Discord、Zoom，免 iTunes、無黑邊、零浮水印。" />
+  <meta name="keywords" content="免買擷取卡, iPhone 接電腦 OBS 實況 免費, Android 120fps 有線投屏, iPad 繪圖實況無黑邊, USB 虛擬擷取卡, TJCap, 免 iTunes iPhone 投屏 Windows" />
+  <meta name="theme-color" content="#0b0e14" />
+  <link rel="icon" type="image/png" href="../assets/app_icon.png" />
+  <link rel="canonical" href="https://joey971018yt.github.io/TJCap-Vcam/iphone-obs-usb-capture-card/" />
+  <link rel="alternate" hreflang="zh-Hant" href="https://joey971018yt.github.io/TJCap-Vcam/iphone-obs-usb-capture-card/" />
+  <link rel="alternate" hreflang="en" href="https://joey971018yt.github.io/TJCap-Vcam/scrcpy-for-ios-windows/" />
+  <link rel="alternate" hreflang="ja" href="https://joey971018yt.github.io/TJCap-Vcam/ja/" />
+  <link rel="alternate" hreflang="x-default" href="https://joey971018yt.github.io/TJCap-Vcam/" />
+
+  <meta property="og:type" content="article" />
+  <meta property="og:site_name" content="TJCap" />
+  <meta property="og:title" content="免買擷取卡！iPhone / iPad / Android 一條 USB 線直入 Windows OBS｜TJCap" />
+  <meta property="og:description" content="免費開源 Apache-2.0。免裝 iTunes、免越獄免 Root、最高 3840p / Android 120fps、遊戲開麥不斷音，100% 本機處理零上傳。" />
+  <meta property="og:url" content="https://joey971018yt.github.io/TJCap-Vcam/iphone-obs-usb-capture-card/" />
+  <meta property="og:image" content="https://joey971018yt.github.io/TJCap-Vcam/assets/social_preview_1280x640.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="免買擷取卡！iPhone / Android 有線 USB 虛擬擷取卡（TJCap 免費開源）" />
+  <meta name="twitter:description" content="一條傳輸線直入 OBS / Discord / Zoom，最高 3840p 原生比例無黑邊、Android 120fps，免 iTunes 零浮水印。" />
+  <meta name="twitter:image" content="https://joey971018yt.github.io/TJCap-Vcam/assets/social_preview_1280x640.png" />
+
+  <link rel="stylesheet" href="../assets/site.css" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "SoftwareApplication",
+        "name": "TJCap",
+        "operatingSystem": "Windows 10, Windows 11 (x64)",
+        "applicationCategory": "MultimediaApplication",
+        "softwareVersion": "3.2.0",
+        "license": "https://www.apache.org/licenses/LICENSE-2.0",
+        "url": "https://joey971018yt.github.io/TJCap-Vcam/iphone-obs-usb-capture-card/",
+        "downloadUrl": "https://github.com/joey971018yt/TJCap-Vcam/releases/latest",
+        "codeRepository": "https://github.com/joey971018yt/TJCap-Vcam",
+        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "TWD" }
+      },
+      {
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "用 iPhone 或 iPad 接 Windows 電腦實況一定要買 HDMI 擷取卡嗎？",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "不用。透過免費開源的 TJCap，只要一條支援資料傳輸的 Lightning 或 USB-C 線，就能在 OBS、Discord、Zoom 直接抓到 TJCap (Video) 與 TJCap (Audio) 48kHz 立體聲，免裝 iTunes、免越獄。"
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "iPad 繪圖實況會有左右黑邊嗎？",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "不會。TJCap 預設保留手機與平板原始長寬比例輸出，iPad 4:3 等原生比例皆無黑邊，並支援最高 3840p 解析度上限。"
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Android 玩手遊開麥克風語音時會切回手機喇叭嗎？",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "TJCap v3.1.1 起內建 AudioGuard 動態路由鎖定模組（Android 13+ 免 Root），遊戲開麥進入通話模式時仍會鎖定將聲音送到電腦／OBS，手機喇叭維持靜音不回音。"
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="../">
+        <img src="../assets/app_icon.png" alt="TJCap icon" width="30" height="30" />
+        <span>TJCap</span>
+        <span class="ver-pill">v3.2.0</span>
+      </a>
+      <nav class="nav-links">
+        <a href="../">首頁</a>
+        <a href="#obs-steps">OBS 步驟</a>
+        <a href="#usb-speed">線材速率</a>
+        <a href="#verify">SHA-256</a>
+        <a href="https://github.com/joey971018yt/TJCap-Vcam" rel="noopener">GitHub</a>
+      </nav>
+      <div class="lang-switcher">
+        <a class="active" href="./">繁中</a>
+        <a href="../scrcpy-for-ios-windows/">EN</a>
+        <a href="../ja/">日本語</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="container hero">
+      <div class="badge-row">
+        <span class="badge green">Apache-2.0 永久免費開源</span>
+        <span class="badge blue">台灣獨立開發者製作</span>
+        <span class="badge">免 iTunes · 免越獄 · 免 Root</span>
+      </div>
+      <h1>免買擷取卡！一條 USB 線讓 iPhone / iPad 繪圖與 Android 120fps 手遊直入 OBS</h1>
+      <p class="lead">無線投屏常常 Wi-Fi 抖動又音畫不同步，HDMI 擷取卡加轉接頭動輒兩三千到五千元以上。<strong>TJCap</strong> 把你手邊的 USB-C / Lightning 線變成 Windows 10/11 專用的有線虛擬擷取卡 — 最高 3840p 原生比例無黑邊、48kHz 立體聲直入 OBS、Discord 與 Zoom。</p>
+      <div class="btn-row center">
+        <a class="btn btn-primary" href="https://github.com/joey971018yt/TJCap-Vcam/releases/download/v3.2.0/TJCap-Setup-v3.2.0.exe">⬇ 下載安裝版 v3.2.0（6.8 MB）</a>
+        <a class="btn btn-secondary" href="https://github.com/joey971018yt/TJCap-Vcam/releases/download/v3.2.0/TJCap-Portable-v3.2.0.zip">📦 免安裝便攜版 ZIP</a>
+        <a class="btn btn-star" href="https://github.com/joey971018yt/TJCap-Vcam" rel="noopener">★ 到 GitHub 給顆 Star</a>
+      </div>
+      <div class="hero-media">
+        <img src="../assets/hero_banner.png" alt="TJCap 有線 USB 虛擬擷取卡畫面示意圖" width="1280" height="640" />
+      </div>
+    </section>
+
+    <section class="section section-alt" id="obs-steps">
+      <div class="container">
+        <div class="section-header">
+          <div class="section-kicker">OBS Setup</div>
+          <h2>繁中 3 步驟：iPhone / Android 接電腦 OBS 實況設定</h2>
+        </div>
+        <div class="steps">
+          <div class="step-card">
+            <div class="step-num">1</div>
+            <h3>安裝並選擇裝置模式</h3>
+            <p>下載執行 <code>TJCap-Setup-v3.2.0.exe</code>，自動註冊 <code>TJCap (Video)</code> 與 <code>TJCap (Audio)</code> 虛擬擷取卡。開啟程式後在頂部明確選擇 <strong>iOS (iPhone / iPad)</strong> 或 <strong>Android</strong>。</p>
+          </div>
+          <div class="step-card">
+            <div class="step-num">2</div>
+            <h3>接上 USB 資料傳輸線</h3>
+            <p><strong>iOS：</strong>插線並解鎖手機，首次點選「信任」並輸入密碼（免裝 iTunes）。<strong>Android：</strong>開啟「USB 偵錯」點「一律允許」即可，免裝手機 App、最高 120 FPS（亦可改用 Companion APK + AOA 免偵錯模式）。</p>
+          </div>
+          <div class="step-card">
+            <div class="step-num">3</div>
+            <h3>在 OBS / Discord 選擇 TJCap</h3>
+            <p>按下「開始擷取」，於 OBS 新增「視訊擷取裝置」→ 選 <code>TJCap (Video)</code>，勾選「使用自訂音訊裝置」→ 選 <code>TJCap (Audio)</code>。按 <code>F11</code> 可開無邊框全螢幕監看，按 <code>Tab</code> 查看即時影格時間折線圖。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="usb-speed">
+      <div class="container">
+        <div class="section-header">
+          <div class="section-kicker">USB Speed &amp; Resolution</div>
+          <h2>USB 線材速率與解析度上限防呆表</h2>
+          <p class="sec-desc">開始擷取前會自動偵測連接埠與線材速率並開放對應選項；建議將支援資料傳輸的 USB 3.x 線材直接插在主機板後方 USB 孔，避免使用純充電線或便宜 Hub。</p>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>偵測速率</th><th>最高可選上限</th><th>實務建議</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>USB 3.x（5 / 10 / 20 Gbps）</strong></td><td class="win"><code>3840p</code></td><td>完整支援旗艦手機與 iPad 原生解析度、無黑邊繪圖實況</td></tr>
+              <tr><td><strong>USB 2.0（480 Mbps）</strong></td><td><code>2560p (2K)</code></td><td>適用 Lightning 與一般 USB-C 2.0 線材；長時間直播建議選 <code>1920p</code></td></tr>
+              <tr><td><strong>USB 1.1（12 Mbps）</strong></td><td><code>1280p (720p)</code></td><td>低速集線器限流保護，請改插主機板原生 USB 孔</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-alt">
+      <div class="container">
+        <div class="section-header">
+          <div class="section-kicker">Highlights</div>
+          <h2>為什麼手遊實況主與繪師特別適合 TJCap？</h2>
+        </div>
+        <div class="grid-2">
+          <article class="card">
+            <h3>iPad 繪圖實況原生比例無黑邊</h3>
+            <p>傳統 HDMI 擷取卡多固定 16:9，iPad 4:3 畫面容易被加上左右黑邊或拉伸。TJCap 保留裝置原生比例並支援 <code>D3D11VA</code> 硬體解碼與 <code>F12</code> 原圖截圖。</p>
+          </article>
+          <article class="card">
+            <h3>Android 手遊開麥語音不斷音（AudioGuard）</h3>
+            <p>許多投屏方案在遊戲開麥語音時會切回手機喇叭。TJCap 內建 <code>AudioGuard</code>（Android 13+ 免 Root），開麥期間仍將遊戲與隊友語音鎖定送到電腦／OBS，手機不回音。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="verify">
+      <div class="container">
+        <div class="section-header">
+          <div class="section-kicker">Security</div>
+          <h2>Windows SmartScreen 提醒與官方 SHA-256 校驗碼</h2>
+        </div>
+        <div class="callout">
+          <h3>第一次執行跳出「未知的發行者」屬正常現象</h3>
+          <p>免費開源版本目前尚未購入商業程式碼簽章憑證，下載後建議先用下方 PowerShell 指令核對 SHA-256 與 GitHub Releases 完全一致後再執行。</p>
+        </div>
+        <div class="code-bar">
+          <code>Get-FileHash .\TJCap-Setup-v3.2.0.exe -Algorithm SHA256</code>
+          <button type="button" class="btn btn-secondary btn-sm" data-copy-text="Get-FileHash .\TJCap-Setup-v3.2.0.exe -Algorithm SHA256" data-copied-label="已複製！">複製指令</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>檔案名稱（v3.2.0）</th><th>官方 SHA-256</th></tr></thead>
+            <tbody>
+              <tr><td><code>TJCap-Setup-v3.2.0.exe</code></td><td class="mono">3fe48ce2dca238c1359107e9aaecef7316123e981b9f6c6fb95e0b20d6893e71</td></tr>
+              <tr><td><code>TJCap-Portable-v3.2.0.zip</code></td><td class="mono">6f6dd27cb884e11c789ccce81f778e93e8540d7f2f752fc8039a5f5ecf8c1cb1</td></tr>
+              <tr><td><code>TJCap-Companion-v1.0.0.apk</code></td><td class="mono">bc9049949a5c3432c8ea5f5dfda93049ddaa956e354cad5ed05e137f25c2c72d</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-alt">
+      <div class="container">
+        <div class="cta-box">
+          <h2>好用就幫我們點顆 Star 或分享給朋友！</h2>
+          <p>TJCap 完全免費開源（Apache-2.0），沒有浮水印、沒有時長限制、畫面聲音 100% 留在本機電腦。</p>
+          <div class="btn-row center">
+            <a class="btn btn-primary" href="https://github.com/joey971018yt/TJCap-Vcam/releases/latest">⬇ 立即免費下載 v3.2.0</a>
+            <a class="btn btn-star" href="https://github.com/joey971018yt/TJCap-Vcam" rel="noopener">★ GitHub 給 Star</a>
+            <a class="btn btn-secondary btn-sm" href="https://www.threads.net/intent/post?text=%E5%85%8D%E8%B2%B7%E6%93%B7%E5%8F%96%E5%8D%A1%EF%BC%81TJCap%20%E8%AE%93%20iPhone%2FiPad%2FAndroid%20%E4%B8%80%E6%A2%9D%20USB%20%E7%B7%9A%E7%9B%B4%E5%85%A5%20OBS%EF%BC%88Windows%20%E5%85%8D%E8%B2%BB%E9%96%8B%E6%BA%90%E3%80%81%E5%85%8D%20iTunes%EF%BC%89%20https%3A%2F%2Fjoey971018yt.github.io%2FTJCap-Vcam%2Fiphone-obs-usb-capture-card%2F" target="_blank" rel="noopener">分享到 Threads</a>
+            <button type="button" class="btn btn-secondary btn-sm" data-copy-text="__PAGE_URL__" data-copied-label="已複製連結！">複製連結</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div><strong>TJCap</strong> — 由 <a href="https://github.com/joey971018yt" rel="noopener">joey971018yt</a> 維護，採 Apache-2.0 授權。文中提及之 OBS、Discord、Zoom、iPhone、iPad、Android 等商標均歸原權利人所有，僅作相容性說明。</div>
+      <div class="footer-links">
+        <a href="../">首頁</a>
+        <a href="../scrcpy-for-ios-windows/">English</a>
+        <a href="../ja/">日本語</a>
+        <a href="https://github.com/joey971018yt/TJCap-Vcam/issues" rel="noopener">問題回報</a>
+      </div>
+    </div>
+  </footer>
+  <script src="../assets/site.js"></script>
+</body>
+</html>

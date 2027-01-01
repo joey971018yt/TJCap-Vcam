@@ -2,6 +2,20 @@
 
 ## 目前工作
 
+[TJCap v3.2.2](https://github.com/joey971018yt/TJCap-Vcam/releases/tag/v3.2.2) 已整合正式簽章的 Companion v1.0.1。手機舊版和測試版需先解除安裝一次，ADB 與 iOS 不需 APK。此次 [標籤建置](https://github.com/joey971018yt/TJCap-Vcam/actions/runs/53145229114) 的來源為 `a07f424`，後續 main 同步 dist-win64、正式 APK 和接力文件。請從最新 main 繼續。
+
+- Java AOA 測試、Rust 22 個測試、Clippy、Windows 整合 19 組及 Release 建置通過。已比對安裝程式壓縮資料、免安裝版與獨立 APK 的內容，確認正式憑證指紋與 versionCode 101。
+- 仍需 Windows 安裝與解除安裝、實際手機授權、OBS、Discord、藍牙及長時間直播驗收。請見文件末段。
+- v3.2.2 下載檔 SHA-256 如下。
+
+```
+ff4dd0a679c690d30d76ba3cee32254c792e609521c96ddfecdd9739dfabbccb  TJCap-Setup-v3.2.2.exe
+7e6e512d301de36ca6bdc9babebf02a00f8ddfdb870336161fce21203516defd  TJCap-Portable-v3.2.2.zip
+b18c7d38585739c44a2a11590b050d4dcbc859614b9254b628a64b46c4ca920c  TJCap-Companion-v1.0.1.apk
+```
+
+## 先前版本紀錄
+
 [v3.2.1 正式版](https://github.com/joey971018yt/TJCap-Vcam/releases/tag/v3.2.1) 納入 `fix/capture-conflicts` 的修復。Windows 成品由 [GitHub Actions](https://github.com/joey971018yt/TJCap-Vcam/actions/runs/53106160849) 以 `b407a0e94e9f6ef3d10dcea2971c84e41eebba7d` 建置，後續提交只同步預編譯檔和接力文件。請從最新 main 繼續。下方 #82 的資訊屬於先前的 3.2.0 測試版，不能用來核對新版。
 
 本版 Windows x64 MSVC、22 個 Rust 測試、Clippy、19 組整合測試與 Inno Setup 完成。已核對壓縮檔與可攜版程式資源版本，未在真實 Windows 桌面及手機上驗收。發行檔 SHA-256 如下。
@@ -64,7 +78,7 @@ java -cp "$D" com.tjcap.android.companion.AoaPolicyTest
 ## 打包與簽章
 
 - `scripts/build_android_audio_guard.sh` 需要 JDK、ANDROID_JAR 和 D8_BIN。Windows 打包流程會從 runtime 複製 JAR，修改 Guard 後務必重建。
-- `dist-win64/` 將於下次發佈時同步最新 Windows 成品。以後更新時請一起更新主機、GUI 和 DirectShow DLL。
+- `dist-win64/` 已同步 v3.2.2 Windows 成品。以後更新時請一起更新主機、GUI 和 DirectShow DLL。
 - **Android Companion APK 永久正式簽章與自動化流程（已全面套用）**：
   - 已建立永久使用的 4096-bit RSA 正式簽章金鑰（alias：`tjcap_companion`，效期 10,000 天至 2054-05-19），公開憑證 SHA-256 指紋：`FD:CE:28:94:69:BF:01:2D:86:92:F7:68:49:35:35:F4:59:23:4D:10:11:ED:6C:1A:EC:31:4F:0D:CB:C0:5C:46`。
   - 私鑰與密碼已安全儲存於 GitHub Actions Repository Secrets（`TJCAP_ANDROID_KEYSTORE_BASE64`、`TJCAP_ANDROID_KEYSTORE_PASSWORD`、`TJCAP_ANDROID_KEY_ALIAS`、`TJCAP_ANDROID_KEY_PASSWORD`），且 `.gitignore` 已禁止提交任何 `*.jks` / `*.keystore` / `*.p12` / `*.pk8`。

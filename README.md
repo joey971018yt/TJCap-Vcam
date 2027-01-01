@@ -24,7 +24,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/joey971018yt/TJCap-Vcam/releases/latest"><b>⬇ 免費下載 v3.2.0</b></a>
+  <a href="https://github.com/joey971018yt/TJCap-Vcam/releases/latest"><b>⬇ 免費下載 v3.2.1</b></a>
   &nbsp;·&nbsp;
   <a href="https://github.com/joey971018yt/TJCap-Vcam"><b>⭐ Star on GitHub</b></a>
   &nbsp;·&nbsp;
@@ -43,7 +43,7 @@
 
 許多想在 Windows 實況手遊或 iPad 繪圖的創作者，不是被迫花 NT$1,500–5,000+ 購買 HDMI 擷取卡與轉接頭，就是忍受無線投屏的 Wi-Fi 抖動與浮水印。`scrcpy` 在 Android 上非常好用，但不支援 iPhone / iPad，且需額外用視窗擷取。**TJCap** 在單一免費開源程式中同時解決這兩個痛點：
 
-| 項目 | TJCap (v3.2.0) | HDMI 擷取卡 + 轉接頭 | 無線投屏軟體 | scrcpy |
+| 項目 | TJCap (v3.2.1) | HDMI 擷取卡 + 轉接頭 | 無線投屏軟體 | scrcpy |
 | :--- | :--- | :--- | :--- | :--- |
 | 成本 / 授權 | **免費開源 (Apache-2.0)** | 約 NT$1,500–5,000+ | 多數需付費或有浮水印 | 免費開源 (Apache-2.0) |
 | iOS (iPhone / iPad) | **支援（免裝 iTunes）** | 支援（須另購轉接頭） | 依軟體而異 | 不支援（僅 Android） |
@@ -71,25 +71,21 @@
 
 可於 [GitHub Releases](https://github.com/joey971018yt/TJCap-Vcam/releases/latest) 取得 Windows x64 安裝版或便攜版（舊版 `TJCap for iOS` 使用者亦可透過程式內更新升級）：
 
-1. **安裝版（建議）**：[`TJCap-Setup-v3.2.0.exe`](https://github.com/joey971018yt/TJCap-Vcam/releases/download/v3.2.0/TJCap-Setup-v3.2.0.exe)（6.8 MB）  
+1. **安裝版（建議）**：[`TJCap-Setup-v3.2.1.exe`](https://github.com/joey971018yt/TJCap-Vcam/releases/download/v3.2.1/TJCap-Setup-v3.2.1.exe)  
    自動註冊 `TJCap (Video)` / `TJCap (Audio)` DirectShow 虛擬擷取卡、安裝 WHQL 簽章 `libusb0` 服務並清理舊版捷徑。
-2. **免安裝便攜版**：[`TJCap-Portable-v3.2.0.zip`](https://github.com/joey971018yt/TJCap-Vcam/releases/download/v3.2.0/TJCap-Portable-v3.2.0.zip)（7.3 MB）  
+2. **免安裝便攜版**：[`TJCap-Portable-v3.2.1.zip`](https://github.com/joey971018yt/TJCap-Vcam/releases/download/v3.2.1/TJCap-Portable-v3.2.1.zip)  
    完整解壓縮後執行 `TJCap.exe`。
-3. **Android 免偵錯備援 APK**：[`TJCap-Companion-v1.0.0.apk`](https://github.com/joey971018yt/TJCap-Vcam/releases/download/v3.2.0/TJCap-Companion-v1.0.0.apk)（129 KB）
+3. **Android 免偵錯備援 APK**：[`TJCap-Companion-v1.0.0.apk`](https://github.com/joey971018yt/TJCap-Vcam/releases/download/v3.2.1/TJCap-Companion-v1.0.0.apk)（129 KB）
 
 ### Windows SmartScreen 提醒與 SHA-256 校驗碼
 
 免費開源版本目前尚未購置商業 OV/EV 程式碼簽章憑證，首次執行跳出 Windows SmartScreen 警示屬正常現象。請先於 PowerShell 執行以下指令核對雜湊碼，確認完全一致後再點「其他資訊 → 仍要執行」：
 
 ```powershell
-Get-FileHash .\TJCap-Setup-v3.2.0.exe -Algorithm SHA256
+Get-FileHash .\TJCap-Setup-v3.2.1.exe -Algorithm SHA256
 ```
 
-| v3.2.0 發布檔案 | 官方 SHA-256 |
-| :--- | :--- |
-| `TJCap-Setup-v3.2.0.exe` | `3fe48ce2dca238c1359107e9aaecef7316123e981b9f6c6fb95e0b20d6893e71` |
-| `TJCap-Portable-v3.2.0.zip` | `6f6dd27cb884e11c789ccce81f778e93e8540d7f2f752fc8039a5f5ecf8c1cb1` |
-| `TJCap-Companion-v1.0.0.apk` | `bc9049949a5c3432c8ea5f5dfda93049ddaa956e354cad5ed05e137f25c2c72d` |
+[請對照 GitHub 發行頁面各檔案的 SHA-256。](https://github.com/joey971018yt/TJCap-Vcam/releases/tag/v3.2.1)
 
 ### 快速開始
 

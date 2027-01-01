@@ -4,6 +4,14 @@
 
 ---
 
+## [v3.2.1] - 2027-01-01
+
+- Windows 先鎖定擷取程序再初始化共享記憶體，避免第二個程序中斷現有串流。共享權限限於目前使用者及 SYSTEM。
+- Android ADB 預設保留通訊路由，新增只調整媒體的遊戲模式。AudioGuard 不再自動解除靜音。
+- USB AOA 檢查啟動封包與手機回覆。iOS 和 Android 保留音訊時間戳記，對小幅音畫偏移做漸進校正。
+- Windows 套件保留原簽章 Companion v1.0.0。選用的 Companion 修復測試版另行提供，改善錄音授權、重連和音訊恢復。測試版簽章不同，不能覆蓋正式版，請使用測試裝置。
+- 尚未完成手機實機、OBS、Discord 與藍牙路由的長時間驗證。
+
 ## [v3.2.0] - 2026-12-25
 
 ### Refactored (Memory-Safe Rust Core `tjcap_core`)

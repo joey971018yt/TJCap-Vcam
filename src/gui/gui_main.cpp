@@ -6517,13 +6517,7 @@ private:
 
     void OpenCompanionApkFolder() {
         std::filesystem::path apk_path = base_dir_ / L"companion" / L"TJCap-Companion-v1.0.0.apk";
-        const auto test_apk = base_dir_ / L"companion" / L"TJCap-Companion-test.apk";
         std::error_code ec;
-        if (std::filesystem::exists(test_apk, ec)) {
-            apk_path = test_apk;
-            AppendLogLine(T(L"[Companion APK] 測試版使用獨立簽章，請使用測試裝置。",
-                            L"[Companion APK] Separate test signature. Use a test device."));
-        }
         if (std::filesystem::exists(apk_path, ec)) {
             std::wstring param = L"/select,\"" + apk_path.wstring() + L"\"";
             ShellExecuteW(hwnd_, L"open", L"explorer.exe", param.c_str(), nullptr, SW_SHOWNORMAL);

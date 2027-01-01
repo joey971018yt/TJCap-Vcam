@@ -2,9 +2,16 @@
 
 ## 目前工作
 
-從 `main` 的 `ed8f38ca7806a424ccec7a2693d8392814ae430e` 建立 `fix/capture-conflicts`。使用者要修復音訊、視訊、權限及重連衝突，並讓下一位 agent 知道進度。這次改動涵蓋原始碼、AudioGuard 執行檔和測試版 Companion APK，尚未合併或發行。
+[v3.2.1 正式版](https://github.com/joey971018yt/TJCap-Vcam/releases/tag/v3.2.1) 納入 `fix/capture-conflicts` 的修復。Windows 成品由 [GitHub Actions](https://github.com/joey971018yt/TJCap-Vcam/actions/runs/53106160849) 以 `b407a0e94e9f6ef3d10dcea2971c84e41eebba7d` 建置，後續提交只同步預編譯檔和接力文件。請從最新 main 繼續。下方 #82 的資訊屬於先前的 3.2.0 測試版，不能用來核對新版。
 
-先執行 `git status -sb` 和 `git diff --stat ed8f38c...HEAD`。若目前在 main，先查遠端修復分支，避免重做或覆蓋其他變更。以下列出本次決策和可驗證的行為。
+本版 Windows x64 MSVC、22 個 Rust 測試、Clippy、19 組整合測試與 Inno Setup 完成。已核對壓縮檔與可攜版程式資源版本，未在真實 Windows 桌面及手機上驗收。發行檔 SHA-256 如下。
+
+```
+c50f02e6f0007d5865b7d45644738ef75a152c2e6e03fc7a69978947e839a6de  TJCap-Companion-test.apk
+bc9049949a5c3432c8ea5f5dfda93049ddaa956e354cad5ed05e137f25c2c72d  TJCap-Companion-v1.0.0.apk
+6dca1c55c025697a6568a254032c719282c3d11b28f9f963c006ca81a6388e7f  TJCap-Portable-v3.2.1.zip
+b32c30051ca62848458e6ad14d602d27d7cccf2ad2adc8015264598ca84c83fc  TJCap-Setup-v3.2.1.exe
+```
 
 | 位置 | 改動與理由 |
 |---|---|
@@ -34,7 +41,7 @@ javac -d "$D" companion-apk/app/src/main/java/com/tjcap/android/companion/AoaPro
 java -cp "$D" com.tjcap.android.companion.AoaPolicyTest
 ```
 
-### Windows 測試版與驗證結果
+### 歷史紀錄：Windows 3.2.0 測試版與驗證結果
 
 [GitHub Actions 第 82 次建置](https://github.com/joey971018yt/TJCap-Vcam/actions/runs/53104605611) 成功，建置來源是 `5231f7f934e96ffbd893158e7c03dc9b1815b7a1`。Windows x64 MSVC Release 已完成連結，Windows 上的 Rust 22 個測試、Clippy 及 C++/Rust 整合 19 組測試都通過。MSVC C4244 警告來自測試資料填值（test_protocol_and_pipeline.cpp 第 2439 行，200U 和 90U 可容納於 uint8_t），未影響測試結果。Inno Setup 及免安裝版皆已產生，未發布正式版。後續僅新增驗證紀錄和獨立模擬測試。
 
@@ -57,9 +64,9 @@ java -cp "$D" com.tjcap.android.companion.AoaPolicyTest
 ## 打包與簽章
 
 - `scripts/build_android_audio_guard.sh` 需要 JDK、ANDROID_JAR 和 D8_BIN。Windows 打包流程會從 runtime 複製 JAR，修改 Guard 後務必重建。
-- `dist-win64/` 仍是舊版預編譯檔。要測試新行為，請從此分支建置主機、GUI 和 DirectShow DLL，三者一起更新。
-- `companion/TJCap-Companion-v1.0.0.apk` 保留原版。同目錄下的 `TJCap-Companion-test.apk` 使用獨立測試簽章，不能直接覆蓋不同簽章的已安裝版本。建議用測試機。原 `companion-apk/build_apk.sh` 每次產生新金鑰並覆寫成品，正式更新前應接入原發行簽章、遞增版本並更新打包路徑。不得提交私鑰。
-- Windows 工作流程直接複製 companion 目錄，未自動建置手機端。分支套件內含原版及測試版，GUI 會優先顯示測試版並提示簽章差異。正式發布前移除測試版，替換為正式簽章的更新版。成功的 push 會觸發公開發行版的 Discord 去重檢查，只有 tag 建置才會發布 GitHub Release。
+- `dist-win64/` 已同步本次 Windows 成品。以後更新時請一起更新主機、GUI 和 DirectShow DLL。
+- `companion/TJCap-Companion-v1.0.0.apk` 保留原版。另附的 `testing/TJCap-Companion-test.apk` 使用獨立測試簽章，不能直接覆蓋不同簽章的已安裝版本。建議用測試機。原 `companion-apk/build_apk.sh` 每次產生新金鑰並覆寫成品，正式更新前應接入原發行簽章、遞增版本並更新打包路徑。不得提交私鑰。
+- Windows 工作流程直接複製 companion 目錄，未自動建置手機端。v3.2.1 的 Windows 套件只含原簽章 APK。手機端新授權與重連修復僅在獨立測試 APK 中。成功的 push 會觸發公開發行版的 Discord 去重檢查，只有 tag 建置才會發布 GitHub Release。
 
 ## 下一位 agent 的驗收順序
 

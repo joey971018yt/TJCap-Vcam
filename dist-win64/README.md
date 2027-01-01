@@ -5,7 +5,7 @@
 <h1 align="center">TJCap</h1>
 
 <p align="center">
-  <b>繁體中文</b> ｜ <a href="README_EN.md">English</a>
+  <b>繁體中文</b> ｜ <a href="README_EN.md">English</a> ｜ <a href="README_JA.md">日本語</a> ｜ <a href="https://joey971018yt.github.io/TJCap-Vcam/">Official Website</a>
 </p>
 
 <p align="center">
@@ -13,14 +13,44 @@
   <a href="https://github.com/joey971018yt/TJCap-Vcam/releases"><img src="https://img.shields.io/github/downloads/joey971018yt/TJCap-Vcam/total?color=10b981&label=Downloads&logo=windows" alt="Downloads" /></a>
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20(x64)-0078D4?logo=windows" alt="Windows 10/11 x64" />
   <img src="https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus" alt="C++20" />
+  <img src="https://img.shields.io/badge/Rust-Core%20(0%20deps)-DEA584?logo=rust" alt="Rust Core (0 external deps)" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache-2.0" /></a>
 </p>
 
 <p align="center">
-  Windows 10 / 11 專用的 iOS 與 Android 有線 USB 虛擬擷取卡。<br/>
-  透過一般 USB-C 或 Lightning 傳輸線輸出最高 3840p、60/120fps 畫面與 48kHz 立體聲音訊，直入 OBS、Discord 與 Zoom。<br/>
-  <sub>免實體擷取卡 · 單一程式支援 iPhone / iPad 與 Android · 免預裝 iTunes · 免越獄 / 免 Root（原 TJCap for iOS & TJCap for Android 合併版）</sub>
+  Windows 10 / 11 專用的 iOS 與 Android 有線 USB 虛擬擷取卡（可作為 iOS 版 <code>scrcpy</code> + Android 高幀率 OBS 替代方案）。<br/>
+  透過一般 USB-C 或 Lightning 傳輸線輸出最高 3840p、60/120fps 原生比例畫面與 48kHz 立體聲音訊，直入 OBS、Discord 與 Zoom。<br/>
+  <sub>免買實體擷取卡 · 單一程式支援 iPhone / iPad 與 Android · 免預裝 iTunes · 免越獄 / 免 Root · 100% 本機處理（原 TJCap for iOS & TJCap for Android 合併版）</sub>
 </p>
+
+<p align="center">
+  <a href="https://github.com/joey971018yt/TJCap-Vcam/releases/latest"><b>⬇ 免費下載 v3.2.1</b></a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/joey971018yt/TJCap-Vcam"><b>⭐ Star on GitHub</b></a>
+  &nbsp;·&nbsp;
+  <a href="https://joey971018yt.github.io/TJCap-Vcam/iphone-obs-usb-capture-card/">🌐 繁中實戰指南</a>
+  &nbsp;·&nbsp;
+  <a href="https://twitter.com/intent/tweet?text=TJCap%20%E2%80%94%20%E5%85%8D%E8%B2%B7%E6%93%B7%E5%8F%96%E5%8D%A1%EF%BC%81iPhone%2FiPad%2FAndroid%20%E4%B8%80%E6%A2%9D%20USB%20%E7%B7%9A%E7%9B%B4%E5%85%A5%20Windows%20OBS%EF%BC%88%E5%85%8D%E8%B2%BB%E9%96%8B%E6%BA%90%E3%80%81%E5%85%8D%20iTunes%EF%BC%89&url=https%3A%2F%2Fjoey971018yt.github.io%2FTJCap-Vcam%2F">📣 分享到 X</a>
+  &nbsp;·&nbsp;
+  <a href="https://www.reddit.com/submit?url=https%3A%2F%2Fjoey971018yt.github.io%2FTJCap-Vcam%2F&title=TJCap%3A%20Free%20open-source%20wired%20USB%20virtual%20capture%20card%20for%20iOS%20%26%20Android%20on%20Windows">Reddit</a>
+</p>
+
+---
+
+開發接手請先閱讀 [HANDOFF.md](HANDOFF.md)，內含擷取修復、打包差異及實機驗收清單。
+
+## 為什麼選擇 TJCap？（免買硬體擷取卡 / iOS 版 scrcpy）
+
+許多想在 Windows 實況手遊或 iPad 繪圖的創作者，不是被迫花 NT$1,500–5,000+ 購買 HDMI 擷取卡與轉接頭，就是忍受無線投屏的 Wi-Fi 抖動與浮水印。`scrcpy` 在 Android 上非常好用，但不支援 iPhone / iPad，且需額外用視窗擷取。**TJCap** 在單一免費開源程式中同時解決這兩個痛點：
+
+| 項目 | TJCap (v3.2.1) | HDMI 擷取卡 + 轉接頭 | 無線投屏軟體 | scrcpy |
+| :--- | :--- | :--- | :--- | :--- |
+| 成本 / 授權 | **免費開源 (Apache-2.0)** | 約 NT$1,500–5,000+ | 多數需付費或有浮水印 | 免費開源 (Apache-2.0) |
+| iOS (iPhone / iPad) | **支援（免裝 iTunes）** | 支援（須另購轉接頭） | 依軟體而異 | 不支援（僅 Android） |
+| Android | **支援（最高 120fps + AudioGuard）** | 須支援 DP Alt Mode | 支援（易受 Wi-Fi 影響） | 支援 |
+| OBS 原生虛擬裝置 | **DirectShow 視訊 + 48kHz 音訊** | UVC / HDMI 視訊 + 音訊 | 多僅能視窗擷取 | 需視窗擷取 |
+| 畫面比例與上限 | **最高 3840p 原生比例（無黑邊）** | 多數固定 16:9（平板常有黑邊） | 多數鎖定 1080p | 原生比例 |
+| 傳輸與隱私 | **USB 有線 · 100% 本機零上傳** | HDMI 有線 · 本機 | Wi-Fi · 音畫易不同步 | USB / TCP · 本機 |
 
 ---
 
@@ -29,16 +59,9 @@
 - **雙平台整合、共用擷取卡**：合併 iOS 與 Android 擷取核心，統一註冊 `TJCap (Video)` 與 `TJCap (Audio)` DirectShow 虛擬擷取卡（沿用原 COM `CLSID`，舊版 OBS 場景可直接延續使用）。
 - **背景偵測、手動選擇模式**：背景自動偵測已連接的 iOS / Android USB 裝置並顯示狀態提示，但不會自動誤切模式，由使用者在介面明確點選 `iOS (iPhone / iPad)` 或 `Android`。
 - **iOS 有線直連（免裝 iTunes）**：實作 Apple QuickTime / Valeria (`SubClass 0x2A`) 媒體協定，內建 `usbmux` + `lockdownd` 免 iTunes 信任配對引擎（Windows 原生 `BCrypt` 憑證），若已安裝 iTunes / Apple 裝置則自動共存。
-- **Android 零驅動過濾直連**：內建 ADB + `tjcap-server.jar`（免裝手機端 App，最高 120 FPS，預設手機自動靜音、僅電腦與 OBS 發聲）；另附 `TJCap Companion APK` + USB AOA 免開 USB 偵錯備援模式。
-- **原生比例輸出與硬體解碼**：保留手機 / 平板原始比例（無黑邊），並提供固定 16:9 畫布；預設以 `D3D11VA` GPU 硬體解碼，顯卡驅動重置（TDR）時自動切換 CPU 軟解。
+- **Android 零驅動過濾直連 + `AudioGuard`**：內建 ADB + `tjcap-server.jar`（`scrcpy-server v5.0.1`，免裝手機端 App，最高 120 FPS）；Android 13+ 支援 `AudioGuard` 動態路由鎖定，手遊開麥語音時仍維持聲音送往電腦／OBS、手機喇叭不回音。另附 `TJCap Companion APK` + USB AOA 免開 USB 偵錯備援模式。
+- **原生比例輸出與記憶體安全 Rust 核心**：保留手機 / 平板原始比例（無黑邊），並提供固定 16:9 畫布；預設以 `D3D11VA` GPU 硬體解碼（TDR 時自動切換 CPU 軟解），關鍵協定解析、SSE2 BT.709 色彩轉換與共享環形緩衝已移轉至零外部依賴 `rust/tjcap_core`。
 - **電腦音訊監聽與獨立監視器**：預設跟隨 Windows 預設播放裝置並支援耳機 / 藍牙熱切換重連；內建獨立無邊框全螢幕視窗（`F11`）、RivaTuner 風格即時影格時間折線圖 HUD（`Tab` 切換、`G` 精簡模式，一眼分辨手機端 VFR / USB 線材抖動 / PC 解碼負載）與原圖 PNG 截圖（`F12`，同步寫入剪貼簿）。
-
-| 項目 | TJCap (iOS + Android) | 無線投屏軟體 | HDMI 擷取卡 + 轉接頭 |
-| :--- | :--- | :--- | :--- |
-| 成本 | 免費開源 (Apache-2.0) | 多數需付費或有浮水印 | 約 NT$1,500–5,000+ |
-| 支援裝置 | iPhone / iPad + Android 手機 / 平板 | 依軟體而異 | 須分別購置轉接頭 |
-| 傳輸與延遲 | USB 有線 60fps（Android 最高 120fps） | 受 Wi-Fi 訊號影響 | 低延遲，但須外接轉接頭與線材 |
-| 畫面比例 | 最高 3840p 原生比例 | 多數鎖定 1080p | 多數固定 16:9（平板常有黑邊） |
 
 ---
 
@@ -46,12 +69,23 @@
 
 ### 下載
 
-可於 [Releases](https://github.com/joey971018yt/TJCap-Vcam/releases) 取得 Windows x64 安裝版或便攜版（舊版 `TJCap for iOS` 使用者亦可透過程式內更新升級）：
+可於 [GitHub Releases](https://github.com/joey971018yt/TJCap-Vcam/releases/latest) 取得 Windows x64 安裝版或便攜版（舊版 `TJCap for iOS` 使用者亦可透過程式內更新升級）：
 
-1. **安裝版（建議）**：`TJCap-Setup-v3.1.1.exe`  
+1. **安裝版（建議）**：[`TJCap-Setup-v3.2.1.exe`](https://github.com/joey971018yt/TJCap-Vcam/releases/download/v3.2.1/TJCap-Setup-v3.2.1.exe)  
    自動註冊 `TJCap (Video)` / `TJCap (Audio)` DirectShow 虛擬擷取卡、安裝 WHQL 簽章 `libusb0` 服務並清理舊版捷徑。
-2. **免安裝便攜版**：`TJCap-Portable-v3.1.1.zip`  
+2. **免安裝便攜版**：[`TJCap-Portable-v3.2.1.zip`](https://github.com/joey971018yt/TJCap-Vcam/releases/download/v3.2.1/TJCap-Portable-v3.2.1.zip)  
    完整解壓縮後執行 `TJCap.exe`。
+3. **Android 免偵錯備援 APK**：[`TJCap-Companion-v1.0.0.apk`](https://github.com/joey971018yt/TJCap-Vcam/releases/download/v3.2.1/TJCap-Companion-v1.0.0.apk)（129 KB）
+
+### Windows SmartScreen 提醒與 SHA-256 校驗碼
+
+免費開源版本目前尚未購置商業 OV/EV 程式碼簽章憑證，首次執行跳出 Windows SmartScreen 警示屬正常現象。請先於 PowerShell 執行以下指令核對雜湊碼，確認完全一致後再點「其他資訊 → 仍要執行」：
+
+```powershell
+Get-FileHash .\TJCap-Setup-v3.2.1.exe -Algorithm SHA256
+```
+
+[請對照 GitHub 發行頁面各檔案的 SHA-256。](https://github.com/joey971018yt/TJCap-Vcam/releases/tag/v3.2.1)
 
 ### 快速開始
 
@@ -93,3 +127,12 @@ cmake --build build-msvc --config Release --parallel
 
 - 歷次版本改動請見 [CHANGELOG.md](CHANGELOG.md)。
 - 原始碼以 [Apache License 2.0](LICENSE) 授權發布；隨附之第三方開源元件說明請見 [NOTICE](NOTICE) 與 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+---
+
+<p align="center">
+  如果 TJCap 幫你省下了一張擷取卡，歡迎點一顆 <b>⭐ Star</b> 或分享給也在實況手遊、iPad 繪圖的朋友！<br/>
+  <a href="https://github.com/joey971018yt/TJCap-Vcam">GitHub Repo</a> ·
+  <a href="https://joey971018yt.github.io/TJCap-Vcam/">Official Website</a> ·
+  <a href="https://github.com/joey971018yt/TJCap-Vcam/issues">Report an Issue</a>
+</p>

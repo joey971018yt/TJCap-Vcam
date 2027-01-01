@@ -6,6 +6,12 @@ release-msvc-win64/
 rust/*/target/
 rust/*/Cargo.lock
 
+# Signing secrets (NEVER commit private keys or keystores)
+*.jks
+*.keystore
+*.p12
+*.pk8
+
 # IDE & OS metadata
 .vs/
 .vscode/

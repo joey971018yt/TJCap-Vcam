@@ -2436,8 +2436,8 @@ bool TestBatch2PerformanceOptimizations() {
     {
         const uint32_t kSW = 64, kSH = 36;
         std::vector<uint8_t> src(static_cast<size_t>(kSW) * kSH * 3U / 2U);
-        std::fill(src.begin(), src.begin() + static_cast<size_t>(kSW) * kSH, 200U);
-        std::fill(src.begin() + static_cast<size_t>(kSW) * kSH, src.end(), 90U);
+        std::fill(src.begin(), src.begin() + static_cast<size_t>(kSW) * kSH, static_cast<uint8_t>(200U));
+        std::fill(src.begin() + static_cast<size_t>(kSW) * kSH, src.end(), static_cast<uint8_t>(90U));
 
         std::vector<uint8_t> dst_full(128U * 72U * 3U / 2U, 0x55U);
         ResizeNV12Fast(src.data(), kSW, kSH, dst_full.data(), 128U, 72U);

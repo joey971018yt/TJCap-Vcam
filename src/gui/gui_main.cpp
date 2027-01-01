@@ -721,12 +721,45 @@ void UnblockDownloadedFiles(const std::filesystem::path& base_dir) {
         L"runtime\\AdbWinApi.dll",
         L"runtime\\AdbWinUsbApi.dll",
         L"runtime\\tjcap-server.jar",
-        L"companion\\TJCap-Companion-v1.0.0.apk",
+        L"runtime\\tjcap-audio-guard.jar",
     };
     for (const wchar_t* rel : rel_files) {
         std::wstring ads = (base_dir / rel).wstring() + L":Zone.Identifier";
         DeleteFileW(ads.c_str());
     }
+    std::error_code ec;
+    const std::filesystem::path comp_dir = base_dir / L"companion";
+    if (std::filesystem::is_directory(comp_dir, ec)) {
+        for (const auto& entry : std::filesystem::directory_iterator(comp_dir, ec)) {
+            if (entry.is_regular_file(ec) && entry.path().extension() == L".apk") {
+                std::wstring ads = entry.path().wstring() + L":Zone.Identifier";
+                DeleteFileW(ads.c_str());
+            }
+        }
+    }
+}
+
+std::filesystem::path ResolveCompanionApkPath(const std::filesystem::path& base_dir) {
+    std::error_code ec;
+    const std::filesystem::path comp_dir = base_dir / L"companion";
+    const std::filesystem::path preferred = comp_dir / IOS_VCAM_COMPANION_APK_NAME_W;
+    if (std::filesystem::exists(preferred, ec)) {
+        return preferred;
+    }
+    if (!std::filesystem::is_directory(comp_dir, ec)) {
+        return {};
+    }
+    std::filesystem::path best;
+    for (const auto& entry : std::filesystem::directory_iterator(comp_dir, ec)) {
+        if (!entry.is_regular_file(ec)) continue;
+        const std::wstring fname = entry.path().filename().wstring();
+        if (fname.rfind(L"TJCap-Companion-v", 0) == 0 && entry.path().extension() == L".apk") {
+            if (best.empty() || fname > best.filename().wstring()) {
+                best = entry.path();
+            }
+        }
+    }
+    return best;
 }
 
 std::vector<std::wstring> ParseMultiSz(const BYTE* raw, DWORD byte_len) {
@@ -785,7 +818,7 @@ SystemHealth ProbeSystemHealth(
                        std::filesystem::exists(adb_exe.parent_path() / L"AdbWinUsbApi.dll", ec);
     h.server_jar_ok = std::filesystem::exists(server_jar, ec);
     h.audio_guard_jar_ok = std::filesystem::exists(server_jar.parent_path() / L"tjcap-audio-guard.jar", ec);
-    h.companion_apk_ok = std::filesystem::exists(base_dir / L"companion\\TJCap-Companion-v1.0.0.apk", ec);
+    h.companion_apk_ok = !ResolveCompanionApkPath(base_dir).empty();
 
     wchar_t sys_dir[MAX_PATH] = {0};
     if (GetSystemDirectoryW(sys_dir, MAX_PATH) > 0) {
@@ -6516,9 +6549,9 @@ private:
     }
 
     void OpenCompanionApkFolder() {
-        std::filesystem::path apk_path = base_dir_ / L"companion" / L"TJCap-Companion-v1.0.0.apk";
+        std::filesystem::path apk_path = ResolveCompanionApkPath(base_dir_);
         std::error_code ec;
-        if (std::filesystem::exists(apk_path, ec)) {
+        if (!apk_path.empty() && std::filesystem::exists(apk_path, ec)) {
             std::wstring param = L"/select,\"" + apk_path.wstring() + L"\"";
             ShellExecuteW(hwnd_, L"open", L"explorer.exe", param.c_str(), nullptr, SW_SHOWNORMAL);
             AppendLogLine(
@@ -6528,9 +6561,9 @@ private:
         }
         MessageBoxW(
             hwnd_,
-            T(L"找不到 companion\\TJCap-Companion-v1.0.0.apk。\r\n\r\n"
+            T(L"找不到 companion\\" IOS_VCAM_COMPANION_APK_NAME_W L"。\r\n\r\n"
               L"預設 ADB 直連模式不需要安裝手機端 App；如需免 USB 偵錯備援，請從 GitHub Releases 下載 Companion APK。",
-              L"companion\\TJCap-Companion-v1.0.0.apk was not found.\r\n\r\n"
+              L"companion\\" IOS_VCAM_COMPANION_APK_NAME_W L" was not found.\r\n\r\n"
               L"The default ADB mode needs no phone app. For no-USB-debugging fallback, download the Companion APK from GitHub Releases."),
             T(L"TJCap Companion APK", L"TJCap Companion APK"),
             MB_ICONINFORMATION | MB_OK);

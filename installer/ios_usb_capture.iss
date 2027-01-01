@@ -39,6 +39,8 @@ Type: filesandordirs; Name: "{autoprograms}\TJCap for iOS"
 Type: filesandordirs; Name: "{userprograms}\TJCap for iOS"
 Type: filesandordirs; Name: "{autoprograms}\TJCap for Android"
 Type: filesandordirs; Name: "{userprograms}\TJCap for Android"
+Type: files; Name: "{app}\companion\TJCap-Companion-v1.0.0.apk"
+Type: files; Name: "{app}\companion\TJCap-Companion-test.apk"
 
 [Files]
 Source: "..\release-msvc-win64\TJCap.exe"; DestDir: "{app}"; Flags: ignoreversion

@@ -484,11 +484,21 @@ void UnblockRuntimeFiles(const std::filesystem::path& base_dir) {
         L"runtime\\AdbWinApi.dll",
         L"runtime\\AdbWinUsbApi.dll",
         L"runtime\\tjcap-server.jar",
-        L"companion\\TJCap-Companion-v1.0.0.apk",
+        L"runtime\\tjcap-audio-guard.jar",
     };
     for (const wchar_t* rel : kRelFiles) {
         std::wstring ads = (base_dir / rel).wstring() + L":Zone.Identifier";
         DeleteFileW(ads.c_str());
+    }
+    std::error_code ec;
+    const std::filesystem::path comp_dir = base_dir / L"companion";
+    if (std::filesystem::is_directory(comp_dir, ec)) {
+        for (const auto& entry : std::filesystem::directory_iterator(comp_dir, ec)) {
+            if (entry.is_regular_file(ec) && entry.path().extension() == L".apk") {
+                std::wstring ads = entry.path().wstring() + L":Zone.Identifier";
+                DeleteFileW(ads.c_str());
+            }
+        }
     }
 }
 

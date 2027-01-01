@@ -167,8 +167,15 @@ public final class MainActivity extends Activity {
         title.setTypeface(Typeface.DEFAULT_BOLD);
         headerCard.addView(title);
 
+        String versionLabel = "1.0.1";
+        try {
+            String vn = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            if (vn != null && !vn.isEmpty()) versionLabel = vn;
+        } catch (Throwable ignored) {
+        }
+
         TextView sub = new TextView(this);
-        sub.setText("TJCap for Android 專屬免開 USB 偵錯配件端 (v1.0.0)\n免 Root · 免開開發者選項 · USB-C 硬體 H.264 直傳");
+        sub.setText("TJCap for Android 專屬免開 USB 偵錯配件端 (v" + versionLabel + ")\n免 Root · 免開開發者選項 · USB-C 硬體 H.264 直傳");
         sub.setTextColor(Color.parseColor("#D1FAE5"));
         sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
         sub.setPadding(0, dp(6), 0, 0);

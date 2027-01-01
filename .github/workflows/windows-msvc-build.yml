@@ -11,11 +11,78 @@ permissions:
   contents: write
 
 jobs:
+  build-companion-apk:
+    runs-on: ubuntu-latest
+    outputs:
+      apk_name: ${{ steps.build-apk.outputs.apk_name }}
+      apk_built: ${{ steps.build-apk.outputs.apk_built }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Companion AOA policy & protocol unit tests (Java)
+        run: |
+          TMP_JAVA="$(mktemp -d)"
+          javac --release 11 -d "$TMP_JAVA" \
+            companion-apk/app/src/main/java/com/tjcap/android/companion/AoaProtocol.java \
+            tests/AoaPolicyTest.java
+          java -cp "$TMP_JAVA" com.tjcap.android.companion.AoaPolicyTest
+          rm -rf "$TMP_JAVA"
+
+      - name: Build & sign TJCap Companion APK with permanent release keystore
+        id: build-apk
+        env:
+          TJCAP_ANDROID_KEYSTORE_BASE64: ${{ secrets.TJCAP_ANDROID_KEYSTORE_BASE64 }}
+          TJCAP_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.TJCAP_ANDROID_KEYSTORE_PASSWORD }}
+          TJCAP_ANDROID_KEY_ALIAS: ${{ secrets.TJCAP_ANDROID_KEY_ALIAS }}
+          TJCAP_ANDROID_KEY_PASSWORD: ${{ secrets.TJCAP_ANDROID_KEY_PASSWORD }}
+        run: |
+          VERSION_NAME="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' companion-apk/app/src/main/AndroidManifest.xml | head -n 1)"
+          APK_NAME="TJCap-Companion-v${VERSION_NAME}.apk"
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+
+          if [[ "${{ github.event_name }}" == "pull_request" && -z "${TJCAP_ANDROID_KEYSTORE_BASE64}" ]]; then
+            echo "[APK] Fork pull request without signing secrets; verifying committed companion/${APK_NAME} only."
+            test -f "companion/${APK_NAME}"
+            echo "apk_built=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          bash companion-apk/build_apk.sh
+          test -f "companion/${APK_NAME}"
+          sha256sum "companion/${APK_NAME}"
+          echo "apk_built=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload signed Companion APK artifact
+        if: steps.build-apk.outputs.apk_built == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: tjcap-companion-apk
+          path: companion/${{ steps.build-apk.outputs.apk_name }}
+          if-no-files-found: error
+
   build-msvc-win64:
+    needs: build-companion-apk
     runs-on: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Download freshly signed Companion APK into companion/
+        if: needs.build-companion-apk.outputs.apk_built == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: tjcap-companion-apk
+          path: companion-fresh
+
+      - name: Replace companion/ with freshly signed APK (no stale or test APKs)
+        if: needs.build-companion-apk.outputs.apk_built == 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "companion" | Out-Null
+          Remove-Item -Force -ErrorAction SilentlyContinue "companion\*.apk"
+          Copy-Item "companion-fresh\${{ needs.build-companion-apk.outputs.apk_name }}" "companion\"
+          Get-ChildItem "companion"
 
       - name: Verify Rust core (cargo test & clippy)
         run: |
@@ -61,9 +128,11 @@ jobs:
           if (Test-Path "runtime\*") {
             Copy-Item "runtime\*" "release-msvc-win64\runtime\"
           }
-          if (Test-Path "companion\*") {
-            Copy-Item "companion\*" "release-msvc-win64\companion\"
+          $apkName = "${{ needs.build-companion-apk.outputs.apk_name }}"
+          if (-not (Test-Path "companion\$apkName")) {
+            throw "Expected signed Companion APK missing: companion\$apkName"
           }
+          Copy-Item "companion\$apkName" "release-msvc-win64\companion\"
 
           # Create clean Portable App ZIP (TJCap-Portable-v3.2.1.zip)
           New-Item -ItemType Directory -Force -Path "build-installer\TJCap" | Out-Null
@@ -105,13 +174,14 @@ jobs:
             build-installer/TJCap-Setup-v3.2.1.exe
             build-installer/TJCap-Portable-v3.2.1.zip
 
-      - name: Publish TJCap Setup.exe & Portable.zip to GitHub Release (Tag only)
+      - name: Publish TJCap Setup.exe, Portable.zip & Companion APK to GitHub Release (Tag only)
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
           $tag = $env:GITHUB_REF_NAME
+          $apkName = "${{ needs.build-companion-apk.outputs.apk_name }}"
           $notes = (Get-Content CHANGELOG.md -Raw -Encoding utf8) -split '(?m)^## \[v' | Select-Object -Index 1
           $notes = ($notes -split "\n", 2)[1].Trim()
           gh release view $tag >$null 2>&1
@@ -122,13 +192,13 @@ jobs:
             gh release upload $tag `
               "build-installer\TJCap-Setup-v3.2.1.exe" `
               "build-installer\TJCap-Portable-v3.2.1.zip" `
-              "companion\TJCap-Companion-v1.0.0.apk" `
+              "companion\$apkName" `
               --clobber
           } else {
             gh release create $tag `
               "build-installer\TJCap-Setup-v3.2.1.exe" `
               "build-installer\TJCap-Portable-v3.2.1.zip" `
-              "companion\TJCap-Companion-v1.0.0.apk" `
+              "companion\$apkName" `
               --title "TJCap $tag" `
               --notes $notes
           }

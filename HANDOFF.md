@@ -64,13 +64,20 @@ java -cp "$D" com.tjcap.android.companion.AoaPolicyTest
 ## 打包與簽章
 
 - `scripts/build_android_audio_guard.sh` 需要 JDK、ANDROID_JAR 和 D8_BIN。Windows 打包流程會從 runtime 複製 JAR，修改 Guard 後務必重建。
-- `dist-win64/` 已同步本次 Windows 成品。以後更新時請一起更新主機、GUI 和 DirectShow DLL。
-- `companion/TJCap-Companion-v1.0.0.apk` 保留原版。另附的 `testing/TJCap-Companion-test.apk` 使用獨立測試簽章，不能直接覆蓋不同簽章的已安裝版本。建議用測試機。原 `companion-apk/build_apk.sh` 每次產生新金鑰並覆寫成品，正式更新前應接入原發行簽章、遞增版本並更新打包路徑。不得提交私鑰。
-- Windows 工作流程直接複製 companion 目錄，未自動建置手機端。v3.2.1 的 Windows 套件只含原簽章 APK。手機端新授權與重連修復僅在獨立測試 APK 中。成功的 push 會觸發公開發行版的 Discord 去重檢查，只有 tag 建置才會發布 GitHub Release。
+- `dist-win64/` 將於下次發佈時同步最新 Windows 成品。以後更新時請一起更新主機、GUI 和 DirectShow DLL。
+- **Android Companion APK 永久正式簽章與自動化流程（已全面套用）**：
+  - 已建立永久使用的 4096-bit RSA 正式簽章金鑰（alias：`tjcap_companion`，效期 10,000 天至 2054-05-19），公開憑證 SHA-256 指紋：`FD:CE:28:94:69:BF:01:2D:86:92:F7:68:49:35:35:F4:59:23:4D:10:11:ED:6C:1A:EC:31:4F:0D:CB:C0:5C:46`。
+  - 私鑰與密碼已安全儲存於 GitHub Actions Repository Secrets（`TJCAP_ANDROID_KEYSTORE_BASE64`、`TJCAP_ANDROID_KEYSTORE_PASSWORD`、`TJCAP_ANDROID_KEY_ALIAS`、`TJCAP_ANDROID_KEY_PASSWORD`），且 `.gitignore` 已禁止提交任何 `*.jks` / `*.keystore` / `*.p12` / `*.pk8`。
+  - `companion-apk/build_apk.sh` 已移除並永久禁止每次重建臨時金鑰；缺少簽章環境變數時立即報錯退出，並自動從 `AndroidManifest.xml` 讀取版號輸出至 `companion/TJCap-Companion-v<versionName>.apk` 且清理舊版 APK。
+  - Companion 修復版已正式升級為 **`v1.0.1`**（`versionCode=101`、`versionName="1.0.1"`，`MainActivity` 動態顯示版本號），已移除 `companion/TJCap-Companion-v1.0.0.apk` 與 `testing/TJCap-Companion-test.apk`（不再並存測試版與正式版）。
+  - `.github/workflows/windows-msvc-build.yml` 新增 `build-companion-apk` 工作（`ubuntu-latest`）：每次 push / tag / workflow_dispatch 自動執行 `AoaPolicyTest.java` 並以正式 Secrets 編譯簽章最新版 APK；`build-msvc-win64` 會自動下載該 APK 並同步封裝進 `release-msvc-win64/companion/`、`TJCap-Portable-*.zip`、`TJCap-Setup-*.exe` 與 GitHub Release 資產。
+  - `src/gui/gui_main.cpp`、`src/driver_tool/driver_setup_main.cpp` 與 `installer/ios_usb_capture.iss` 已升級為動態解析 `companion/TJCap-Companion-v*.apk`（優先 `v1.0.1`），且安裝程式 `[InstallDelete]` 會自動移除舊版 `TJCap-Companion-v1.0.0.apk` 與 `TJCap-Companion-test.apk`。
+  - **既有使用者升級說明**：由於原始 v1.0.0 臨時簽章金鑰未保存，已安裝 v1.0.0 的使用者升級至 v1.0.1 時需先解除安裝舊版一次；之後所有版本皆使用同一把永久正式金鑰，即可直接覆蓋更新。使用預設 **ADB 模式** 的使用者完全不受影響（不需安裝手機端 App）。
+- 成功的 push 會觸發公開發行版的 Discord 去重檢查，只有 tag 建置才會發布 GitHub Release。
 
 ## 下一位 agent 的驗收順序
 
-1. 在測試用 Windows 桌面檢查安裝版與免安裝版，先確認安裝、啟動、載入 DirectShow 及解除安裝。用一般、提升權限交叉執行 host 與 OBS、Discord。嘗試第二程序和 mock，確認第一程序的心跳、畫面及音訊不中斷。
-2. Android 13–16 清除測試機的授權狀態，分別拒絕通知、USB、錄音與投影。驗證純畫面沒有 PCM。反覆拔插、快速停啟及撤銷投影至少 20 次。若卡住，檢查 USB 寫入及工作執行緒退出。控制讀取最多等待 500 ms，影音執行緒仍須實際退出才會釋放編碼器。
+1. 在測試用 Windows 桌面檢查安裝版與免安裝版，先確認安裝、啟動、載入 DirectShow 及解除安裝，並確認「取得 APK」正確開啟 `companion\TJCap-Companion-v1.0.1.apk`。用一般、提升權限交叉執行 host 與 OBS、Discord。嘗試第二程序和 mock，確認第一程序的心跳、畫面及音訊不中斷。
+2. Android 13–16 清除測試機的授權狀態，安裝新版 `TJCap-Companion-v1.0.1.apk`（若先前裝過 v1.0.0 需先解除安裝一次），分別拒絕通知、USB、錄音與投影。驗證純畫面沒有 PCM。反覆拔插、快速停啟及撤銷投影至少 20 次。若卡住，檢查 USB 寫入及工作執行緒退出。控制讀取最多等待 500 ms，影音執行緒仍須實際退出才會釋放編碼器。
 3. 測試遊戲語音、Discord、藍牙耳機及原先靜音組合。檢查正常退出與拔線後路由。Android OEM 隱藏 API 和另一個程序同時變更相同路由仍需實測。
 4. 以拍手或同步閃光音效量測 ADB、AOA 和 iOS 的初始及兩小時偏移，記錄 USB 速度、FPS、解碼器、輸出端與掉幀。目標 ±30 ms，尚無實測保證。必要時增加消費端偏移和緩衝深度的持續記錄。iOS 配對流程未改動。

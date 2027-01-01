@@ -13,6 +13,8 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <sddl.h>
+#include <cstdio>
 #else
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -36,32 +38,28 @@ std::wstring MakeLocalWinName(const std::string& shm_name, const wchar_t* suffix
     return wname;
 }
 
-HANDLE CreateLowIntegrityNamedEvent(const std::wstring& full_name) {
-    SECURITY_ATTRIBUTES sa{};
-    SECURITY_ATTRIBUTES* sa_ptr = nullptr;
-    PSECURITY_DESCRIPTOR sd = nullptr;
-    using ConvertSddlFn = BOOL(WINAPI*)(LPCWSTR, DWORD, PSECURITY_DESCRIPTOR*, PULONG);
-    if (HMODULE adv = GetModuleHandleW(L"advapi32.dll")) {
-        auto fn = reinterpret_cast<ConvertSddlFn>(
-            reinterpret_cast<void*>(GetProcAddress(adv, "ConvertStringSecurityDescriptorToSecurityDescriptorW")));
-        // Grant Authenticated Users GENERIC_READ | GENERIC_EXECUTE (= SYNCHRONIZE + EVENT_QUERY_STATE)
-        // + Low Mandatory Label so standard-user OBS/Discord can wait on events from an elevated host.
-        if (fn && fn(L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;GRGX;;;AU)S:(ML;;NW;;;LW)", 1, &sd, nullptr)) {
-            sa.nLength = sizeof(sa);
-            sa.lpSecurityDescriptor = sd;
-            sa.bInheritHandle = FALSE;
-            sa_ptr = &sa;
-        }
+// Use the token user even when the elevated token's owner is Administrators.
+// Consumers request only FILE_MAP_READ or SYNCHRONIZE.
+struct CaptureSecurity {
+    SECURITY_ATTRIBUTES attributes{sizeof(SECURITY_ATTRIBUTES), nullptr, FALSE};
+    ~CaptureSecurity() { if (attributes.lpSecurityDescriptor) LocalFree(attributes.lpSecurityDescriptor); }
+
+    bool Init() {
+        HANDLE token = nullptr;
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
+        alignas(TOKEN_USER) BYTE data[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]{};
+        DWORD size = 0;
+        BOOL ok = GetTokenInformation(token, TokenUser, data, sizeof(data), &size);
+        CloseHandle(token);
+        if (!ok) return false;
+        LPWSTR sid = nullptr;
+        if (!ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(data)->User.Sid, &sid)) return false;
+        std::wstring acl = std::wstring(L"D:P(A;;GA;;;SY)(A;;GA;;;") + sid + L")";
+        LocalFree(sid);
+        return ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            acl.c_str(), SDDL_REVISION_1, &attributes.lpSecurityDescriptor, nullptr) != FALSE;
     }
-    HANDLE evt = CreateEventW(sa_ptr, FALSE, FALSE, full_name.c_str());
-    if (!evt && sa_ptr) {
-        evt = CreateEventW(nullptr, FALSE, FALSE, full_name.c_str());
-    }
-    if (sd) {
-        LocalFree(sd);
-    }
-    return evt;
-}
+};
 
 }  // namespace
 #endif
@@ -368,37 +366,19 @@ bool SharedCaptureProducer::Open(const std::string& shm_name) {
     DWORD size_low = static_cast<DWORD>(sizeof(SharedCaptureLayout) & 0xFFFFFFFFULL);
     DWORD size_high = static_cast<DWORD>((static_cast<uint64_t>(sizeof(SharedCaptureLayout)) >> 32) & 0xFFFFFFFFULL);
 
-    // Grant Authenticated Users read access + Low Mandatory Label so standard-user OBS/Discord
-    // can still read frames even if the user launches TJCap elevated as Administrator.
-    SECURITY_ATTRIBUTES sa{};
-    SECURITY_ATTRIBUTES* sa_ptr = nullptr;
-    PSECURITY_DESCRIPTOR sd = nullptr;
-    using ConvertSddlFn = BOOL(WINAPI*)(LPCWSTR, DWORD, PSECURITY_DESCRIPTOR*, PULONG);
-    if (HMODULE adv = GetModuleHandleW(L"advapi32.dll")) {
-        auto fn = reinterpret_cast<ConvertSddlFn>(
-            reinterpret_cast<void*>(GetProcAddress(adv, "ConvertStringSecurityDescriptorToSecurityDescriptorW")));
-        if (fn && fn(L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;GR;;;AU)S:(ML;;NW;;;LW)", 1, &sd, nullptr)) {
-            sa.nLength = sizeof(sa);
-            sa.lpSecurityDescriptor = sd;
-            sa.bInheritHandle = FALSE;
-            sa_ptr = &sa;
-        }
-    }
-
-    HANDLE hMap = CreateFileMappingW(
-        INVALID_HANDLE_VALUE, sa_ptr, PAGE_READWRITE, size_high, size_low, wname.c_str());
-    if (!hMap && sa_ptr) {
-        // Fallback to default DACL if restricted environment disallows SDDL label
-        hMap = CreateFileMappingW(
-            INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, size_high, size_low, wname.c_str());
-    }
-    if (sd) {
-        LocalFree(sd);
-    }
-    if (!hMap) {
+    CaptureSecurity security;
+    if (!security.Init()) {
+        std::fprintf(stderr, "[IPC] Capture ACL failed (%lu)\n", GetLastError());
         return false;
     }
-    bool already_existed = (GetLastError() == ERROR_ALREADY_EXISTS);
+    HANDLE hMap = CreateFileMappingW(
+        INVALID_HANDLE_VALUE, &security.attributes, PAGE_READWRITE, size_high, size_low, wname.c_str());
+    const DWORD mapping_error = GetLastError();
+    if (!hMap) {
+        std::fprintf(stderr, "[IPC] CreateFileMapping failed (%lu)\n", mapping_error);
+        return false;
+    }
+    bool already_existed = mapping_error == ERROR_ALREADY_EXISTS;
     void* view = MapViewOfFile(hMap, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(SharedCaptureLayout));
     if (!view) {
         CloseHandle(hMap);
@@ -412,8 +392,8 @@ bool SharedCaptureProducer::Open(const std::string& shm_name) {
         layout_->magic = kShmMagic;
         layout_->version = kShmVersion;
     }
-    dshow_frame_event_ = CreateLowIntegrityNamedEvent(MakeLocalWinName(shm_name, L"_EvtDShow"));
-    preview_frame_event_ = CreateLowIntegrityNamedEvent(MakeLocalWinName(shm_name, L"_EvtPreview"));
+    dshow_frame_event_ = CreateEventW(&security.attributes, FALSE, FALSE, MakeLocalWinName(shm_name, L"_EvtDShow").c_str());
+    preview_frame_event_ = CreateEventW(&security.attributes, FALSE, FALSE, MakeLocalWinName(shm_name, L"_EvtPreview").c_str());
 #else
     std::string posix_name = "/" + shm_name;
     int fd = shm_open(posix_name.c_str(), O_CREAT | O_RDWR, 0666);
@@ -440,6 +420,9 @@ bool SharedCaptureProducer::Open(const std::string& shm_name) {
     }
 #endif
 
+    layout_->audio_end_ns.store(0);
+    layout_->video_pts_ns.store(0);
+    layout_->video_at_ms.store(0);
     layout_->total_video_bytes.store(0, std::memory_order_release);
     layout_->total_audio_packets.store(0, std::memory_order_release);
     layout_->live_bitrate_kbps.store(0, std::memory_order_release);
@@ -661,6 +644,8 @@ void SharedCaptureProducer::PublishBackbufferSlot(
     if (meta.fps_x100 > 0) {
         layout_->live_fps_x100.store(meta.fps_x100, std::memory_order_release);
     }
+    layout_->video_pts_ns.store(pts_ns, std::memory_order_relaxed);
+    layout_->video_at_ms.store(now_ms, std::memory_order_release);
     layout_->latest_video_slot.store(slot_index, std::memory_order_release);
     layout_->total_video_frames.store(seq, std::memory_order_release);
     layout_->producer_heartbeat_ms.store(now_ms, std::memory_order_release);
@@ -701,10 +686,12 @@ void SharedCaptureProducer::PublishNV12Frame(
     PublishBackbufferSlot(slot, fw, fh, pts_ns, src_width, src_height, bitrate_kbps, meta);
 }
 
-void SharedCaptureProducer::PushAudioPcmS16LE(const int16_t* stereo_samples, size_t stereo_frame_count) {
+void SharedCaptureProducer::PushAudioPcmS16LE(const int16_t* stereo_samples, size_t stereo_frame_count, uint64_t pts_ns) {
     if (!layout_ || !stereo_samples || stereo_frame_count == 0) {
         return;
     }
+    layout_->audio_end_ns.store(pts_ns ? pts_ns + stereo_frame_count * 1000000000ULL / kAudioSampleRate : 0,
+                                std::memory_order_relaxed);
     uint64_t wpos = layout_->audio_write_frame_pos.load(std::memory_order_relaxed);
 #ifdef TJCAP_USE_RUST_CORE
     const uint64_t next_wpos = tjcap_rs_ipc_audio_ring_write(
@@ -1309,6 +1296,30 @@ size_t SharedCaptureConsumer::ReadAudioPcmS16LE(int16_t* out_stereo_samples, siz
     }
 
     uint64_t wpos = layout_->audio_write_frame_pos.load(std::memory_order_acquire);
+    if (audio_cursor_initialized_ && wpos >= audio_read_cursor_) {
+        const auto age = MonotonicMillisNow() - layout_->video_at_ms.load(std::memory_order_acquire);
+        const int slew = AudioSlew(layout_->audio_end_ns.load(), layout_->video_pts_ns.load(), age,
+                                   wpos - audio_read_cursor_, requested_stereo_frames);
+        if (slew && wpos == layout_->audio_write_frame_pos.load(std::memory_order_acquire)) {
+            // Interpolate stereo pairs with the same fractional position. Never allocate on the audio thread.
+            const size_t input = static_cast<size_t>(static_cast<int>(requested_stereo_frames) + slew);
+            const size_t denom = requested_stereo_frames - 1;
+            for (size_t i = 0; i < requested_stereo_frames; ++i) {
+                const size_t pos = i * (input - 1);
+                const size_t base = pos / denom;
+                const int frac = static_cast<int>(pos % denom);
+                const size_t left = ((audio_read_cursor_ + base) & kAudioRingMask) * 2;
+                const size_t right = ((audio_read_cursor_ + base + (frac != 0)) & kAudioRingMask) * 2;
+                for (size_t c = 0; c < 2; ++c) {
+                    const int a = layout_->audio_ring_samples[left + c];
+                    const int b = layout_->audio_ring_samples[right + c];
+                    out_stereo_samples[i * 2 + c] = static_cast<int16_t>(a + (b - a) * frac / static_cast<int>(denom));
+                }
+            }
+            audio_read_cursor_ += input;
+            return requested_stereo_frames;
+        }
+    }
 #ifdef TJCAP_USE_RUST_CORE
     uint8_t init_flag = audio_cursor_initialized_ ? 1U : 0U;
     const size_t copied = tjcap_rs_ipc_audio_ring_read(

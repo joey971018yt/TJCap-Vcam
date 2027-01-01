@@ -13,13 +13,14 @@ namespace ios_vcam {
 
 enum class AdbAudioCaptureMode {
     MutePhoneSmartPlayback,  // Android 13+ uses `audio_source=playback audio_dup=false` (phone muted, volume-independent; some games opt out or re-route on mic); Android 11-12 uses `output`
-    MutePhoneDirectOutput,   // Default: `audio_source=output` (`REMOTE_SUBMIX`) + Android 13+ TjCapAudioRoutingGuard (keeps game + voice chat routed to PC even when in-game mic opens!)
+    MediaOnlyOutput, // Never pin communication strategies
+    MutePhoneDirectOutput,   // Opt-in: `audio_source=output` (`REMOTE_SUBMIX`) + Android 13+ TjCapAudioRoutingGuard (keeps game + voice chat routed to PC even when in-game mic opens!)
     PhoneAndPcDual,          // Android 13+: `audio_source=playback audio_dup=true` (both phone speaker and PC/OBS play sound)
 };
 
 struct AdbServerAudioArgs {
     std::string audio_extra_args;
-    std::string guard_mode;  // "submix", "monitor", or "off"
+    std::string guard_mode;  // "media", "submix", "monitor", or "off"
 };
 
 inline AdbServerAudioArgs BuildAdbServerAudioArgs(
@@ -39,15 +40,14 @@ inline AdbServerAudioArgs BuildAdbServerAudioArgs(
             out.audio_extra_args = " audio_source=playback audio_dup=false";
             out.guard_mode = "monitor";
         } else {
-            // Default on Android 13+: REMOTE_SUBMIX (`output`) + TjCapAudioRoutingGuard
-            // captures 100% of apps and locks STRATEGY_PHONE/MEDIA to REMOTE_SUBMIX when
-            // in-game voice chat (MODE_IN_COMMUNICATION) activates!
+            // Opt-in on Android 13+: REMOTE_SUBMIX (`output`) + TjCapAudioRoutingGuard
+            // Only explicit submix mode may change phone strategies.
             out.audio_extra_args = " audio_source=output";
-            out.guard_mode = "submix";
+            out.guard_mode = audio_mode == AdbAudioCaptureMode::MediaOnlyOutput ? "media" : "submix";
         }
     } else {
         out.audio_extra_args = " audio_source=output";
-        out.guard_mode = "submix";
+        out.guard_mode = "off";
     }
     return out;
 }
@@ -63,7 +63,7 @@ struct AdbSessionConfig {
     uint32_t video_bit_rate = 20000000U;
     bool lock_initial_orientation = true;  // true => capture_orientation=@ (locked canvas, zero OBS flicker)
     bool enable_audio = true;
-    AdbAudioCaptureMode audio_mode = AdbAudioCaptureMode::MutePhoneDirectOutput;
+    AdbAudioCaptureMode audio_mode = AdbAudioCaptureMode::MutePhoneSmartPlayback;
 };
 
 struct ConnectedAndroidInfo {

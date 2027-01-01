@@ -37,6 +37,8 @@ public final class MainActivity extends Activity {
     private CheckBox chkAudio;
     private Button btnStartStop;
 
+    private boolean authorizing;
+    private boolean waitingForUsb;
     private boolean autoPromptTriggered = false;
 
     private final BroadcastReceiver receiver = new BroadcastReceiver() {
@@ -44,10 +46,19 @@ public final class MainActivity extends Activity {
         public void onReceive(Context context, Intent intent) {
             if (intent == null) return;
             String act = intent.getAction();
+            if (ACTION_USB_PERMISSION.equals(act) && waitingForUsb) {
+                waitingForUsb = authorizing = false;
+                if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) {
+                    beginCaptureAuthorizationFlow(); // Recheck against UsbManager.
+                } else {
+                    Toast.makeText(context, "USB 存取未授權", Toast.LENGTH_SHORT).show();
+                }
+            }
             if (UsbManager.ACTION_USB_ACCESSORY_DETACHED.equals(act)) {
+                waitingForUsb = authorizing = false;
                 Intent stopSvc = new Intent(MainActivity.this, TJCapCaptureService.class);
                 stopSvc.setAction(TJCapCaptureService.ACTION_STOP);
-                startService(stopSvc);
+                if (TJCapCaptureService.isRunning()) startService(stopSvc);
             }
             refreshUiState();
         }
@@ -64,14 +75,22 @@ public final class MainActivity extends Activity {
         buildGreenThemeLayout();
         registerReceiversCompat();
 
-        if (Build.VERSION.SDK_INT >= 33) {
-            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                    != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1003);
-            }
+        if (savedInstanceState != null) {
+            authorizing = savedInstanceState.getBoolean("authorizing");
+            waitingForUsb = savedInstanceState.getBoolean("waitingForUsb");
+            autoPromptTriggered = savedInstanceState.getBoolean("autoPromptTriggered");
+            chkAudio.setChecked(savedInstanceState.getBoolean("audio", false));
         }
-
         handleIncomingIntent(getIntent());
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        out.putBoolean("authorizing", authorizing);
+        out.putBoolean("waitingForUsb", waitingForUsb);
+        out.putBoolean("autoPromptTriggered", autoPromptTriggered);
+        out.putBoolean("audio", chkAudio.isChecked());
+        super.onSaveInstanceState(out);
     }
 
     @Override
@@ -296,6 +315,7 @@ public final class MainActivity extends Activity {
     }
 
     private void beginCaptureAuthorizationFlow() {
+        if (authorizing || TJCapCaptureService.isRunning()) return;
         UsbManager usbMgr = (UsbManager) getSystemService(Context.USB_SERVICE);
         UsbAccessory acc = getAttachedAccessory();
         if (usbMgr == null || acc == null) {
@@ -306,7 +326,16 @@ public final class MainActivity extends Activity {
             return;
         }
 
+        authorizing = true;
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+                && !getPreferences(MODE_PRIVATE).getBoolean("notificationAsked", false)) {
+            getPreferences(MODE_PRIVATE).edit().putBoolean("notificationAsked", true).apply();
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1003);
+            return;
+        }
         if (!usbMgr.hasPermission(acc)) {
+            waitingForUsb = true;
             Intent piIntent = new Intent(ACTION_USB_PERMISSION);
             piIntent.setPackage(getPackageName()); // Required on Android 14+ for FLAG_MUTABLE!
             int flags = PendingIntent.FLAG_UPDATE_CURRENT;
@@ -314,8 +343,14 @@ public final class MainActivity extends Activity {
                 flags |= PendingIntent.FLAG_MUTABLE;
             }
             PendingIntent pi = PendingIntent.getBroadcast(this, 0, piIntent, flags);
-            usbMgr.requestPermission(acc, pi);
-            Toast.makeText(this, "請在彈出視窗允許存取 TJCap USB 配件，再點一次啟動", Toast.LENGTH_SHORT).show();
+            try {
+                usbMgr.requestPermission(acc, pi);
+            } catch (RuntimeException ex) {
+                waitingForUsb = authorizing = false;
+                Toast.makeText(this, "USB 授權失敗，請重新連線", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            Toast.makeText(this, "請在彈出視窗允許存取 TJCap USB 配件", Toast.LENGTH_SHORT).show();
             return;
         }
 
@@ -335,13 +370,20 @@ public final class MainActivity extends Activity {
                 (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
         if (mpm != null) {
             startActivityForResult(mpm.createScreenCaptureIntent(), REQ_MEDIA_PROJECTION);
+        } else {
+            authorizing = false;
         }
     }
 
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == REQ_RECORD_AUDIO) {
+        if (authorizing && requestCode == 1003) {
+            authorizing = false;
+            beginCaptureAuthorizationFlow(); // Optional, even if denied.
+            return;
+        }
+        if (authorizing && requestCode == REQ_RECORD_AUDIO) {
             if (grantResults.length == 0 || grantResults[0] != PackageManager.PERMISSION_GRANTED) {
                 chkAudio.setChecked(false);
                 Toast.makeText(this, "未授權錄音權限，將以純畫面模式傳輸", Toast.LENGTH_SHORT).show();
@@ -353,7 +395,8 @@ public final class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQ_MEDIA_PROJECTION) {
+        if (authorizing && requestCode == REQ_MEDIA_PROJECTION) {
+            authorizing = false;
             if (resultCode == Activity.RESULT_OK && data != null) {
                 Intent svc = new Intent(this, TJCapCaptureService.class);
                 svc.setAction(TJCapCaptureService.ACTION_START);

@@ -42,6 +42,10 @@ public final class AoaProtocol {
 
     private AoaProtocol() {}
 
+    static boolean allowAudio(boolean phone, boolean pc, boolean permission) {
+        return phone && pc && permission;
+    }
+
     public static void writePacket(
             OutputStream out,
             Object writeLock,

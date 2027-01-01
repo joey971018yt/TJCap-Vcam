@@ -4504,16 +4504,16 @@ private:
 
     void PopulateAndroidPhoneAudioCombo(bool preserve_selection) {
         if (!combo_android_phone_audio_) return;
-        LRESULT prev_sel = preserve_selection ? SendMessageW(combo_android_phone_audio_, CB_GETCURSEL, 0, 0) : 0;
-        if (prev_sel < 0 || prev_sel > 3) prev_sel = 0;
+        LRESULT prev_sel = preserve_selection ? SendMessageW(combo_android_phone_audio_, CB_GETCURSEL, 0, 0) : 1;
+        if (prev_sel < 0 || prev_sel > 4) prev_sel = 1;
         SendMessageW(combo_android_phone_audio_, CB_RESETCONTENT, 0, 0);
         SendMessageW(
             combo_android_phone_audio_,
             CB_ADDSTRING,
             0,
             reinterpret_cast<LPARAM>(T(
-                L"僅電腦 / OBS 發聲（遊戲開麥防切道・推薦）",
-                L"PC / OBS Only (Game-Mic Guard · Recommended)")));
+                L"僅電腦 / OBS 發聲（強制通訊與媒體路由）",
+                L"PC / OBS Only (Force communication + media routing)")));
         SendMessageW(
             combo_android_phone_audio_,
             CB_ADDSTRING,
@@ -4535,6 +4535,8 @@ private:
             reinterpret_cast<LPARAM>(T(
                 L"純畫面投影（不擷取手機音訊）",
                 L"Video Only (No Device Audio)")));
+        SendMessageW(combo_android_phone_audio_, CB_ADDSTRING, 0,
+            reinterpret_cast<LPARAM>(T(L"遊戲模式（只調整媒體路由）", L"Game (media routing only)")));
         SendMessageW(combo_android_phone_audio_, CB_SETCURSEL, static_cast<WPARAM>(prev_sel), 0);
         InvalidateRect(combo_android_phone_audio_, nullptr, FALSE);
     }
@@ -6321,7 +6323,9 @@ private:
             }
 
             LRESULT phone_aud_idx = SendMessageW(combo_android_phone_audio_, CB_GETCURSEL, 0, 0);
-            if (phone_aud_idx == 1) {
+            if (phone_aud_idx == 4) {
+                cmd += L" --media-audio-output";
+            } else if (phone_aud_idx == 1 || phone_aud_idx == CB_ERR) {
                 cmd += L" --mute-phone-audio";
             } else if (phone_aud_idx == 2) {
                 cmd += L" --phone-audio-dup";

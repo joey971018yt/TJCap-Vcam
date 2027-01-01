@@ -103,7 +103,7 @@ struct HostOptions {
     bool lock_orientation = true;   // Android orientation lock
     bool prefer_hw_decode = true;
     bool enable_device_audio = true;
-    AdbAudioCaptureMode adb_audio_mode = AdbAudioCaptureMode::MutePhoneDirectOutput;
+    AdbAudioCaptureMode adb_audio_mode = AdbAudioCaptureMode::MutePhoneSmartPlayback;
     bool enable_audio_route = true;
     bool list_audio_only = false;
     AndroidConnectionMode android_conn = AndroidConnectionMode::AdbZeroApk;
@@ -140,6 +140,7 @@ void PrintUsage() {
         << "  --bitrate-mbps <mbps>     Explicit H.264 target bitrate in Mbps\n"
         << "  --serial <id>             Connect to a specific Android device serial substring\n"
         << "  --mute-phone-audio        PC/OBS audio only, auto-mute phone speaker (Android 13+ smart playback)\n"
+        << "  --media-audio-output      Game audio, no communication strategy overrides\n"
         << "  --mute-phone-audio-output PC/OBS audio only via REMOTE_SUBMIX output (compatibility fallback)\n"
         << "  --phone-audio-dup         Keep audio playing on both phone speaker and PC/OBS (Android 13+)\n"
         << "  --no-device-audio         Disable Android audio capture completely (video-only stream)\n"
@@ -200,6 +201,9 @@ bool ParseArgs(const std::vector<std::string>& args, HostOptions& opts) {
         } else if (arg == "--mute-phone-audio") {
             opts.enable_device_audio = true;
             opts.adb_audio_mode = AdbAudioCaptureMode::MutePhoneSmartPlayback;
+        } else if (arg == "--media-audio-output") {
+            opts.enable_device_audio = true;
+            opts.adb_audio_mode = AdbAudioCaptureMode::MediaOnlyOutput;
         } else if (arg == "--mute-phone-audio-output") {
             opts.enable_device_audio = true;
             opts.adb_audio_mode = AdbAudioCaptureMode::MutePhoneDirectOutput;
@@ -442,7 +446,7 @@ int RunIosCaptureLoop(SharedCaptureProducer& producer, const HostOptions& opts) 
                 size_t stereo_frames = apkt.pcm_s16le.size() / kAudioBytesPerFrame;
                 if (stereo_frames > 0) {
                     producer.PushAudioPcmS16LE(
-                        reinterpret_cast<const int16_t*>(apkt.pcm_s16le.data()), stereo_frames);
+                        reinterpret_cast<const int16_t*>(apkt.pcm_s16le.data()), stereo_frames, apkt.pts_ns);
                     producer.SetAudioPacketCount(session.AudioPacketsReceived());
                 }
             });
@@ -893,6 +897,8 @@ int RunAndroidCaptureLoop(SharedCaptureProducer& producer, const HostOptions& op
                 audio_mode_desc = "AOA Playback Capture";
             } else if (opts.adb_audio_mode == AdbAudioCaptureMode::PhoneAndPcDual && dev_info.android_sdk >= 33) {
                 audio_mode_desc = "Phone + PC Dual Output (Playback Dup)";
+            } else if (opts.adb_audio_mode == AdbAudioCaptureMode::MediaOnlyOutput) {
+                audio_mode_desc = "Game output (media strategies only)";
             } else if (opts.adb_audio_mode == AdbAudioCaptureMode::MutePhoneDirectOutput) {
                 audio_mode_desc = (dev_info.android_sdk >= 33)
                                       ? "PC/OBS Only (Submix + Game-Mic AudioGuard)"
@@ -1173,9 +1179,9 @@ int RunAndroidCaptureLoop(SharedCaptureProducer& producer, const HostOptions& op
 
         auto on_audio_cb = [&](const AndroidPcmAudioPacket& apkt) {
             size_t stereo_frames = apkt.pcm_s16le.size() / kAudioBytesPerFrame;
-            if (stereo_frames > 0) {
+            if (opts.enable_device_audio && stereo_frames > 0) {
                 producer.PushAudioPcmS16LE(
-                    reinterpret_cast<const int16_t*>(apkt.pcm_s16le.data()), stereo_frames);
+                    reinterpret_cast<const int16_t*>(apkt.pcm_s16le.data()), stereo_frames, apkt.pts_ns);
                 producer.SetAudioPacketCount(query_audio_pkt_count());
             }
         };
@@ -1325,6 +1331,36 @@ int main(int argc, char** argv) {
         return EXIT_SUCCESS;
     }
 
+#ifdef _WIN32
+    // Exclusive single-instance host lock: prevents two host processes from fighting over USB/SHM.
+    struct ScopedHostLock {
+        HANDLE mtx = nullptr;
+        ~ScopedHostLock() {
+            if (mtx) {
+                ReleaseMutex(mtx);
+                CloseHandle(mtx);
+            }
+        }
+    } host_usb_lock;
+    host_usb_lock.mtx = CreateMutexW(nullptr, TRUE, L"Local\\TJCap_UsbCaptureHostLock");
+    if (!host_usb_lock.mtx) {
+        std::cerr << "[Host] Cannot acquire capture mutex, Win32 error " << GetLastError() << "\n";
+        timeEndPeriod(1);
+        return EXIT_FAILURE;
+    }
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        CloseHandle(host_usb_lock.mtx);
+        host_usb_lock.mtx = nullptr;
+        std::cerr << FormatHostDiagLine(
+                         DiagCode::E204_UsbInterfaceBusy,
+                         DiagSeverity::Error,
+                         "偵測到另一個 TJCap 擷取背景程序 (ios_vcam_host.exe) 正在使用 USB 接口，已阻止重複搶佔。")
+                  << "\n";
+        timeEndPeriod(1);
+        return EXIT_FAILURE;
+    }
+#endif
+
     SharedCaptureProducer producer;
     if (!producer.Open(kDefaultShmName)) {
         std::cerr << FormatHostDiagLine(
@@ -1371,33 +1407,6 @@ int main(int argc, char** argv) {
 #endif
         return rc;
     }
-
-#ifdef _WIN32
-    // Exclusive single-instance host lock: prevents two host processes from fighting over USB/SHM.
-    struct ScopedHostLock {
-        HANDLE mtx = nullptr;
-        ~ScopedHostLock() {
-            if (mtx) {
-                ReleaseMutex(mtx);
-                CloseHandle(mtx);
-            }
-        }
-    } host_usb_lock;
-    host_usb_lock.mtx = CreateMutexW(nullptr, TRUE, L"Local\\TJCap_UsbCaptureHostLock");
-    if (host_usb_lock.mtx && GetLastError() == ERROR_ALREADY_EXISTS) {
-        CloseHandle(host_usb_lock.mtx);
-        host_usb_lock.mtx = nullptr;
-        std::cerr << FormatHostDiagLine(
-                         DiagCode::E204_UsbInterfaceBusy,
-                         DiagSeverity::Error,
-                         "偵測到另一個 TJCap 擷取背景程序 (ios_vcam_host.exe) 正在使用 USB 接口，已阻止重複搶佔。")
-                  << "\n";
-        audio_router.Stop();
-        producer.Close();
-        timeEndPeriod(1);
-        return EXIT_FAILURE;
-    }
-#endif
 
     int rc = (opts.platform == CapturePlatform::Android)
                  ? RunAndroidCaptureLoop(producer, opts)

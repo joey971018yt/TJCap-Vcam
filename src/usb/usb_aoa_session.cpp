@@ -447,19 +447,24 @@ bool UsbAoaSession::OpenAndNegotiateAoa(
         cfg.video_bit_rate,
         cfg.enable_audio,
         cfg.lock_initial_orientation);
-    int transferred = 0;
-    {
-        std::lock_guard<std::mutex> lk(write_mu_);
-        impl_->api.bulk_transfer(
-            impl_->handle,
-            impl_->bulk_out_ep,
-            start_frame.data(),
-            static_cast<int>(start_frame.size()),
-            &transferred,
-            600U);
+    // A partial frame cannot safely be replayed on this byte stream.
+    const int size = static_cast<int>(start_frame.size());
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        int transferred = 0;
+        int rc;
+        {
+            std::lock_guard<std::mutex> lk(write_mu_);
+            rc = impl_->api.bulk_transfer(impl_->handle, impl_->bulk_out_ep,
+                start_frame.data(), size, &transferred, 600U);
+        }
+        if (rc == 0 && transferred == size) return true;
+        if (rc == -7 && transferred == 0 && attempt < 2) continue;
+        if (out_error) *out_error = "AOA START failed, USB code " + std::to_string(rc)
+            + ", bytes " + std::to_string(transferred) + "/" + std::to_string(size);
+        StopAndClose();
+        return false;
     }
-
-    return true;
+    return false;
 #else
     (void)cfg;
     if (out_error) *out_error = "UsbAoaSession is only supported on Windows.";
@@ -479,8 +484,12 @@ bool UsbAoaSession::RunBulkStreamLoop(
         return false;
     }
 
+    // HELLO is the protocol v1 acknowledgement after phone authorization.
+    bool acknowledged = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
     TJCapAoaStreamParser parser(
         [&](const std::string& model, int sdk_int, uint32_t w, uint32_t h) {
+            acknowledged = true;
             std::printf(
                 "[AOA] TJCap Companion APK connected: %s (Android API %d, %ux%u)\n",
                 model.c_str(),
@@ -506,6 +515,10 @@ bool UsbAoaSession::RunBulkStreamLoop(
     constexpr int kLibusbErrorTimeout = -7;
 
     while (!stop_flag.load(std::memory_order_relaxed)) {
+        if (!acknowledged && std::chrono::steady_clock::now() >= deadline) {
+            if (out_error) *out_error = "AOA HELLO timeout: check USB and screen capture permissions.";
+            return false;
+        }
         int transferred = 0;
         int rc = impl_->api.bulk_transfer(
             impl_->handle,

@@ -62,7 +62,15 @@ final class TjCapAudioRoutingGuard {
     private AudioManager.OnCommunicationDeviceChangedListener commDeviceListener;
 
     private Process cleanupProcess;
-    private OutputStream cleanupPipe;
+    private java.io.DataOutputStream cleanupPipe;
+    private final java.util.Set<Object> owned = new java.util.HashSet<>();
+    private boolean shuttingDown;
+
+    private void notifyWatchdog(Object strategy, boolean added) throws Exception {
+        int id = (Integer) audioProductStrategyClass.getMethod("getId").invoke(strategy);
+        cleanupPipe.writeInt(added ? id : ~id);
+        cleanupPipe.flush();
+    }
 
     TjCapAudioRoutingGuard(String mode) {
         this.mode = mode;
@@ -94,8 +102,12 @@ final class TjCapAudioRoutingGuard {
 
             initReflection();
             discoverStrategies();
-            if (phoneStrategies.isEmpty()) {
-                log("No phone AudioProductStrategy found; guard disabled.");
+            if ("media".equals(mode)) {
+                mediaStrategies.removeAll(phoneStrategies);
+                phoneStrategies.clear();
+            }
+            if (phoneStrategies.isEmpty() && mediaStrategies.isEmpty()) {
+                log("No eligible AudioProductStrategy found; guard disabled.");
                 return;
             }
 
@@ -111,11 +123,10 @@ final class TjCapAudioRoutingGuard {
             registerShutdownHook();
             registerListeners();
 
-            // Safeguard against Samsung One UI / OEM muted REMOTE_SUBMIX per-device volume memory.
+            // Do not change user volume, even when the remote submix is muted.
             executor.schedule(new Runnable() {
                 @Override
                 public void run() {
-                    ensureRemoteSubmixAudible(AudioManager.STREAM_MUSIC, AudioAttributes.USAGE_MEDIA, "MUSIC");
                     syncRouting("startup", safeGetMode(), null, true);
                 }
             }, 250L, TimeUnit.MILLISECONDS);
@@ -326,7 +337,8 @@ final class TjCapAudioRoutingGuard {
         audioManager.addOnCommunicationDeviceChangedListener(executor, commDeviceListener);
     }
 
-    private void syncRouting(String trigger, int curMode, AudioDeviceInfo commDev, boolean force) {
+    private synchronized void syncRouting(String trigger, int curMode, AudioDeviceInfo commDev, boolean force) {
+        if (shuttingDown || cleanupPipe == null) return;
         if (curMode == AudioManager.MODE_IN_COMMUNICATION) {
             if (!force && commDev != null && commDev.getType() == AudioDeviceInfo.TYPE_REMOTE_SUBMIX && overrideActive) {
                 return;
@@ -354,7 +366,7 @@ final class TjCapAudioRoutingGuard {
             targets.addAll(mediaStrategies);
 
             for (Object strat : targets) {
-                if (!force && !switchedAwayFromSubmix && isPinnedToRemoteSubmix(strat)) {
+                if (owned.contains(strat) && isPinnedToRemoteSubmix(strat)) {
                     applied++;
                     continue;
                 }
@@ -363,14 +375,12 @@ final class TjCapAudioRoutingGuard {
                 }
             }
 
-            overrideActive = (applied > 0);
+            overrideActive = !owned.isEmpty();
             lastApplyNanos = System.nanoTime();
 
             if (!wasActive || switchedAwayFromSubmix) {
                 log("In-game mic active (MODE_IN_COMMUNICATION, trigger=" + trigger +
                     ") -> locked " + applied + "/" + targets.size() + " audio strategies to REMOTE_SUBMIX.");
-                ensureRemoteSubmixAudible(AudioManager.STREAM_VOICE_CALL, AudioAttributes.USAGE_VOICE_COMMUNICATION, "VOICE_CALL");
-                ensureRemoteSubmixAudible(AudioManager.STREAM_MUSIC, AudioAttributes.USAGE_MEDIA, "MUSIC");
                 scheduleDebouncedRechecks();
             }
         } else {
@@ -414,10 +424,22 @@ final class TjCapAudioRoutingGuard {
 
     private boolean applyStrategyToRemoteSubmix(Object strategy, Object remoteSubmixAttr) {
         try {
-            removePreferredDeviceMethod.invoke(audioManager, strategy);
+            // Leave existing preferences (including Bluetooth) untouched.
+            if (getPreferredDevicesMethod == null || deviceAttrGetTypeMethod == null) return false;
+            Object previous = getPreferredDevicesMethod.invoke(audioManager, strategy);
+            if (!(previous instanceof List) || !((List<?>) previous).isEmpty()) return false;
             Object res = setPreferredDevicesMethod.invoke(
                     audioManager, strategy, Collections.singletonList(remoteSubmixAttr));
-            return Boolean.TRUE.equals(res);
+            if (!Boolean.TRUE.equals(res)) return false;
+            owned.add(strategy);
+            try {
+                notifyWatchdog(strategy, true);
+            } catch (Exception ex) {
+                if (isPinnedToRemoteSubmix(strategy)) removePreferredDeviceMethod.invoke(audioManager, strategy);
+                owned.remove(strategy);
+                throw ex;
+            }
+            return true;
         } catch (Throwable t) {
             log("setPreferredDevicesForStrategy failed: " + t);
             return false;
@@ -463,36 +485,18 @@ final class TjCapAudioRoutingGuard {
         return false;
     }
 
-    private void ensureRemoteSubmixAudible(int streamType, int usage, String label) {
-        try {
-            if (!isUsageRoutedToRemoteSubmix(usage)) {
-                return;
-            }
-            int cur = audioManager.getStreamVolume(streamType);
-            int max = audioManager.getStreamMaxVolume(streamType);
-            if (cur == 0 && max > 0) {
-                int target = Math.max(1, (int) Math.round(max * 0.85));
-                audioManager.setStreamVolume(streamType, target, 0);
-                log("Auto-unmuted REMOTE_SUBMIX " + label + " volume (0 -> " + target + "/" + max + ").");
-            }
-        } catch (Throwable ignored) {
-        }
-    }
-
-    private void releaseAllOverrides(String reason) {
-        int released = 0;
-        List<Object> targets = new ArrayList<>(phoneStrategies.size() + mediaStrategies.size());
-        targets.addAll(phoneStrategies);
-        targets.addAll(mediaStrategies);
-        for (Object strat : targets) {
+    private synchronized void releaseAllOverrides(String reason) {
+        if ("shutdown".equals(reason)) shuttingDown = true;
+        for (Object strat : new ArrayList<>(owned)) {
             try {
-                if (Boolean.TRUE.equals(removePreferredDeviceMethod.invoke(audioManager, strat))) {
-                    released++;
-                }
-            } catch (Throwable ignored) {
+                if (isPinnedToRemoteSubmix(strat)
+                        && !Boolean.TRUE.equals(removePreferredDeviceMethod.invoke(audioManager, strat))) continue;
+                owned.remove(strat);
+                notifyWatchdog(strat, false);
+            } catch (Throwable error) {
+                log("Route cleanup failed (" + reason + "): " + error);
             }
         }
-        log("Released audio strategy overrides (" + released + "/" + targets.size() + ", reason=" + reason + ").");
     }
 
     private void startDetachedCleanupWatchdog() {
@@ -512,7 +516,7 @@ final class TjCapAudioRoutingGuard {
             pb.environment().put("CLASSPATH", cp);
             pb.redirectErrorStream(true);
             cleanupProcess = pb.start();
-            cleanupPipe = cleanupProcess.getOutputStream();
+            cleanupPipe = new java.io.DataOutputStream(cleanupProcess.getOutputStream());
         } catch (Throwable t) {
             log("Could not spawn detached cleanup watchdog (non-fatal): " + t);
         }
@@ -534,10 +538,7 @@ final class TjCapAudioRoutingGuard {
                 } catch (Throwable ignored) {
                 }
                 try {
-                    if (overrideActive) {
-                        releaseAllOverrides("shutdown");
-                        overrideActive = false;
-                    }
+                    releaseAllOverrides("shutdown");
                 } catch (Throwable ignored) {
                 }
                 try {

@@ -196,6 +196,10 @@ struct alignas(64) SharedCaptureLayout {
 
     // Lock-free SPMC (Single-Producer Multi-Consumer) 48kHz stereo LPCM ring buffer
     std::atomic<uint64_t> audio_write_frame_pos{0};
+    // Use existing alignment padding; preserve both ring offsets for v2 readers.
+    std::atomic<uint64_t> audio_end_ns{0};
+    std::atomic<uint64_t> video_pts_ns{0};
+    std::atomic<uint64_t> video_at_ms{0};
     alignas(64) int16_t audio_ring_samples[kAudioRingFrames * kAudioChannels];
 
     // Lock-free SPMC per-frame timing ring buffer for RivaTuner-style Frame-Time Graph HUD.
@@ -204,7 +208,26 @@ struct alignas(64) SharedCaptureLayout {
     alignas(64) FrameTimeSample frame_time_ring[kFrameTimeRingSize];
 };
 
+static_assert(offsetof(SharedCaptureLayout, audio_ring_samples)
+    == offsetof(SharedCaptureLayout, audio_write_frame_pos) + 64);
+
 uint64_t MonotonicMillisNow();
+
+// Signed number of extra input frames consumed for a fixed output period.
+// Ignore unrelated clock domains and stale/static video, limit slew to 0.5%.
+inline int AudioSlew(uint64_t end_ns, uint64_t video_ns, uint64_t age_ms,
+                     uint64_t queued, size_t frames) {
+    if (!end_ns || !video_ns || age_ms > 150 || queued > 7200 || frames < 200 ||
+        frames > 4096 || queued < frames) return 0;
+    const auto audio_us = static_cast<int64_t>(end_ns / 1000) - static_cast<int64_t>(queued * 1000 / 48);
+    const auto video_us = static_cast<int64_t>(video_ns / 1000 + age_ms * 1000);
+    const auto delta = audio_us - video_us;
+    if (delta > 250000 || delta < -250000) return 0;
+    const int step = static_cast<int>(frames / 200);
+    if (delta > 30000 && queued < 6000) return -step;
+    if (delta < -30000 && queued >= frames + step) return step;
+    return 0;
+}
 uint64_t MonotonicMicrosNow();
 
 enum class FrameWaitChannel : uint8_t {
@@ -252,7 +275,7 @@ public:
         const FrameTelemetryMeta& meta = {});
 
     // Writes 48kHz 16-bit stereo LPCM frames into the SPMC ring buffer
-    void PushAudioPcmS16LE(const int16_t* stereo_samples, size_t stereo_frame_count);
+    void PushAudioPcmS16LE(const int16_t* stereo_samples, size_t stereo_frame_count, uint64_t pts_ns = 0);
 
     void TouchHeartbeat(bool active_streaming);
 

@@ -1954,8 +1954,8 @@ bool TestAndroidProtocolAdbAoaAndSafety() {
 
     AdbSessionConfig default_adb_cfg{};
     ASSERT_TRUE(default_adb_cfg.enable_audio &&
-                    default_adb_cfg.audio_mode == AdbAudioCaptureMode::MutePhoneDirectOutput,
-                "Default Android audio policy must be PC-only Submix + Game-Mic AudioGuard");
+                    default_adb_cfg.audio_mode == AdbAudioCaptureMode::MutePhoneSmartPlayback,
+                "Default Android audio policy must avoid forcing phone routes");
     ASSERT_TRUE(IOS_VCAM_VER_MAJOR >= 3 && std::string(IOS_VCAM_VER_DISPLAY_STR) == "3.2.0",
                 "Unified TJCap version must be 3.2.0");
 
@@ -2579,6 +2579,18 @@ bool TestBatch2PerformanceOptimizations() {
         ASSERT_TRUE(!cons.WaitForNewVideoFrame(1ULL, 20U, FrameWaitChannel::Preview),
                     "WaitForNewVideoFrame must time out when seq == last_seen_seq");
 
+        // The reader has consumed the previous chunk. Queue 20 ms of audio
+        // leading the latest frame by 120 ms; check both endpoints and stereo.
+        for (int i = 0; i < 960; ++i) {
+            in_chunk[2 * i] = static_cast<int16_t>(i);
+            in_chunk[2 * i + 1] = static_cast<int16_t>(-i);
+        }
+        prod.PublishNV12Frame(frame.data(), 160U, 90U, 1000000000ULL);
+        prod.PushAudioPcmS16LE(in_chunk.data(), 960, 1120000000ULL);
+        ASSERT_TRUE(cons.ReadAudioPcmS16LE(out_chunk.data(), 480) == 480, "Slew output length");
+        ASSERT_TRUE(out_chunk[958] == 477 && out_chunk[959] == -477, "Slew stereo endpoints");
+        ASSERT_TRUE(cons.ReadAudioPcmS16LE(out_chunk.data(), 480) == 480 && out_chunk[0] == 478,
+                    "Slew cursor continuity");
         cons.Close();
         prod.Close();
     }
@@ -2586,10 +2598,20 @@ bool TestBatch2PerformanceOptimizations() {
     return true;
 }
 
+bool TestAudioSlewPolicy() {
+    ASSERT_TRUE(AudioSlew(1100000000, 1000000000, 0, 960, 480) == -2, "Slow leading audio");
+    ASSERT_TRUE(AudioSlew(1000000000, 1100000000, 0, 960, 480) == 2, "Catch up lagging audio");
+    ASSERT_TRUE(AudioSlew(1000000000, 1100000000, 0, 480, 480) == 0, "Never read ahead");
+    ASSERT_TRUE(AudioSlew(1000000000, 1000000000, 0, 960, 480) == 0, "Ignore small jitter");
+    ASSERT_TRUE(AudioSlew(1000000000, 1000000000, 200, 960, 480) == 0, "Ignore stale frames");
+    ASSERT_TRUE(AudioSlew(1000000000, 9000000000, 0, 960, 480) == 0, "Ignore unrelated epochs");
+    return true;
+}
+
 bool TestAndroidAudioGuardLaunchArgs() {
     AdbSessionConfig default_cfg;
-    ASSERT_TRUE(default_cfg.audio_mode == AdbAudioCaptureMode::MutePhoneDirectOutput,
-                "Default Android ADB audio mode must be MutePhoneDirectOutput (Game-Mic Guard)");
+    ASSERT_TRUE(default_cfg.audio_mode == AdbAudioCaptureMode::MutePhoneSmartPlayback,
+                "Default Android ADB audio mode must avoid communication overrides");
 
     {
         auto a = BuildAdbServerAudioArgs(true, 34, AdbAudioCaptureMode::MutePhoneDirectOutput);
@@ -2616,10 +2638,11 @@ bool TestAndroidAudioGuardLaunchArgs() {
         auto a = BuildAdbServerAudioArgs(true, 31, AdbAudioCaptureMode::MutePhoneSmartPlayback);
         ASSERT_TRUE(a.audio_extra_args == " audio_source=output",
                     "Android 12 (< API 33) must fall back to audio_source=output");
-        ASSERT_TRUE(a.guard_mode == "submix",
-                    "Android 12 (< API 33) must pass submix mode so launcher logs API 33+ diagnostic");
+        ASSERT_TRUE(a.guard_mode == "off", "No unsupported routing overrides on Android 12");
     }
     {
+        auto game = BuildAdbServerAudioArgs(true, 35, AdbAudioCaptureMode::MediaOnlyOutput);
+        ASSERT_TRUE(game.guard_mode == "media", "Game mode should protect communication routes");
         auto a = BuildAdbServerAudioArgs(false, 35, AdbAudioCaptureMode::MutePhoneDirectOutput);
         ASSERT_TRUE(a.audio_extra_args.empty(), "Video-only mode must not pass audio_source");
         ASSERT_TRUE(a.guard_mode == "off", "Video-only mode must disable AudioGuard");
@@ -2666,6 +2689,8 @@ int main() {
     std::cout << "  [PASS] TestBatch2PerformanceOptimizations\n";
     if (!TestFrameTimeGraphClassificationAndShmRing()) return EXIT_FAILURE;
     std::cout << "  [PASS] TestFrameTimeGraphClassificationAndShmRing\n";
+    if (!TestAudioSlewPolicy()) return EXIT_FAILURE;
+    std::cout << "  [PASS] TestAudioSlewPolicy\n";
     if (!TestAndroidAudioGuardLaunchArgs()) return EXIT_FAILURE;
     std::cout << "  [PASS] TestAndroidAudioGuardLaunchArgs\n";
     std::cout << "[TJCap] All tests passed successfully!\n";

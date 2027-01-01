@@ -5,7 +5,7 @@ import android.os.Looper;
 import android.system.Os;
 
 import java.lang.reflect.Method;
-import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 
 /**
@@ -23,7 +23,7 @@ public final class TjCapAudioCleanup {
         } catch (Throwable ignored) {
         }
 
-        List<Object> strategiesToRestore = new ArrayList<>();
+        HashMap<Integer, Object> strategies = new HashMap<>();
         AudioManager audioManager = null;
         Method removePreferredMethod = null;
 
@@ -50,7 +50,7 @@ public final class TjCapAudioCleanup {
                     int id = Integer.parseInt(a.trim());
                     Object s = byId.invoke(null, id);
                     if (s != null) {
-                        strategiesToRestore.add(s);
+                        strategies.put(id, s);
                     }
                 } catch (Throwable ignored) {
                 }
@@ -58,19 +58,32 @@ public final class TjCapAudioCleanup {
         } catch (Throwable ignored) {
         }
 
-        // Block with zero CPU until the parent process exits or is killed (stdin pipe EOF).
+        // A positive strategy ID records ownership, its complement relinquishes it.
+        java.util.Set<Integer> owned = new java.util.HashSet<>();
+        java.io.DataInputStream input = new java.io.DataInputStream(System.in);
         try {
-            byte[] buf = new byte[16];
-            while (System.in.read(buf) >= 0) {
-                // Wait for EOF
+            while (true) {
+                int change = input.readInt();
+                if (change >= 0) owned.add(change);
+                else owned.remove(~change);
             }
-        } catch (Throwable ignored) {
+        } catch (java.io.IOException eof) {
+            // Parent exited or was killed.
         }
-
         if (audioManager != null && removePreferredMethod != null) {
-            for (Object strat : strategiesToRestore) {
+            for (int id : owned) {
+                Object strat = strategies.get(id);
+                if (strat == null) continue;
                 try {
-                    removePreferredMethod.invoke(audioManager, strat);
+                    Method get = AudioManager.class.getDeclaredMethod("getPreferredDevicesForStrategy",
+                            Class.forName("android.media.audiopolicy.AudioProductStrategy"));
+                    get.setAccessible(true);
+                    List<?> devices = (List<?>) get.invoke(audioManager, strat);
+                    if (devices == null || devices.size() != 1) continue;
+                    Object device = devices.get(0);
+                    int type = (Integer) device.getClass().getMethod("getType").invoke(device);
+                    if (type == android.media.AudioDeviceInfo.TYPE_REMOTE_SUBMIX)
+                        removePreferredMethod.invoke(audioManager, strat);
                 } catch (Throwable ignored) {
                 }
             }

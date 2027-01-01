@@ -37,6 +37,8 @@
 
 ---
 
+開發接手請先閱讀 [HANDOFF.md](HANDOFF.md)，內含擷取修復、打包差異及實機驗收清單。
+
 ## 為什麼選擇 TJCap？（免買硬體擷取卡 / iOS 版 scrcpy）
 
 許多想在 Windows 實況手遊或 iPad 繪圖的創作者，不是被迫花 NT$1,500–5,000+ 購買 HDMI 擷取卡與轉接頭，就是忍受無線投屏的 Wi-Fi 抖動與浮水印。`scrcpy` 在 Android 上非常好用，但不支援 iPhone / iPad，且需額外用視窗擷取。**TJCap** 在單一免費開源程式中同時解決這兩個痛點：

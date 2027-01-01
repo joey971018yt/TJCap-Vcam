@@ -43,7 +43,7 @@ public final class TjCapServerLauncher {
                 : Arrays.copyOfRange(args, serverArgStart, args.length);
 
         final String activeMode = guardMode;
-        if ("submix".equals(activeMode) || "monitor".equals(activeMode)) {
+        if ("submix".equals(activeMode) || "media".equals(activeMode) || "monitor".equals(activeMode)) {
             if (Build.VERSION.SDK_INT >= 33) {
                 startGuardAsync(activeMode);
             } else if ("submix".equals(activeMode)) {

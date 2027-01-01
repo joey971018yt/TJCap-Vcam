@@ -24,7 +24,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/joey971018yt/TJCap-Vcam/releases/latest"><b>⬇ Download Free v3.2.1</b></a>
+  <a href="https://github.com/joey971018yt/TJCap-Vcam/releases/latest"><b>⬇ Download Free v3.2.2</b></a>
   &nbsp;·&nbsp;
   <a href="https://github.com/joey971018yt/TJCap-Vcam"><b>⭐ Star on GitHub</b></a>
   &nbsp;·&nbsp;
@@ -41,7 +41,7 @@
 
 `scrcpy` is great for Android, but it does not support iPhone or iPad and outputs to a window instead of a native capture device. Meanwhile, hardware HDMI capture cards plus adapters cost $50–$180+ USD, and Wi-Fi mirroring apps introduce jitter, latency, or watermarks. **TJCap** brings **both iOS and Android** into one free, open-source Windows DirectShow virtual capture card:
 
-| Feature | TJCap (v3.2.1) | HDMI Capture Card + Dongles | Wi-Fi Mirroring Apps | scrcpy |
+| Feature | TJCap (v3.2.2) | HDMI Capture Card + Dongles | Wi-Fi Mirroring Apps | scrcpy |
 | :--- | :--- | :--- | :--- | :--- |
 | Cost / License | **Free & Open Source (Apache-2.0)** | \$50–\$180+ USD | Paid / watermarks | Free (Apache-2.0) |
 | iOS (iPhone / iPad) | **Yes (no iTunes required)** | Yes (needs adapter) | Varies by app | No (Android only) |
@@ -68,19 +68,21 @@ TJCap merges **TJCap for iOS** and **TJCap for Android** into a single native C+
 
 Download from [GitHub Releases](https://github.com/joey971018yt/TJCap-Vcam/releases/latest):
 
-1. **Installer (recommended)**: [`TJCap-Setup-v3.2.1.exe`](https://github.com/joey971018yt/TJCap-Vcam/releases/download/v3.2.1/TJCap-Setup-v3.2.1.exe) — registers DirectShow devices & signed `libusb0` driver automatically.
-2. **Portable ZIP**: [`TJCap-Portable-v3.2.1.zip`](https://github.com/joey971018yt/TJCap-Vcam/releases/download/v3.2.1/TJCap-Portable-v3.2.1.zip) — extract and run `TJCap.exe`.
-3. **Android AOA Fallback APK**: [`TJCap-Companion-v1.0.0.apk`](https://github.com/joey971018yt/TJCap-Vcam/releases/download/v3.2.1/TJCap-Companion-v1.0.0.apk) (129 KB)
+1. **Installer (recommended)**: [`TJCap-Setup-v3.2.2.exe`](https://github.com/joey971018yt/TJCap-Vcam/releases/download/v3.2.2/TJCap-Setup-v3.2.2.exe) — registers DirectShow devices & signed `libusb0` driver automatically.
+2. **Portable ZIP**: [`TJCap-Portable-v3.2.2.zip`](https://github.com/joey971018yt/TJCap-Vcam/releases/download/v3.2.2/TJCap-Portable-v3.2.2.zip) — extract and run `TJCap.exe`.
+3. **Android AOA Fallback APK**: [`TJCap-Companion-v1.0.1.apk`](https://github.com/joey971018yt/TJCap-Vcam/releases/download/v3.2.2/TJCap-Companion-v1.0.1.apk)
+
+Uninstall Companion v1.0.0 or the test build once before installing v1.0.1 and granting permissions again. ADB mode needs no APK.
 
 ### Verify File Integrity (Windows SmartScreen Notice)
 
 The free open-source community build is not yet signed with a commercial OV/EV code-signing certificate, so Windows SmartScreen may show an "Unknown publisher" prompt on first launch. Verify the SHA-256 hash in PowerShell before clicking **More info → Run anyway**:
 
 ```powershell
-Get-FileHash .\TJCap-Setup-v3.2.1.exe -Algorithm SHA256
+Get-FileHash .\TJCap-Setup-v3.2.2.exe -Algorithm SHA256
 ```
 
-[Compare the SHA-256 digest with the one on GitHub Releases.](https://github.com/joey971018yt/TJCap-Vcam/releases/tag/v3.2.1)
+[Compare the SHA-256 digest with the one on GitHub Releases.](https://github.com/joey971018yt/TJCap-Vcam/releases/tag/v3.2.2)
 
 ### Setup Steps
 

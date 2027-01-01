@@ -1722,11 +1722,11 @@ bool TestAndroidProtocolAdbAoaAndSafety() {
                         rw == 1920U && rh == 1080U,
                     "Rust CoreMedia H.264 SPS parser must decode 1920x1080");
         const char* v_cur = "3.1.1";
-        const char* v_rem = "v3.2.1";
+        const char* v_rem = "v3.2.2";
         ASSERT_TRUE(tjcap_rs_upd_is_remote_newer(
                         reinterpret_cast<const uint8_t*>(v_cur), 5U,
                         reinterpret_cast<const uint8_t*>(v_rem), 6U) == 1U,
-                    "Rust SemVer comparator must detect v3.2.1 > 3.1.1");
+                    "Rust SemVer comparator must detect v3.2.2 > 3.1.1");
         const char* diag_tok = "TJCAP-E301";
         ASSERT_TRUE(tjcap_rs_diag_parse_code_token(reinterpret_cast<const uint8_t*>(diag_tok), 10U) == 301U,
                     "Rust DiagCode parser must decode TJCAP-E301 -> 301");
@@ -1956,8 +1956,8 @@ bool TestAndroidProtocolAdbAoaAndSafety() {
     ASSERT_TRUE(default_adb_cfg.enable_audio &&
                     default_adb_cfg.audio_mode == AdbAudioCaptureMode::MutePhoneSmartPlayback,
                 "Default Android audio policy must avoid forcing phone routes");
-    ASSERT_TRUE(IOS_VCAM_VER_MAJOR >= 3 && std::string(IOS_VCAM_VER_DISPLAY_STR) == "3.2.1",
-                "Unified TJCap version must be 3.2.1");
+    ASSERT_TRUE(IOS_VCAM_VER_MAJOR >= 3 && std::string(IOS_VCAM_VER_DISPLAY_STR) == "3.2.2",
+                "Unified TJCap version must be 3.2.2");
 
     return true;
 }

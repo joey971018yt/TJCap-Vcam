@@ -24,7 +24,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/joey971018yt/TJCap-Vcam/releases/latest"><b>⬇ 無料ダウンロード v3.2.1</b></a>
+  <a href="https://github.com/joey971018yt/TJCap-Vcam/releases/latest"><b>⬇ 無料ダウンロード v3.2.2</b></a>
   &nbsp;·&nbsp;
   <a href="https://github.com/joey971018yt/TJCap-Vcam"><b>⭐ GitHub で Star</b></a>
   &nbsp;·&nbsp;
@@ -39,7 +39,7 @@
 
 `scrcpy` は Android 画面ミラーリングの定番ですが iPhone・iPad には非対応で、OBS ではウィンドウキャプチャが必要になります。一方、HDMI キャプチャーボードと変換アダプターは高額になりがちです。**TJCap** は 1 つの無料オープンソースアプリで iOS と Android の両方を DirectShow 仮想デバイスとして提供します。
 
-| 項目 | TJCap (v3.2.1) | HDMI キャプチャーボード + アダプター | 無線ミラーリングソフト | scrcpy |
+| 項目 | TJCap (v3.2.2) | HDMI キャプチャーボード + アダプター | 無線ミラーリングソフト | scrcpy |
 | :--- | :--- | :--- | :--- | :--- |
 | 価格・ライセンス | **完全無料（Apache-2.0）** | 数千円〜2万円超 | 有料 / 透かしあり多数 | 無料（Apache-2.0） |
 | iOS（iPhone / iPad） | **対応（iTunes 不要）** | 対応（要変換アダプター） | アプリによる | 非対応（Android のみ） |
@@ -64,19 +64,21 @@
 
 [GitHub Releases](https://github.com/joey971018yt/TJCap-Vcam/releases/latest) から Windows x64 版をダウンロードできます：
 
-1. **インストーラー版（推奨）**：[`TJCap-Setup-v3.2.1.exe`](https://github.com/joey971018yt/TJCap-Vcam/releases/download/v3.2.1/TJCap-Setup-v3.2.1.exe)
-2. **ポータブル版 ZIP**：[`TJCap-Portable-v3.2.1.zip`](https://github.com/joey971018yt/TJCap-Vcam/releases/download/v3.2.1/TJCap-Portable-v3.2.1.zip)
-3. **Android AOA 予備 APK**：[`TJCap-Companion-v1.0.0.apk`](https://github.com/joey971018yt/TJCap-Vcam/releases/download/v3.2.1/TJCap-Companion-v1.0.0.apk)（129 KB）
+1. **インストーラー版（推奨）**：[`TJCap-Setup-v3.2.2.exe`](https://github.com/joey971018yt/TJCap-Vcam/releases/download/v3.2.2/TJCap-Setup-v3.2.2.exe)
+2. **ポータブル版 ZIP**：[`TJCap-Portable-v3.2.2.zip`](https://github.com/joey971018yt/TJCap-Vcam/releases/download/v3.2.2/TJCap-Portable-v3.2.2.zip)
+3. **Android AOA 予備 APK**：[`TJCap-Companion-v1.0.1.apk`](https://github.com/joey971018yt/TJCap-Vcam/releases/download/v3.2.2/TJCap-Companion-v1.0.1.apk)
+
+旧版 v1.0.0 またはテスト版を一度アンインストールし、v1.0.1 をインストールして権限を再度許可してください。ADB モードでは APK は不要です。
 
 ### Windows SmartScreen と SHA-256 検証
 
 無料コミュニティ版のため商用のコード署名証明書は未取得です。初回起動時の SmartScreen 警告では、PowerShell で SHA-256 を確認したうえで「詳細情報 → 実行」を選択してください：
 
 ```powershell
-Get-FileHash .\TJCap-Setup-v3.2.1.exe -Algorithm SHA256
+Get-FileHash .\TJCap-Setup-v3.2.2.exe -Algorithm SHA256
 ```
 
-[GitHub リリースページの SHA-256 と照合してください。](https://github.com/joey971018yt/TJCap-Vcam/releases/tag/v3.2.1)
+[GitHub リリースページの SHA-256 と照合してください。](https://github.com/joey971018yt/TJCap-Vcam/releases/tag/v3.2.2)
 
 ---
 

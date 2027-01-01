@@ -134,7 +134,7 @@ jobs:
           }
           Copy-Item "companion\$apkName" "release-msvc-win64\companion\"
 
-          # Create clean Portable App ZIP (TJCap-Portable-v3.2.1.zip)
+          # Create clean Portable App ZIP (TJCap-Portable-v3.2.2.zip)
           New-Item -ItemType Directory -Force -Path "build-installer\TJCap" | Out-Null
           Copy-Item "release-msvc-win64\TJCap.exe" "build-installer\TJCap\"
           Copy-Item "release-msvc-win64\ios_vcam_gui.exe" "build-installer\TJCap\"
@@ -150,7 +150,7 @@ jobs:
           Copy-Item -Recurse "release-msvc-win64\drivers" "build-installer\TJCap\drivers"
           Copy-Item -Recurse "release-msvc-win64\runtime" "build-installer\TJCap\runtime"
           Copy-Item -Recurse "release-msvc-win64\companion" "build-installer\TJCap\companion"
-          Compress-Archive -Path "build-installer\TJCap" -DestinationPath "build-installer\TJCap-Portable-v3.2.1.zip" -Force
+          Compress-Archive -Path "build-installer\TJCap" -DestinationPath "build-installer\TJCap-Portable-v3.2.2.zip" -Force
 
       - name: Build Windows App Setup.exe via Inno Setup 6
         shell: pwsh
@@ -171,8 +171,8 @@ jobs:
           name: tjcap-win64-packages
           path: |
             release-msvc-win64/
-            build-installer/TJCap-Setup-v3.2.1.exe
-            build-installer/TJCap-Portable-v3.2.1.zip
+            build-installer/TJCap-Setup-v3.2.2.exe
+            build-installer/TJCap-Portable-v3.2.2.zip
 
       - name: Publish TJCap Setup.exe, Portable.zip & Companion APK to GitHub Release (Tag only)
         if: startsWith(github.ref, 'refs/tags/v')
@@ -184,21 +184,28 @@ jobs:
           $apkName = "${{ needs.build-companion-apk.outputs.apk_name }}"
           $notes = (Get-Content CHANGELOG.md -Raw -Encoding utf8) -split '(?m)^## \[v' | Select-Object -Index 1
           $notes = ($notes -split "\n", 2)[1].Trim()
+          $files = @("build-installer\TJCap-Setup-v3.2.2.exe", "build-installer\TJCap-Portable-v3.2.2.zip", "companion\$apkName")
+          $files | ForEach-Object {
+            $digest = (Get-FileHash $_ -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$digest  $(Split-Path $_ -Leaf)"
+          } | Set-Content SHA256SUMS.txt -Encoding ascii
           gh release view $tag >$null 2>&1
           if ($LASTEXITCODE -eq 0) {
             gh release edit $tag `
               --title "TJCap $tag" `
               --notes $notes
             gh release upload $tag `
-              "build-installer\TJCap-Setup-v3.2.1.exe" `
-              "build-installer\TJCap-Portable-v3.2.1.zip" `
+              "build-installer\TJCap-Setup-v3.2.2.exe" `
+              "build-installer\TJCap-Portable-v3.2.2.zip" `
               "companion\$apkName" `
+              "SHA256SUMS.txt" `
               --clobber
           } else {
             gh release create $tag `
-              "build-installer\TJCap-Setup-v3.2.1.exe" `
-              "build-installer\TJCap-Portable-v3.2.1.zip" `
+              "build-installer\TJCap-Setup-v3.2.2.exe" `
+              "build-installer\TJCap-Portable-v3.2.2.zip" `
               "companion\$apkName" `
+              "SHA256SUMS.txt" `
               --title "TJCap $tag" `
               --notes $notes
           }

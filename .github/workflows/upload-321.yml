@@ -1,0 +1,38 @@
+name: Stage verified TJCap 3.2.1 assets
+on:
+  push:
+    branches: [publish/v3.2.1-assets]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 4d6f20e2a5953b07a66b4c5861ce86612be34046
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: tjcap-win64-packages
+          run-id: 53106160849
+          github-token: ${{ github.token }}
+          path: packages
+      - name: Verify release files before uploading
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh api repos/joey971018yt/TJCap-Vcam/releases/506231813 | jq -e '.draft and .tag_name == "v3.2.1" and .target_commitish == "4d6f20e2a5953b07a66b4c5861ce86612be34046"'
+          mkdir assets
+          cp packages/build-installer/TJCap-Setup-v3.2.1.exe packages/build-installer/TJCap-Portable-v3.2.1.zip companion/TJCap-Companion-v1.0.0.apk testing/TJCap-Companion-test.apk assets/
+          cd assets
+          cat > SHA256SUMS.txt <<'SUMS'
+          c50f02e6f0007d5865b7d45644738ef75a152c2e6e03fc7a69978947e839a6de  TJCap-Companion-test.apk
+          bc9049949a5c3432c8ea5f5dfda93049ddaa956e354cad5ed05e137f25c2c72d  TJCap-Companion-v1.0.0.apk
+          6dca1c55c025697a6568a254032c719282c3d11b28f9f963c006ca81a6388e7f  TJCap-Portable-v3.2.1.zip
+          b32c30051ca62848458e6ad14d602d27d7cccf2ad2adc8015264598ca84c83fc  TJCap-Setup-v3.2.1.exe
+          SUMS
+          sha256sum --check SHA256SUMS.txt
+          gh release upload v3.2.1 --repo joey971018yt/TJCap-Vcam TJCap-* SHA256SUMS.txt

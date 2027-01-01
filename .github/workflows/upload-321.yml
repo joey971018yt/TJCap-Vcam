@@ -25,9 +25,9 @@ jobs:
         run: |
           set -eu
           gh api repos/joey971018yt/TJCap-Vcam/releases/506231813 | jq -e '.draft and .tag_name == "v3.2.1" and .target_commitish == "4d6f20e2a5953b07a66b4c5861ce86612be34046"'
-          mkdir assets
-          cp packages/build-installer/TJCap-Setup-v3.2.1.exe packages/build-installer/TJCap-Portable-v3.2.1.zip companion/TJCap-Companion-v1.0.0.apk testing/TJCap-Companion-test.apk assets/
-          cd assets
+          mkdir releasefiles
+          cp packages/build-installer/TJCap-Setup-v3.2.1.exe packages/build-installer/TJCap-Portable-v3.2.1.zip companion/TJCap-Companion-v1.0.0.apk testing/TJCap-Companion-test.apk releasefiles/
+          cd releasefiles
           cat > SHA256SUMS.txt <<'SUMS'
           c50f02e6f0007d5865b7d45644738ef75a152c2e6e03fc7a69978947e839a6de  TJCap-Companion-test.apk
           bc9049949a5c3432c8ea5f5dfda93049ddaa956e354cad5ed05e137f25c2c72d  TJCap-Companion-v1.0.0.apk

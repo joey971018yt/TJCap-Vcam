@@ -2,7 +2,7 @@
 
 ## 目前工作
 
-從 `main` 的 `ed8f38ca7806a424ccec7a2693d8392814ae430e` 建立 `fix/capture-conflicts`。使用者要修復音訊、視訊、權限及重連衝突，並讓下一位 agent 知道進度。這次改的是原始碼和 AudioGuard 執行檔，尚未合併或發行。
+從 `main` 的 `ed8f38ca7806a424ccec7a2693d8392814ae430e` 建立 `fix/capture-conflicts`。使用者要修復音訊、視訊、權限及重連衝突，並讓下一位 agent 知道進度。這次改動涵蓋原始碼、AudioGuard 執行檔和測試版 Companion APK，尚未合併或發行。
 
 先執行 `git status -sb` 和 `git diff --stat ed8f38c...HEAD`。若目前在 main，先查遠端修復分支，避免重做或覆蓋其他變更。以下列出本次決策和可驗證的行為。
 
@@ -34,7 +34,23 @@ javac -d "$D" companion-apk/app/src/main/java/com/tjcap/android/companion/AoaPro
 java -cp "$D" com.tjcap.android.companion.AoaPolicyTest
 ```
 
-本次 19 組 C++ 測試全數通過，包含插值後的左右聲道端點與下一次讀取位置。四個修改過的 Windows C++ 翻譯單元通過 Clang x86_64 Windows GNU 語法檢查，尚未連結 Windows 執行檔、跑 Rust 核心或實機測試。
+### Windows 測試版與驗證結果
+
+[GitHub Actions 第 82 次建置](https://github.com/joey971018yt/TJCap-Vcam/actions/runs/53104605611) 成功，建置來源是 `5231f7f934e96ffbd893158e7c03dc9b1815b7a1`。Windows x64 MSVC Release 已完成連結，Windows 上的 Rust 22 個測試、Clippy 及 C++/Rust 整合 19 組測試都通過。MSVC C4244 警告來自測試資料填值（test_protocol_and_pipeline.cpp 第 2439 行，200U 和 90U 可容納於 uint8_t），未影響測試結果。Inno Setup 及免安裝版皆已產生，未發布正式版。後續僅新增驗證紀錄和獨立模擬測試。
+
+[建置檔案](https://github.com/joey971018yt/TJCap-Vcam/actions/runs/53104605611/artifacts/18387935798) 有保存期限。下載後核對整包 SHA-256、ZIP CRC 和免安裝版主要 x64 PE 格式，並確認套件內的測試 APK、AudioGuard 和來源檔案一致。尚未在互動式 Windows 桌面執行安裝程式。舊版和本測試版同採 3.2.0 版號，請按以下 SHA-256 辨別。
+
+| 檔案 | SHA-256 |
+|---|---|
+| tjcap-win64-packages 整包 | `8d558645acc275e60c81b80e147a09b1b9c4dd078255c8ef9324cc2b78c9c2b3` |
+| TJCap-Setup-v3.2.0.exe | `aecd62583029e3d42dae7c1af84ff0c78841676219c2d84fca828fff07c7345e` |
+| TJCap-Portable-v3.2.0.zip | `2ef61c424d9bb7bb9836bd3af92b9ea862b492cf33cefd95be5f0439e0a8c470` |
+| TJCap-Companion-test.apk | `c50f02e6f0007d5865b7d45644738ef75a152c2e6e03fc7a69978947e839a6de` |
+
+### 本機自動化驗證
+
+- 在 Linux 上以 Rust 1.101.0 執行 22 個 Rust 測試、Clippy 全目標警告視為錯誤、離線 Release 靜態庫建置，全部成功。GCC 使用預設 Rust FFI 和純 C++ 備援兩條路徑，各通過 19 組測試。
+- `tests/simulate_audio_drift.cpp` 可用 `g++ -std=c++20 -O2 -Iinclude tests/simulate_audio_drift.cpp -o /tmp/tjdrift && /tmp/tjdrift` 重跑。每個案例模擬 2 小時、每次 480 幀、初始緩衝 50 ms。時鐘誤差 ±150 ppm 時最大模型偏移 30.012 ms，0 ppm 時沒有誤調。模型未含 USB 抖動、解碼和播放硬體，不能推論實際音畫延遲。
 
 本次環境以 GCC 直接編譯 C++ 備援核心，以 ECJ、Android 35 API 與 Build Tools 35 編譯手機端。Java 測試涵蓋 8 種音訊同意組合、錯誤標頭與截斷封包。測試 APK 通過 apksigner v2/v3 驗證。
 
@@ -42,12 +58,12 @@ java -cp "$D" com.tjcap.android.companion.AoaPolicyTest
 
 - `scripts/build_android_audio_guard.sh` 需要 JDK、ANDROID_JAR 和 D8_BIN。Windows 打包流程會從 runtime 複製 JAR，修改 Guard 後務必重建。
 - `dist-win64/` 仍是舊版預編譯檔。要測試新行為，請從此分支建置主機、GUI 和 DirectShow DLL，三者一起更新。
-- `companion/TJCap-Companion-v1.0.0.apk` 保留原版。另交付的 `TJCap-Companion-test.apk` 使用獨立測試簽章，不能直接覆蓋不同簽章的已安裝版本。建議用測試機。原 `companion-apk/build_apk.sh` 每次產生新金鑰並覆寫成品，正式更新前應接入原發行簽章、遞增版本並更新打包路徑。不得提交私鑰。
-- Windows 工作流程直接複製 companion 目錄，未自動建置手機端。發布前先確認產物沒有混用舊版 APK。成功的 push 建置可能觸發 Discord 通知。
+- `companion/TJCap-Companion-v1.0.0.apk` 保留原版。同目錄下的 `TJCap-Companion-test.apk` 使用獨立測試簽章，不能直接覆蓋不同簽章的已安裝版本。建議用測試機。原 `companion-apk/build_apk.sh` 每次產生新金鑰並覆寫成品，正式更新前應接入原發行簽章、遞增版本並更新打包路徑。不得提交私鑰。
+- Windows 工作流程直接複製 companion 目錄，未自動建置手機端。分支套件內含原版及測試版，GUI 會優先顯示測試版並提示簽章差異。正式發布前移除測試版，替換為正式簽章的更新版。成功的 push 會觸發公開發行版的 Discord 去重檢查，只有 tag 建置才會發布 GitHub Release。
 
 ## 下一位 agent 的驗收順序
 
-1. 在 Windows 執行預設 Rust + MSVC 建置和測試。用一般、提升權限交叉執行 host 與 OBS、Discord。嘗試第二程序和 mock，確認第一程序的心跳、畫面及音訊不中斷。
+1. 在測試用 Windows 桌面檢查安裝版與免安裝版，先確認安裝、啟動、載入 DirectShow 及解除安裝。用一般、提升權限交叉執行 host 與 OBS、Discord。嘗試第二程序和 mock，確認第一程序的心跳、畫面及音訊不中斷。
 2. Android 13–16 清除測試機的授權狀態，分別拒絕通知、USB、錄音與投影。驗證純畫面沒有 PCM。反覆拔插、快速停啟及撤銷投影至少 20 次。若卡住，檢查 USB 寫入及工作執行緒退出。控制讀取最多等待 500 ms，影音執行緒仍須實際退出才會釋放編碼器。
 3. 測試遊戲語音、Discord、藍牙耳機及原先靜音組合。檢查正常退出與拔線後路由。Android OEM 隱藏 API 和另一個程序同時變更相同路由仍需實測。
 4. 以拍手或同步閃光音效量測 ADB、AOA 和 iOS 的初始及兩小時偏移，記錄 USB 速度、FPS、解碼器、輸出端與掉幀。目標 ±30 ms，尚無實測保證。必要時增加消費端偏移和緩衝深度的持續記錄。iOS 配對流程未改動。
